@@ -1,7 +1,4 @@
 """Unit tests for coverage/formal/CDC helpers (no Verilator required)."""
-import shutil
-from pathlib import Path
-
 import pytest
 
 from coverage_parse import parse_text_report, parse_lcov_info, trend_points, merge_metric_lists
@@ -9,6 +6,7 @@ from formal_parse import parse_sby_log
 from cdc import analyze_rtl_texts
 from cdc_netlist import analyze_yosys_json
 from eda_tools import build_manifest, tool_versions
+from dv_verify import verilator_bin
 from opensta_flow import parse_sta_log
 from yosys_flow import eqy_config, parse_eqy_log
 
@@ -93,12 +91,14 @@ def test_verilator_version_resolves_through_the_shim():
     """
     from eda_tools import _verilator_version
 
+    # Skip on the *resolved* binary, not on the presence of the committed .bat:
+    # that file ships in the repo on every platform, so testing for it meant this
+    # test never skipped on a machine with no Verilator at all.
+    if not verilator_bin():
+        pytest.skip("no usable verilator on this host")
+
     v = _verilator_version()
-    if shutil.which("verilator") is None and not (
-        Path(__file__).resolve().parents[1] / "tools" / "verilator.bat"
-    ).is_file():
-        pytest.skip("no verilator on this host")
-    assert v, "verilator exists but the version was not reported"
+    assert v, "verilator resolves but the version was not reported"
     assert "Verilator" in v or v == "present"
 
 
