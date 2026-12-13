@@ -37,6 +37,29 @@ endmodule
     assert wr_hs_rhs.rstrip().endswith("s_axi_wvalid") or "wvalid" in wr_hs_rhs
 
 
+def test_indexed_assign_and_nba_invert_apply():
+    gray = "module g; assign bin[3] = gray[3]; endmodule"
+    assert any(n == "stuck_output" for n, _ in generate_mutants(gray))
+    ff = "module s; always @(posedge clk) meta <= d; endmodule"
+    mutated = dict(generate_mutants(ff))
+    assert "meta <= ~d" in mutated["invert_nba"]
+    rtl = """
+module prio_enc4 (
+  input wire [3:0] req,
+  output reg [1:0] grant
+);
+  always @* begin
+    casez (req)
+      4'b1???: grant = 2'd3;
+      default: grant = 2'd0;
+    endcase
+  end
+endmodule
+"""
+    names = {n for n, _ in generate_mutants(rtl)}
+    assert "bump_decimal" in names
+
+
 def test_generate_mutants_applies():
     rtl = "module t; wire a = b && c; always @(posedge clk) if (!rst_n) q<=0; else q<=q+1'b1; endmodule"
     names = {n for n, _ in generate_mutants(rtl)}

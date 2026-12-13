@@ -8,6 +8,122 @@ from typing import Dict, List, Optional
 
 _PCT = re.compile(r"([A-Za-z][A-Za-z _\-]{2,40})\s*[:=]\s*([0-9]{1,3}(?:\.[0-9]+)?)\s*%")
 
+# Verilator's coverage.dat entry (measured, byte-exact):
+#
+#   C '\x01f\x02counter_en.sv\x01l\x022\x01n\x0221\x01page\x02v_toggle/counter_en\x01o\x02clk\x01h\x02counter_en_tb.dut' 41
+#
+# The key block is a sequence of \x01<name>\x02<value> pairs, so it is parsed as
+# structure rather than regexed as text. A regex over this fails: the fields are
+# separated by control characters, not letters, which is why an f..l..n..page
+# pattern matched a synthetic fixture but never a real file.
+_DAT_ENTRY = re.compile(r"^C\s+'(?P<key>.*)'\s+(?P<count>-?\d+)\s*$")
+_FIELD = "\x01"
+_VALUE = "\x02"
+
+# Verilator instruments its own runtime package; it is not the user's design and
+# would otherwise dominate the percentage (measured: it was the ONLY file the
+# lcov conversion emitted, while the DUT was silently dropped).
+_STDLIB_MARKERS = ("verilator/include", "verilated_std", "verilated.cpp")
+
+
+def _is_stdlib(path: str) -> bool:
+    p = (path or "").replace("\\", "/").lower()
+    return any(m in p for m in _STDLIB_MARKERS)
+
+
+def _parse_dat_fields(key: str) -> Dict[str, str]:
+    """`\\x01f\\x02dut.sv\\x01l\\x0212` -> {"f": "dut.sv", "l": "12"}."""
+    out: Dict[str, str] = {}
+    for chunk in key.split(_FIELD):
+        if not chunk or _VALUE not in chunk:
+            continue
+        name, _, value = chunk.partition(_VALUE)
+        name = name.strip()
+        if name:
+            out[name] = value
+    return out
+
+
+def parse_verilator_dat(text: str, *, include_stdlib: bool = False) -> dict:
+    """Parse Verilator's coverage.dat directly.
+
+    Why not the lcov conversion: `verilator_coverage --write-info` on a real
+    block-level run emitted only `verilated_std.sv` and dropped every counter_en
+    entry, so the lcov path reported zero sources while the .dat held 52 design
+    lines. Parsing the .dat is the only way to see the design under test.
+
+    Line and toggle coverage are counted separately because they answer different
+    questions: "was this statement executed" vs "did this bit ever change".
+    """
+    # (kind_group, file, line, object) -> best count seen
+    points: Dict[tuple, int] = {}
+
+    for raw in (text or "").splitlines():
+        m = _DAT_ENTRY.match(raw.strip())
+        if not m:
+            continue
+        try:
+            count = int(m.group("count"))
+        except ValueError:
+            continue
+        fields = _parse_dat_fields(m.group("key"))
+        fname = fields.get("f") or ""
+        if not fname:
+            continue
+        if not include_stdlib and _is_stdlib(fname):
+            continue
+        kind_raw = fields.get("page") or ""
+        kind = kind_raw.split("/")[0].strip() or "unknown"
+        # Group: line coverage is per line; toggle coverage is per bit.
+        group = "line" if kind.startswith("v_line") else ("toggle" if kind.startswith("v_toggle") else kind)
+        obj = fields.get("o") or ""
+        point = (group, fname, fields.get("l") or "", obj)
+        points[point] = max(points.get(point, 0), count)
+
+    by_file: Dict[str, Dict[str, int]] = {}
+    by_group: Dict[str, Dict[str, int]] = {}
+    for (group, fname, _line, _obj), count in points.items():
+        hit = 1 if count > 0 else 0
+        for bucket, k in ((by_file, fname), (by_group, group)):
+            slot = bucket.setdefault(k, {"hit": 0, "total": 0})
+            slot["hit"] += hit
+            slot["total"] += 1
+
+    metrics: List[dict] = []
+    total_hit = total_pts = 0
+    for fname, s in sorted(by_file.items()):
+        if not s["total"]:
+            continue
+        pct = round(100.0 * s["hit"] / s["total"], 1)
+        metrics.append(
+            {
+                "name": Path(fname).name or fname,
+                "path": fname,
+                "pct": pct,
+                "hit": s["hit"],
+                "miss": s["total"] - s["hit"],
+            }
+        )
+        total_hit += s["hit"]
+        total_pts += s["total"]
+
+    overall = round(100.0 * total_hit / total_pts, 1) if total_pts else 0.0
+    holes = [m for m in metrics if m["pct"] < 90.0]
+    groups = {
+        k: round(100.0 * v["hit"] / v["total"], 1) if v["total"] else 0.0
+        for k, v in by_group.items()
+    }
+    return {
+        "overall": overall,
+        "metrics": metrics[:80],
+        "holes": sorted(holes, key=lambda x: x["pct"])[:40],
+        "count": len(metrics),
+        "source": "coverage.dat",
+        "points": total_pts,
+        "groups": groups,
+        "group_points": {k: v["total"] for k, v in by_group.items()},
+    }
+
 
 def parse_text_report(text: str) -> dict:
     metrics: List[dict] = []
@@ -106,6 +222,50 @@ def parse_lcov_info(text: str) -> dict:
         "count": len(metrics),
         "source": "lcov",
     }
+
+
+def collect_coverage(work_dir: str | Path, *, sandbox: Optional[str] = None) -> Optional[dict]:
+    """Collect Verilator coverage from a finished build/sim directory.
+
+    Verilator writes `coverage.dat` during a `--coverage-line --coverage-toggle`
+    run; that file holds the real per-point counts.
+
+    Why this parses the .dat instead of the lcov conversion: measured on a real
+    block-level run, `verilator_coverage --write-info` emitted only
+    `verilated_std.sv` (Verilator's own runtime) and dropped all 156 counter_en
+    entries, so the lcov path reported 0 sources. Direct parsing is the only way
+    to see the design under test.
+
+    Returns None when no data was produced, so callers can distinguish "no
+    coverage collected" from "0% coverage" — those are not the same claim.
+    """
+    from pathlib import Path as _P
+
+    root = _P(work_dir)
+    dat = root / "coverage.dat"
+    if not dat.is_file():
+        cands = sorted(root.rglob("coverage.dat"))
+        if not cands:
+            return None
+        dat = cands[0]
+
+    try:
+        text = dat.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return None
+
+    summary = parse_verilator_dat(text)
+    if not summary.get("count"):
+        # Nothing user-side instrumented. Fall back to the annotate directory in
+        # case the caller ran Verilator's own annotation step.
+        alt = summarize_coverage_dat(root)
+        if alt and not alt.get("note") and alt.get("count"):
+            return alt
+        # Coverage was enabled but produced no design points: distinguish this
+        # from "not collected" so the gate can say why it has no number.
+        summary["note"] = "coverage enabled but no design points were instrumented"
+        return summary
+    return summary
 
 
 def summarize_coverage_dat(work_dir: str | Path) -> Optional[dict]:

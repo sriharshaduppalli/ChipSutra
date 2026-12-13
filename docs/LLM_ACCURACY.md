@@ -15,6 +15,9 @@ See [docs/LLM_SYNC.md](./LLM_SYNC.md).
 | Approach | Owner repo | Status |
 |----------|------------|--------|
 | Protocol/debug prompt appendix (**v1.2**) | ChipSutra-VLSI-LLM | **Shipped** — broad AMBA/fabrics/I/O/DFT/CDC/chiplet index in Modelfiles |
+| **Slim unknown-DUT prompt (v1.8.1)** | ChipSutra `generation_rules.py` | **Shipped** — unproven Generate gets staged scenarios, not the SCALE essay |
+| **One layered few-shot (v1.8.1)** | ChipSutra-VLSI Modelfile.3b/7b/14b | **Shipped** — same IF/gen/drv/mon/sb/env/test counter; recreate Ollama tags |
+| **Model-quality lane** | ChipSutra `scripts/eval_model_lane.py` | **Shipped** — 4 DUTs, dry-run default; `--live` needs Ollama |
 | **Keyword RAG** on `backend/knowledge/` | ChipSutra `rag.py` | **Shipped** — expanded protocol + SoC/DFT/glossary + UVM/SVA/debug |
 | **RTL port parsing** before generate | ChipSutra `rtl_ports.py` | **Shipped** — ANSI + legacy headers → prompt |
 | **Lint/sim feedback** on regenerate | ChipSutra `lint_feedback.py` | **Shipped** — `tool_log` + `prior_output` on `/api/generate/stream` |

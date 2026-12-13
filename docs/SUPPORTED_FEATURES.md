@@ -8,7 +8,8 @@ Use this matrix to set expectations for **Community Edition** users and contribu
 
 | Module | Status | Notes |
 |--------|--------|-------|
-| UVM testbench | ✅ | LLM output; human review required for production |
+| Pure SV testbench (closed loop) | ✅ | Layered class TB; Verilator compile → sim → one mutant. Every result carries a **claim label** (below) |
+| UVM / OVM / VMM testbench | ✅ | LLM output for a vendor simulator; **not run on Verilator**; human review required |
 | SVA assertions | ✅ | |
 | Checkers / reference models | ✅ | |
 | Covergroups | ✅ | |
@@ -18,6 +19,21 @@ Use this matrix to set expectations for **Community Edition** users and contribu
 | Coverage-hole tests | 🧪 | Best with coverage text + RTL context |
 | Debug analysis | ✅ | Log/report → ranked hypotheses |
 | Formal hints | ✅ | LLM properties; not a proof engine |
+
+### What a generated testbench claims
+
+Every testbench Generate returns a `claim` (also shown as a badge in the UI and stored on the generation):
+
+| Label | Meaning | What a sim PASS means |
+|-------|---------|-----------------------|
+| **golden** | The DUT's ports matched a built-in reference model (counter, FIFO, mux, parity, gray, edge, PWM, debounce, sync FF, ALU, shifter, AXI-Lite, APB, AXI-Stream, UART/SPI/I²C basics) and the bench scores against it | A functional check; one injected mutant must fail |
+| **unproven** | A bench is emitted (random stimulus, X checks, observed reset values) but no independent model matched | The bench ran. It is **not** proof the DUT is correct; add a model or a reference |
+| **unproven · user VIP** | AXI4 burst / ACE / CHI / PCIe / CXL / UCIe / DDR / USB / MIPI port set | No pin-level golden is invented; attach your VIP |
+| **refuse** | No port list; VHDL entity; interface/modport ports; unpacked array ports | No bench is generated; the reason is returned |
+
+Intake accepts **RTL** (Verilog-1995/2001, SystemVerilog, parameterised widths, typedef ports, multi-clock, inout) and **specifications** (`.md`, `.txt`, `.docx`, `.pdf` via `pypdf`) that list ports as `input [7:0] data`, `data: input, 8-bit`, or a markdown table. A spec-derived bench is compiled against a generated port stub and labelled `from spec`; it is never simulated as proof because there is no RTL. One file with several modules benches the **first module with ports** and says so. Register fields are never invented (RAL only from a user CSR list).
+
+Proof ladder (`python scripts/prove_designs.py` from `backend/`): 21 golden DUTs compile, PASS, and kill a mutant; 10 RTL styles are admitted and run; 4 specs compile against stubs; 7 negatives carry the right label.
 
 **Default LLM (Community):** `chipsutra-vlsi:3b` via Ollama — see [models/chipsutra-vlsi](../models/chipsutra-vlsi/README.md).
 
@@ -43,7 +59,7 @@ Optional cloud LLMs (Anthropic/OpenAI/Emergent) are **supported when configured*
 | Feature | Status | Notes |
 |---------|--------|-------|
 | Verilator lint | ✅ | Streaming logs |
-| Verilator compile + run + VCD | ✅ | Block-level SV; UVM may need vendor sim |
+| Verilator compile + run + VCD | ✅ | Block-level Pure SV; UVM is **not** run on Verilator (vendor sim export) |
 | Sim seed / coverage flags | ✅ | UI + API |
 | SymbiYosys formal | 🧪 | Prefer OSS CAD Suite Yosys ≥ 0.35 in Docker |
 | Formal property table + CEX VCD | ✅ | When SBY produces traces |
@@ -55,6 +71,35 @@ Optional cloud LLMs (Anthropic/OpenAI/Emergent) are **supported when configured*
 | cocotb scaffold + runner | 🧪 | Scaffold + `POST /cocotb/stream`; mock if tools missing |
 | Questa / VCS / Xcelium | ❌ | Enterprise roadmap |
 
+## Sign-off evidence record
+
+Every closed-loop Generate that reaches a sim run stores a hash-stamped evidence record on the generation (`learning.signoff_record`). That is the Pure SV path with RTL attached — skeleton-engine generations included, since a skeleton bench still gets simulated. Spec-source benches (no RTL) and UVM output produce no record. It answers *"can I trust this PASS?"* with provenance instead of prose.
+
+| Field | What it pins |
+|-------|--------------|
+| `artifacts` | SHA-256 per RTL and TB file, plus one `combined_digest` over the set |
+| `simulator` | Engine, version, provenance, and `is_tool_of_record` (true only for VCS/Xcelium/Questa/Riviera/DSim) |
+| `runs.sim` | pass/fail, seeds, sim-log SHA and size |
+| `runs.mutation` | kill rate, killed/survived/invalid/total |
+| `gates` | `g_compile`, `g_sim`, `g_claim`, `g_tool_of_record`, `g_mutation`, `g_coverage`, `g_formal` — each pass/fail/missing and whether it is **required** |
+| `waivers` | gate, owner, reason, expiry, and whether the waiver is `valid` |
+| `decision` | `PASS` / `CONDITIONAL_PASS` / `FAIL` plus the exact blocker and condition text |
+| `signature` | named human acceptance; void until signed |
+| `record_id` | `sha256:` over the canonical JSON of everything above (signature included) |
+
+**Two profiles.** `readiness` (default) = OSS/laptop evidence on Verilator; coverage and formal are conditions, not blockers. `signoff` requires a commercial simulator of record, coverage data, and a mutation run — any of those missing is a blocker.
+
+**Waivers are auditable.** A waiver without an owner, without a reason, or past its expiry is inert and does not move the verdict. Restating waivers re-stamps the record and voids any prior signature, so a verdict change is always visible in the hash.
+
+**Nothing here is vendor sign-off.** A Verilator run fails `g_tool_of_record` by construction, and the report says so in the statement block. Signing an OSS-evidence record returns an explicit warning that it is internal acceptance, not a tapeout certificate.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/generations/{id}/signoff-record` | Record + integrity check (`record_id_matches`, problems) + `signature_ok` |
+| `POST /api/generations/{id}/signoff-record/waivers` | Restate verdict with waivers (rejects ownerless/expired) |
+| `POST /api/generations/{id}/signoff-record/sign` | Human acceptance (refuses a `FAIL` record) |
+| `GET /api/generations/{id}/signoff-report.md` | Reviewer-readable markdown report |
+
 ## Platform
 
 | Feature | Status | Notes |
@@ -65,6 +110,7 @@ Optional cloud LLMs (Anthropic/OpenAI/Emergent) are **supported when configured*
 | Workspaces / roles | ✅ | |
 | GitHub Actions template | ✅ | Webhook AI review = stub |
 | Email verification / quotas | ✅ | Off by default (`FREE_DAILY_QUOTA=0`) |
+| Model learning loops | ✅ | Experience log + fail→fix pairs + exemplar memory in the next prompt. Human **promote if it kills** (mutant required) saves a golden for that port signature. QLoRA export when ~200 pairs (`GET /api/learning/status`, Reports → Model learning) |
 
 ## Design scope claims
 

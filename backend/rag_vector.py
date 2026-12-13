@@ -186,8 +186,15 @@ def embed(texts: List[str]) -> List[List[float]]:
         model = _load_st_model()
         if model is not None:
             try:
-                raw = model.encode(texts, show_progress_bar=False)
-                return [_l2([float(v) for v in row]) for row in raw]
+                # Blank text has no content: return a zero vector so it matches
+                # nothing (the ST model would otherwise emit a non-zero vector).
+                keep = [i for i, t in enumerate(texts) if (t or "").strip()]
+                raw = model.encode([texts[i] for i in keep], show_progress_bar=False) if keep else []
+                dim = len(raw[0]) if len(raw) else embedding_dim()
+                out: List[List[float]] = [[0.0] * dim for _ in texts]
+                for i, row in zip(keep, raw):
+                    out[i] = _l2([float(v) for v in row])
+                return out
             except Exception as e:
                 global _NOTE
                 _NOTE = f"sentence-transformers encode failed ({e}); using hashed-tfidf"

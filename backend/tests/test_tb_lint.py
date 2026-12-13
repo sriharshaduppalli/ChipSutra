@@ -1,6 +1,18 @@
 """Tests for TB lint / quality gate."""
 from tb_lint import extract_sv, lint_testbench, choose_testbench_output
 
+
+def test_extract_sv_ignores_class_word_in_banner_comment():
+    sv = """// ChipSutra Pure SV layered class TB (NO UVM)
+// DUT: counter_en
+`timescale 1ns / 1ps
+module counter_en_tb;
+endmodule
+"""
+    out = extract_sv(sv)
+    assert out.startswith("`timescale"), out[:80]
+    assert "class TB" not in out.splitlines()[0]
+
 BAD_LLM = '''
 ```systemverilog
 module counter_rtl_tb;

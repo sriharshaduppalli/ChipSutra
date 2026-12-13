@@ -116,7 +116,6 @@ def test_closed_loop_skeleton_on_persistent_fail(monkeypatch, tmp_path):
 
 def test_closed_loop_skipped_still_has_evidence(monkeypatch):
     monkeypatch.setenv("CHIPSUTRA_SIM_GATE", "true")
-
     def fake_verify(sources, tb, **kwargs):
         return {"ok": False, "skipped": True, "reason": "no_verilator"}
 
@@ -131,3 +130,64 @@ def test_closed_loop_skipped_still_has_evidence(monkeypatch):
     assert loop.learning["sim_gate"] == "skipped"
     assert loop.learning["evidence"]["chipsutra_evidence"] == "1.0"
     assert loop.learning["evidence"]["sim_pass"] is None
+
+
+# ---- cost gate: mutation is useless on an unproven bench -----------------
+#
+# The sign-off record blocks on g_claim for unproven inputs regardless of kill
+# rate, and try_promote() runs its own mutation. So the automatic mutation pass
+# on an unproven generate is 1 baseline + up to 4 full Verilator builds that
+# cannot change any verdict.
+
+def test_mutation_skipped_for_unproven_claim(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHIPSUTRA_SIM_GATE", "true")
+    monkeypatch.setenv("CHIPSUTRA_MUTATION", "true")
+    monkeypatch.setenv("CHIPSUTRA_FAILFIX_JSONL", str(tmp_path / "failfix.jsonl"))
+
+    called = {"n": 0}
+
+    def mut(rtl, tb, **kwargs):
+        called["n"] += 1
+        return {"kill_rate": 1.0, "total": 4, "killed": 4, "survived": 0}
+
+    loop = asyncio.run(
+        run_closed_loop(
+            tb_sv="module tb; endmodule",
+            rtl_sources=[("dut.sv", "module dut; endmodule")],
+            tb_name="tb.sv",
+            dut_name="dut",
+            verify_fn=lambda *a, **k: {"ok": True, "skipped": False, "sim_pass": True},
+            mutation_fn=mut,
+            claim_label="unproven",
+        )
+    )
+    assert called["n"] == 0, "mutation must not run for an unproven bench"
+    assert loop.learning["mutation_skipped_claim"] == "unproven"
+    assert loop.learning.get("mutation") is None
+
+
+def test_mutation_runs_for_golden_claim(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHIPSUTRA_SIM_GATE", "true")
+    monkeypatch.setenv("CHIPSUTRA_MUTATION", "true")
+    monkeypatch.setenv("CHIPSUTRA_FAILFIX_JSONL", str(tmp_path / "failfix.jsonl"))
+
+    called = {"n": 0}
+
+    def mut(rtl, tb, **kwargs):
+        called["n"] += 1
+        return {"kill_rate": 1.0, "total": 4, "killed": 4, "survived": 0}
+
+    loop = asyncio.run(
+        run_closed_loop(
+            tb_sv="module tb; endmodule",
+            rtl_sources=[("dut.sv", "module dut; endmodule")],
+            tb_name="tb.sv",
+            dut_name="dut",
+            verify_fn=lambda *a, **k: {"ok": True, "skipped": False, "sim_pass": True},
+            mutation_fn=mut,
+            claim_label="golden",
+        )
+    )
+    assert called["n"] == 1, "a golden bench must still be mutation-scored"
+    assert loop.learning["mutation"]["kill_rate"] == 1.0
+    assert "mutation_skipped_claim" not in loop.learning

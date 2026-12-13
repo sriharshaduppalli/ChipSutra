@@ -29,7 +29,10 @@ NEW_ROUTES = [
     "/api/projects/{pid}/traceability",
     "/api/tb/architecture",
     "/api/tb/review",
+    "/api/formal/from-design",
+    "/api/formal/pack",
     "/api/generations/{gen_id}/evidence",
+    "/api/generations/{gen_id}/promote",
 ]
 
 ENGINE_MODULES = [
@@ -41,6 +44,7 @@ ENGINE_MODULES = [
     "tb_review",
     "dv_trace",
     "tb_architecture",
+    "formal_props",
     "rag_vector",
     "rate_limit",
 ]
@@ -109,12 +113,54 @@ def test_server_import_pulls_in_engine_module(mod):
     assert mod in sys.modules
 
 
+def test_generate_intake_uses_claim_gateway():
+    """Generate's testbench path admits RTL *and* spec port lists through bench_claim."""
+    assert server.admit_tb_source is not None
+    assert server.dut_stub_sv is not None and server.public_claim is not None
+    assert "bench_claim" in sys.modules and "spec_text" in sys.modules
+    # Default UI request shape still validates; gen_mode "auto" is what the UI sends.
+    inp = server.GenerateIn(project_id="p1", module="testbench", gen_mode="auto", file_ids=["f1"])
+    assert inp.tb_methodology == "sv" and inp.gen_mode == "auto"
+
+
+def test_generate_wires_learning_loops(monkeypatch):
+    """Generate records experience + fail→fix pairs, injects exemplar memory, exposes /learning/status."""
+    assert server.record_experience is not None and server.record_failfix_pair is not None
+    assert server.exemplar_prompt_block is not None
+    assert server._learning_loops_enabled() is True
+    monkeypatch.setenv("CHIPSUTRA_LEARNING_LOOPS", "0")
+    assert server._learning_loops_enabled() is False
+    # Feedback accepts an engineer's corrected bench (becomes a human fail→fix pair).
+    fb = server.GenerationFeedbackIn(rating=1, corrected_output="module tb; endmodule")
+    assert fb.corrected_output.startswith("module")
+    routes = {r.path for r in server.api.routes}
+    assert "/api/learning/status" in routes
+
+
+def test_get_file_text_extracts_docx(monkeypatch):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "word/document.xml",
+            '<w:document xmlns:w="x"><w:body><w:p><w:r><w:t>input clk</w:t></w:r></w:p>'
+            "<w:p><w:r><w:t>output [3:0] q</w:t></w:r></w:p></w:body></w:document>",
+        )
+    data = buf.getvalue()
+    monkeypatch.setattr(server, "get_object", lambda path: (data, "application/octet-stream"))
+    text = server._get_file_text({"storage_path": "x/y.docx", "ext": "docx"})
+    assert "input clk" in text and "output [3:0] q" in text
+
+
 def test_server_uses_engine_entry_points():
     assert server.merge_summary_points is not None
     assert server.rank_holes is not None and server.closure_status is not None
     assert server.review_generated_tb is not None
     assert server.build_trace_matrix is not None
     assert server.render_hole_sequence is not None
+    assert server.build_auto_formal is not None
     assert server.analyze_deep is not None and server.merge_deep is not None
     assert server.sta_command is not None and server.liberty_is_plausible is not None
     assert server.ucis_parse.detect_and_parse is not None

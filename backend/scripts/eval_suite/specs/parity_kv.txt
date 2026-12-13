@@ -1,0 +1,11 @@
+Design name: par_gen
+
+Interface
+  clk: input
+  rst_n: input
+  data: input, [7:0]
+  parity: output
+
+Behaviour
+  REQ-1: parity shall be the XOR of all bits of data.
+  REQ-2: the output shall be combinational; no clock edge is needed.

@@ -34,6 +34,7 @@ pyasn1==0.6.4
 anthropic==0.120.0
 openai==1.99.9
 PyYAML==6.0.3
+pypdf>=6,<7
 typing_extensions==4.16.0
 annotated-types==0.7.0
 dnspython==2.8.0

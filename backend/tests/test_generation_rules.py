@@ -54,6 +54,39 @@ def test_num_predict_caps_testbench():
     )
 
 
+def test_unknown_dut_gets_slim_rules_not_scale_essay():
+    from generation_rules import TESTBENCH_RULES_SLIM, rules_for_module, use_slim_tb_rules
+
+    assert use_slim_tb_rules("generic", claim_label="unproven")
+    assert not use_slim_tb_rules("generic", claim_label="golden")
+    assert not use_slim_tb_rules("axi_lite", claim_label="golden")
+    slim = rules_for_module(
+        "testbench",
+        has_ports=True,
+        protocol="generic",
+        claim_label="unproven",
+        ports_module=extract_modules(COUNTER_RTL)[0],
+    )
+    assert "scenario:" in slim
+    assert "chiplet" not in slim.lower()
+    assert "UCIe" not in slim
+    assert TESTBENCH_RULES_SLIM.splitlines()[0] in slim
+    full = rules_for_module("testbench", has_ports=True, protocol="axi_lite")
+    assert "SCALE" in full or "chiplet" in full.lower()
+
+
+def test_protocol_golden_only_when_planner_tags_bus():
+    from generation_rules import golden_ref_for_protocol, inject_protocol_golden
+
+    assert inject_protocol_golden("counter") == ""
+    assert inject_protocol_golden("generic") == ""
+    assert inject_protocol_golden("axi_lite", methodology="uvm") == ""
+    gold = inject_protocol_golden("axi_lite", methodology="sv")
+    assert gold
+    assert "GOLD" not in gold or "axi" in gold.lower() or "s_axi" in gold.lower() or "awvalid" in gold.lower()
+    assert golden_ref_for_protocol("parity") == ""
+
+
 def test_tb_golden_hint_detects_fifo_and_axi():
     from generation_rules import tb_golden_hint_from_ports
     assert "FIFO" in tb_golden_hint_from_ports(["clk", "wr_en", "wr_data", "rd_en", "rd_data", "full", "empty"])

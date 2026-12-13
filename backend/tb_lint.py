@@ -73,11 +73,19 @@ def extract_sv(text: str) -> str:
         body = text.strip()
     # Keep from first timescale/import/class/interface/module through last endmodule
     # (UVM TBs often start with import uvm_pkg; class TBs may omit timescale)
-    m0 = re.search(
+    # Banner comments such as "// ... class TB (NO UVM)" must not become the
+    # start of the file. Verilator then parses "class TB (" as code.
+    start = re.compile(
         r"(`timescale|\bimport\s+uvm_pkg|\bclass\s+\w+|\bmodule\s+\w+|\binterface\s+\w+)",
-        body,
         re.I,
     )
+    m0 = None
+    for cand in start.finditer(body):
+        line_start = body.rfind("\n", 0, cand.start()) + 1
+        if "//" in body[line_start : cand.start()]:
+            continue
+        m0 = cand
+        break
     if m0:
         body = body[m0.start() :]
     ends = list(re.finditer(r"\bendmodule\b", body, re.I))

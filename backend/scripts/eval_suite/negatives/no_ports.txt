@@ -1,0 +1,3 @@
+This block is a secure accelerator.
+It shall meet timing and stay low power.
+No pin list is provided.

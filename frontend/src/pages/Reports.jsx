@@ -15,9 +15,11 @@ export default function Reports() {
   const [gens, setGens] = useState([]);
   const [signoff, setSignoff] = useState(null);
   const [trace, setTrace] = useState(null);
+  const [learning, setLearning] = useState(null);
 
   useEffect(() => {
     api.get("/projects").then(r => setProjects(r.data));
+    api.get("/learning/status").then(r => setLearning(r.data)).catch(() => setLearning(null));
   }, []);
 
   useEffect(() => {
@@ -33,7 +35,7 @@ export default function Reports() {
   }, [selected]);
 
   const download = (g) => {
-    const ext = ["testbench","assertions","checkers","covergroups","spec2rtl","coverage_holes"].includes(g.module) ? "sv" : "md";
+    const ext = ["testbench","assertions","checkers","covergroups","spec2rtl","coverage_holes","formal_hints"].includes(g.module) ? "sv" : "md";
     const blob = new Blob([g.output || ""], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -57,6 +59,42 @@ export default function Reports() {
       <div className="pin-badge mb-2 inline-block">ARTIFACTS</div>
       <h1 className="font-display text-3xl font-bold mb-1">Reports & Downloads</h1>
       <p className="font-mono text-xs text-slate-400 mb-6">Download every generation artifact you've produced. Readiness tiles are not vendor sign-off.</p>
+
+      {learning && (
+        <div className="card-surface p-4 mb-6" data-testid="model-learning">
+          <div className="font-mono text-xs uppercase tracking-widest text-slate-400 mb-2">Model learning</div>
+          <div className="font-mono text-[11px] text-slate-300 mb-3">
+            Proven benches from this workspace are retrieved into the next prompt. Fail→fix pairs train a QLoRA pass only when the gate is green and the threshold is met.
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+            {[
+              ["experiences", learning.experiences],
+              ["proven", learning.proven_benches],
+              ["fail→fix", learning.failfix_pairs],
+              ["+1 / −1", `${learning.rated_up || 0} / ${learning.rated_down || 0}`],
+            ].map(([k, v]) => (
+              <div key={k} className="border border-[#1E293B] p-2">
+                <div className="font-mono text-[10px] text-slate-500 uppercase">{k}</div>
+                <div className="font-mono text-lg text-emerald-400">{v ?? 0}</div>
+              </div>
+            ))}
+          </div>
+          <div className="font-mono text-[11px] text-slate-400" data-testid="finetune-note">
+            QLoRA: {learning.finetune?.ready ? "ready" : "collecting"} — {learning.finetune?.note}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {(learning.loops || []).map((lp) => (
+              <span
+                key={lp.id}
+                className={`font-mono text-[10px] px-2 py-1 border ${lp.live ? "border-emerald-500/40 text-emerald-400" : "border-slate-600 text-slate-500"}`}
+                title={lp.detail}
+              >
+                {lp.live ? "live" : "offline"} · {lp.name}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-12 gap-4">
         <div className="col-span-12 md:col-span-4 card-surface p-4">

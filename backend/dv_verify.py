@@ -45,6 +45,29 @@ def _tb_module_name(sv: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
+def verilator_build_jobs() -> int:
+    """Parallelism for `verilator --binary` (its -j flag).
+
+    Serial builds spend most of their time in the C++ compile step. Measured on
+    a 14-core laptop: 8.8s serial vs 4.6s at -j 4 (1.91x), and 7.8s -> 4.7s
+    through the real dv_verify path. Capped by default so a multi-tenant box
+    does not thrash every core for one user's build.
+
+    CHIPSUTRA_VERILATOR_JOBS: explicit job count; 1 forces serial (debugging).
+
+    ccache: tried and rejected. Through the WSL shim it measured 1.03x (noise)
+    because Verilator regenerates obj_dir per invocation. A stable build dir
+    avoids the rebuild outright, which is the real saving.
+    """
+    raw = (os.environ.get("CHIPSUTRA_VERILATOR_JOBS") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return max(1, min(4, os.cpu_count() or 2))
+
+
 def _sim_exec_cmd(vbin: str, top: str) -> List[str]:
     """Command to execute the built sim binary from the temp cwd.
 
@@ -65,6 +88,8 @@ def verify_sv_sources(
     top_module: Optional[str] = None,
     mode: str = "lint",
     timeout_s: float = 45.0,
+    sandbox: Optional[str] = None,
+    coverage: bool = False,
 ) -> Dict:
     """
     Verify SystemVerilog sources with Verilator.
@@ -73,6 +98,13 @@ def verify_sv_sources(
     mode: "lint" (default), "compile" (--binary build only),
           or "run" (build + execute; ok requires the sim to print PASS,
           never print FAIL, and exit cleanly)
+    sandbox: None = auto (see dv_sandbox.sandbox_mode), "none" to disable,
+          or an explicit mode. Untrusted RTL must never run unprotected, so
+          CHIPSUTRA_REQUIRE_SANDBOX raises SandboxUnavailable instead of
+          silently degrading.
+    coverage: collect line+toggle coverage when mode is "run". Adds a
+          "coverage" entry to the result. None means "not collected", which is
+          not the same claim as 0%.
     """
     if not sources:
         return {
@@ -126,63 +158,85 @@ def verify_sv_sources(
 
         top = top_module or _tb_module_name(sources[-1][1]) or "tb"
         basenames = [os.path.basename(p) for p in paths]
+
+        # Untrusted RTL: never execute it unprotected when a sandbox exists.
+        from dv_sandbox import require_sandbox, run_sandboxed
+
+        sbx_mode = require_sandbox() if sandbox is None else sandbox
+        sandboxed = sbx_mode in ("native", "bwrap")
+        # Inside the sandbox the bare toolchain name is used: the Windows .bat
+        # shim cannot run inside a Linux namespace.
+        tool = "verilator" if sandboxed else vbin
+
         if mode in ("compile", "run"):
             # --assert is REQUIRED: without it Verilator drops assert statements
             # entirely, so the standard `assert(txn.randomize())` idiom never
             # randomizes and the TB silently tests nothing.
             # --x-initial unique: randomize register power-up state so missing
             # resets are observable (2-state sim otherwise hides them as 0).
+            # -j N: parallel C++ build (1.9x measured); see verilator_build_jobs().
             cmd = [
-                vbin, "--binary", "--timing", "--assert", "--x-initial", "unique",
-                "-Wno-fatal", "--top-module", top,
+                tool, "--binary", "--timing", "--assert", "--x-initial", "unique",
+                "-Wno-fatal", "-j", str(verilator_build_jobs()), "--top-module", top,
             ] + basenames
+            # Coverage must be enabled at build time; the data is written when
+            # the sim exits. Only meaningful for a run.
+            if coverage and mode == "run":
+                cmd += ["--coverage-line", "--coverage-toggle"]
         else:
             # --timing: TBs use #delays / @(posedge) — required for lint since Verilator 5.
-            cmd = [vbin, "--lint-only", "--timing", "-Wno-fatal", "--top-module", top] + basenames
+            cmd = [tool, "--lint-only", "--timing", "-Wno-fatal", "--top-module", top] + basenames
 
         try:
             build_timeout = timeout_s if mode == "lint" else max(timeout_s, 180.0)
-            proc = subprocess.run(
-                cmd,
-                cwd=tmp,
-                capture_output=True,
-                text=True,
-                timeout=build_timeout,
-                encoding="utf-8",
-                errors="replace",
-            )
-            log = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            run_sbx = run_sandboxed(tmp, cmd, timeout_s=build_timeout, mode=sbx_mode)
+            log = ((run_sbx.get("stdout") or "") + "\n" + (run_sbx.get("stderr") or "")).strip()
             errors = [
                 ln.strip()
                 for ln in log.splitlines()
                 if "%Error" in ln or "error:" in ln.lower()
             ][:20]
-            ok = proc.returncode == 0
+            ok = bool(run_sbx.get("ok"))
+            proc_rc = run_sbx.get("returncode")
 
             sim_pass: Optional[bool] = None
             sim_log = ""
             if mode == "run" and ok:
-                run_cmd = _sim_exec_cmd(vbin, top)
+                # +verilator+rand+reset+2 pairs with --x-initial unique.
+                plusargs = ["+verilator+rand+reset+2"]
+                if sandboxed:
+                    exe_cmd = [f"./obj_dir/V{top}"] + plusargs
+                else:
+                    exe_cmd = _sim_exec_cmd(vbin, top) + plusargs
                 try:
-                    sproc = subprocess.run(
-                        run_cmd,
-                        cwd=tmp,
-                        capture_output=True,
-                        text=True,
-                        timeout=60.0,
-                        encoding="utf-8",
-                        errors="replace",
+                    sproc_res = run_sandboxed(
+                        tmp, exe_cmd, timeout_s=60.0, mode=sbx_mode
                     )
-                    sim_log = ((sproc.stdout or "") + "\n" + (sproc.stderr or "")).strip()
+                    sim_log = (
+                        (sproc_res.get("stdout") or "") + "\n" + (sproc_res.get("stderr") or "")
+                    ).strip()
                     printed_pass = bool(re.search(r"\bPASS\b", sim_log))
                     printed_fail = bool(
                         re.search(r"\bFAIL\b|%Error|\$fatal|mismatch", sim_log, re.I)
                     )
-                    sim_pass = sproc.returncode == 0 and printed_pass and not printed_fail
-                except subprocess.TimeoutExpired:
+                    sim_pass = bool(sproc_res.get("ok")) and printed_pass and not printed_fail
+                except Exception as exc:
                     sim_pass = False
-                    sim_log = "simulation timed out (missing $finish?)"
+                    sim_log = f"simulation error: {exc}"[:400]
                 ok = bool(sim_pass)
+
+            # Coverage data is written during the run and lives inside the temp
+            # dir, so it must be collected before that dir is cleaned up.
+            cov_summary = None
+            if coverage and mode == "run":
+                try:
+                    from coverage_parse import collect_coverage
+
+                    cov_summary = collect_coverage(tmp, sandbox=sbx_mode)
+                except Exception as exc:
+                    logger = __import__("logging").getLogger("chipsutra.dv_verify")
+                    logger.debug("coverage collection failed: %s", exc)
+                    cov_summary = None
 
             out = {
                 "ok": ok,
@@ -195,12 +249,16 @@ def verify_sv_sources(
                 "log": log[-6000:],
                 "errors": errors,
                 "top_module": top,
-                "returncode": proc.returncode,
+                "returncode": proc_rc,
                 "command": cmd,
+                "sandbox": sbx_mode,
             }
             if mode == "run":
                 out["sim_pass"] = sim_pass
                 out["sim_log"] = sim_log[-4000:]
+            if coverage:
+                # None = not collected; a dict (even 0%) = measured.
+                out["coverage"] = cov_summary
             return out
         except subprocess.TimeoutExpired:
             return {
@@ -232,12 +290,16 @@ def verify_testbench(
     *,
     tb_name: str = "dut_tb.sv",
     mode: str = "lint",
+    timeout_s: float = 45.0,
+    coverage: bool = False,
 ) -> Dict:
     """Verify TB + DUT RTL together."""
     sources = list(rtl_texts or [])
     sources.append((tb_name, tb_sv or ""))
     top = _tb_module_name(tb_sv)
-    return verify_sv_sources(sources, top_module=top, mode=mode)
+    return verify_sv_sources(
+        sources, top_module=top, mode=mode, timeout_s=timeout_s, coverage=coverage
+    )
 
 
 def verify_status_for_learning(result: Dict) -> Dict:

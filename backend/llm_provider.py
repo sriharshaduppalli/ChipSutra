@@ -9,7 +9,7 @@ Supports THREE modes (auto-detected, in priority order):
 import os
 import logging
 import json as _json
-from typing import AsyncIterator, Optional
+from typing import AsyncIterator, List, Optional
 import httpx
 
 logger = logging.getLogger("chipsutra.llm")
@@ -138,6 +138,48 @@ def ollama_status() -> dict:
     return out
 
 
+def ollama_num_ctx_for_module(module: str = "") -> int:
+    """Week 3: testbench calls stay at 4096 so prefill does not dominate CPU TTFT.
+
+    Other modules keep a larger window (specs, logs). Override with
+    OLLAMA_NUM_CTX_TB / OLLAMA_NUM_CTX.
+    """
+    if (module or "").lower() == "testbench":
+        return int(os.environ.get("OLLAMA_NUM_CTX_TB", "4096"))
+    raw = (os.environ.get("OLLAMA_NUM_CTX") or "").strip()
+    return int(raw) if raw else 8192
+
+
+def ollama_repeat_penalty() -> float:
+    """~1.05: 1.18 punished repeated port names and `@(posedge clk)`."""
+    return float(os.environ.get("OLLAMA_REPEAT_PENALTY", "1.05"))
+
+
+# Post-answer chatter to cut after valid SV (G10).
+#
+# These MUST be phrases that can only be trailing. A stop string is a literal
+# substring match against the token stream, so a *leading* phrase is fatal: the
+# 3B starts replies with "Certainly! Below is…", and the old stop list killed
+# generation at token 2 — zero output, 100% of the time, for every 3B generate.
+# Measured 12 Dec 2026. Never put an opener in this list.
+_SAFE_STOPS = (
+    "\nHope this helps",
+    "\nLet me know if",
+    "\nWould you like",
+    "\nI hope this",
+    "\nFeel free to",
+)
+
+
+def ollama_stop_sequences() -> List[str]:
+    """Stop strings that cut trailing prose without killing a leading answer."""
+    raw = os.environ.get("OLLAMA_STOP")
+    if raw is not None:
+        return [s for s in raw.split("\n") if s.strip()]
+    return list(_SAFE_STOPS)
+
+
+
 def ollama_runtime_options(
     *,
     num_predict: Optional[int] = None,
@@ -179,6 +221,8 @@ async def stream_chat(
     session_id: Optional[str] = None,
     *,
     num_predict: Optional[int] = None,
+    num_ctx: Optional[int] = None,
+    module: str = "",
     cancel_check=None,
 ) -> AsyncIterator[str]:
     """Yield text deltas from the chosen LLM provider.
@@ -229,20 +273,14 @@ async def stream_chat(
             "keep_alive": os.environ.get("OLLAMA_KEEP_ALIVE", "30m"),
             "options": {
                 **ollama_runtime_options(num_predict=int(num_predict)),
+                "num_ctx": int(num_ctx if num_ctx is not None else ollama_num_ctx_for_module(module)),
                 "temperature": float(os.environ.get("OLLAMA_TEMPERATURE", "0.08")),
-                "repeat_penalty": float(os.environ.get("OLLAMA_REPEAT_PENALTY", "1.18")),
+                "repeat_penalty": ollama_repeat_penalty(),
                 "top_p": float(os.environ.get("OLLAMA_TOP_P", "0.85")),
                 # Cut prose after valid SV (G10). Avoid bare ``` — it can truncate mid-fence.
-                "stop": [
-                    s
-                    for s in (
-                        os.environ.get(
-                            "OLLAMA_STOP",
-                            "Certainly!\nHere is\nHope this helps\nLet me know\nIf you need",
-                        )
-                    ).split("\n")
-                    if s.strip()
-                ],
+                # Never include an opener ("Certainly!", "Here is"): a leading match
+                # returns an empty answer. See _SAFE_STOPS.
+                "stop": ollama_stop_sequences(),
             },
         }
         # Time-box 7B so Generate never hangs 10–15 min; skeleton is the floor.
@@ -328,6 +366,8 @@ async def stream_chat(
             user_text,
             session_id,
             num_predict=num_predict,
+            num_ctx=num_ctx,
+            module=module,
             cancel_check=cancel_check,
         ):
             yield delta

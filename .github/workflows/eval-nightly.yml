@@ -26,7 +26,21 @@ jobs:
       - name: Skeleton goldens + planner (no Ollama)
         working-directory: backend
         run: python -m pytest -n 0 -q tests/test_eval_dut_goldens.py tests/test_tb_skeleton.py tests/test_dv_planner.py tests/test_generation_rules.py tests/test_dv_user_config.py tests/test_tb_ral.py tests/test_reg_hjson.py tests/test_ral_crosscheck.py tests/test_scale_emit.py tests/test_signoff.py tests/test_rtl_ir.py
+      - name: Learning-loop unit tests
+        working-directory: backend
+        run: python -m pytest -n 0 -q tests/test_learning_loop.py tests/test_bench_claim.py
+      - name: Learning cycle (export + model card; empty store in CI, real store on the Ollama box)
+        working-directory: backend
+        run: python scripts/learning_cycle.py --out storage/lora
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chipsutra-learning-state
+          path: |
+            models/chipsutra-vlsi/learning/MODEL_CARD.md
+            backend/storage/lora/experience_meta.json
+          if-no-files-found: ignore
       - name: Remind local eval
         run: |
           echo "Full TB bakeoff: backend/scripts/eval_llm_vs_premium.py (needs Ollama + Verilator)."
-          echo "LoRA JSONL accumulates at backend/storage/failfix.jsonl when Generate repairs a TB."
+          echo "Experience + fail→fix pairs accumulate at backend/storage/learning/ on the box running Generate."
+          echo "Run 'python scripts/learning_cycle.py --gate --messages' there to refresh MODEL_CARD.md and the QLoRA export."

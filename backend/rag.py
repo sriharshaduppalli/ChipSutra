@@ -183,7 +183,7 @@ PROTOCOL_PACK_SOURCES: dict[str, tuple[str, ...]] = {
     "canfd": ("protocol_vip_can.txt", "vlsi_protocols_compact.txt"),
     "i3c": ("protocol_vip_i3c.txt", "protocol_vip_serial.txt"),
     "processor": ("protocol_vip_riscv.txt", "protocol_vip_scale.txt"),
-    "ip": ("protocol_vip_anatomy.txt", "verification_stages.txt"),
+    "ip": ("protocol_vip_scale.txt", "protocol_vip_anatomy.txt"),
     "vip": ("protocol_vip_anatomy.txt", "protocol_vip_commercial.txt"),
     "block": ("protocol_vip_scale.txt", "verification_stages.txt"),
     "subsystem": ("protocol_vip_scale.txt", "verification_stages.txt"),
@@ -977,7 +977,8 @@ def retrieve(
         k = (key or "").lower()
         if k and k in PROTOCOL_ALIASES:
             protocol_terms.extend(PROTOCOL_ALIASES[k])
-    preferred = set(_pack_sources(protocol, protocol_variant))
+    pack = set(_pack_sources(protocol, protocol_variant))
+    preferred = set(pack)
     meth = (methodology or "").lower().strip()
     uvm_tb = meth == "uvm" and (module or "") == "testbench"
     if (module or "") == "testbench" and meth in ("sv", "uvm"):
@@ -996,6 +997,10 @@ def retrieve(
         s = _score_chunk(qtok, c, extra, protocol_terms, query_text=alias_text)
         if preferred and c.get("source") in preferred:
             s += 28.0
+        if pack and c.get("source") in pack:
+            # Design analysis named this pack: it must outrank generic alias
+            # hits (e.g. "ral" lighting up every UVM tutorial chunk).
+            s += 12.0
         if uvm_tb and c.get("source") in UVM_DEMOTE_SOURCES:
             s -= 40.0
         scores.append(s)

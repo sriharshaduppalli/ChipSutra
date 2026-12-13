@@ -67,6 +67,10 @@ def test_resolve_model_ollama_defaults(monkeypatch):
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)
     monkeypatch.delenv("CHIPSUTRA_MODEL_7B", raising=False)
     monkeypatch.delenv("CHIPSUTRA_MODEL_3B", raising=False)
+    # Other tests import server.py, which loads .env and leaves OLLAMA_URL in
+    # os.environ; with a live Ollama that would resolve to the installed 3b tag.
+    monkeypatch.delenv("OLLAMA_URL", raising=False)
+    monkeypatch.setattr("llm_router._installed_names", lambda url: [])
     r = resolve_model(provider="ollama", requested_model="", model_tier="3b", ollama_url="")
     assert r["model"] == "chipsutra-vlsi:7b"
     assert "ollama" in r["provider"]

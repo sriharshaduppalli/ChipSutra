@@ -683,39 +683,33 @@ def render_gray_class_tb(module: dict, g: dict, *, cycles: int = 32, seed: int =
         ]
         tag = "bin2gray"
     else:
-        # Same bit-chain as the DUT, in the TB module (not a class function).
-        # Verilator UNOPTFLAT on gray2bin's self-referential `bin` bus then
-        # evaluates DUT and reference identically.
-        assigns = [f"  {dt} exp_{dn};"]
-        assigns.append(f"  assign exp_{dn}[{bits - 1}] = vif.{sn}[{bits - 1}];")
-        for i in range(bits - 2, -1, -1):
-            assigns.append(
-                f"  assign exp_{dn}[{i}] = exp_{dn}[{i + 1}] ^ vif.{sn}[{i}];"
-            )
-        module_body = "\n" + "\n".join(assigns) + "\n"
+        parts = []
+        for i in range(bits - 1, -1, -1):
+            terms = " ^ ".join(f"gray[{j}]" for j in range(bits - 1, i - 1, -1))
+            parts.append(f"({terms})")
+        expr = "{" + ", ".join(parts) + "}"
         tb_name = f"{(module.get('name') or 'dut')}_tb"
+        module_body = f"\n  {dt} exp_{dn};\n  assign exp_{dn} = {expr};\n"
         body = [
             f"  function bit check({dt} {dn}, {dt} exp_{dn});",
             f"    return ({dn} === exp_{dn});",
             "  endfunction",
         ]
         tag = "gray2bin"
-        carg = f"p.{dn}, p.exp_{dn}"
-        extra_fields = [f"  {dt} exp_{dn};"]
-        extra_sample = f"      p.exp_{dn} = {tb_name}.exp_{dn};"
-        mismatch = (
-            f'        $display("[%0t] gray2bin mismatch gray=%b bin=%b exp=%b",'
-            f" $time, p.{sn}, p.{dn}, p.exp_{dn});"
-        )
-    kwargs = {}
-    if g.get("kind") != "bin2gray":
-        kwargs["module_body"] = module_body
-        kwargs["extra_mon_fields"] = extra_fields
-        kwargs["extra_mon_sample"] = extra_sample
-        kwargs["mismatch_display"] = mismatch
-        check_args = carg
-    else:
+        check_args = f"p.{dn}, p.exp_{dn}"
+        gray_kwargs = {
+            "module_body": module_body,
+            "extra_mon_fields": [f"  {dt} exp_{dn};"],
+            "extra_mon_sample": f"      p.exp_{dn} = {tb_name}.exp_{dn};",
+            "mismatch_display": (
+                f'        $display("[%0t] gray2bin mismatch gray=%b bin=%b exp=%b",'
+                f" $time, p.{sn}, p.{dn}, p.exp_{dn});"
+            ),
+            "drive_via_modnet": True,
+        }
+    if g.get("kind") == "bin2gray":
         check_args = f"t.{sn}, p.{dn}"
+        gray_kwargs = {}
     return render_combo_layered_tb(
         module,
         txn_fields=[_rand_field(src)],
@@ -727,7 +721,7 @@ def render_gray_class_tb(module: dict, g: dict, *, cycles: int = 32, seed: int =
         cycles=cycles,
         seed=seed,
         tag=tag,
-        **kwargs,
+        **gray_kwargs,
     )
 
 
@@ -931,6 +925,42 @@ def render_fsm_class_tb(module: dict, fsm: dict, *, cycles: int = 24, seed: int 
         tag="fsm",
         drive_via_modnet=True,
         stim_in_initial=True,
+    )
+
+
+def render_generic_combo_class_tb(module: dict, *, cycles: int = 32, seed: int = 1) -> str:
+    """Unproven bench for a clockless DUT: random stimulus, no invented expected values.
+
+    Drives through module nets (the virtual-interface path does not converge on
+    combinational DUTs under Verilator) and only checks that outputs are not X.
+    A PASS here means "ran without X", which is what the `unproven` label says.
+    """
+    ports = [dict(p) for p in (module.get("ports") or [])]
+    drive = [p for p in ports if (p.get("direction") or "").lower() == "input"]
+    outs = [p for p in ports if (p.get("direction") or "").lower() in ("output", "inout")]
+    txn_fields = [f"  rand {sv_type(p.get('width', ''), p)} {p['name']};" for p in drive]
+    check_args = ", ".join(f"p.{p['name']}" for p in outs)
+    fn_args = ", ".join(f"{sv_type(p.get('width', ''), p)} {p['name']}" for p in outs)
+    x_terms = " && ".join(f"!$isunknown({p['name']})" for p in outs) or "1'b1"
+    check_fn = [
+        "  // unproven: no reference model for this DUT; only X-propagation is checked.",
+        f"  function bit check({fn_args});",
+        f"    return ({x_terms});",
+        "  endfunction",
+    ]
+    return render_combo_layered_tb(
+        module,
+        txn_fields=txn_fields,
+        constraint="soft 1'b1;",
+        check_fn=check_fn,
+        drive_ports=drive,
+        out_ports=outs,
+        check_args=check_args,
+        cycles=cycles,
+        seed=seed,
+        tag="unproven combo",
+        mismatch_display='        $display("[%0t] X on an output (unproven combo bench)", $time);',
+        drive_via_modnet=True,
     )
 
 

@@ -63,12 +63,62 @@ def _mut_and_to_or(rtl: str) -> Optional[str]:
 
 
 def _mut_stuck_output(rtl: str) -> Optional[str]:
-    """First continuous assign RHS → '0 (stuck-at-zero output)."""
-    pat = re.compile(r"(\bassign\s+[A-Za-z_]\w*\s*=\s*)[^;]+;")
+    """First continuous assign RHS → '0 (stuck-at-zero output).
+
+    Indexed LHS (`assign bin[3] = gray[3]`) counts. A bare name-only pattern
+    misses gray-to-binary bit chains.
+    """
+    pat = re.compile(
+        r"(\bassign\s+[A-Za-z_]\w*(?:\s*\[[^\]]+\])?\s*=\s*)[^;]+;"
+    )
     m = pat.search(rtl)
     if not m:
         return None
     return rtl[: m.start()] + m.group(1) + "'0;" + rtl[m.end() :]
+
+
+def _mut_bit_and_to_or(rtl: str) -> Optional[str]:
+    """Flip one bitwise `&` (not `&&`) so a combo equation changes."""
+    for m in re.finditer(r"&", rtl):
+        i = m.start()
+        if i > 0 and rtl[i - 1] == "&":
+            continue
+        if i + 1 < len(rtl) and rtl[i + 1] == "&":
+            continue
+        return rtl[:i] + "|" + rtl[i + 1 :]
+    return None
+
+
+def _mut_bump_decimal(rtl: str) -> Optional[str]:
+    """Bump the first sized decimal literal (`2'd3` → `2'd0`) by one, wrapping."""
+    pat = re.compile(r"\b(\d+)'d([0-9]+)\b")
+    m = pat.search(rtl)
+    if not m:
+        return None
+    width = int(m.group(1))
+    val = int(m.group(2))
+    span = 1 << min(width, 16)
+    nxt = (val + 1) % span
+    if nxt == val:
+        return None
+    return rtl[: m.start()] + f"{width}'d{nxt}" + rtl[m.end() :]
+
+
+def _mut_invert_nba(rtl: str) -> Optional[str]:
+    """Invert one signal copied by non-blocking assign (`q <= d` → `q <= ~d`)."""
+    pat = re.compile(r"(<=\s*)(?!~)([A-Za-z_]\w*)\b")
+    m = pat.search(rtl)
+    if not m:
+        return None
+    return rtl[: m.start()] + m.group(1) + "~" + m.group(2) + rtl[m.end() :]
+
+
+def _mut_xor_to_or(rtl: str) -> Optional[str]:
+    """Flip one `^` to `|` so a gray/parity equation changes."""
+    i = rtl.find("^")
+    if i < 0:
+        return None
+    return rtl[:i] + "|" + rtl[i + 1 :]
 
 
 def _mut_drop_reset(rtl: str) -> Optional[str]:
@@ -90,6 +140,10 @@ MUTATORS: List[Tuple[str, Callable[[str], Optional[str]]]] = [
     ("and_to_or", _mut_and_to_or),
     ("stuck_output", _mut_stuck_output),
     ("drop_reset", _mut_drop_reset),
+    ("invert_nba", _mut_invert_nba),
+    ("xor_to_or", _mut_xor_to_or),
+    ("bit_and_to_or", _mut_bit_and_to_or),
+    ("bump_decimal", _mut_bump_decimal),
 ]
 
 

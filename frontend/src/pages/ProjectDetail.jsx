@@ -21,7 +21,7 @@ import { analyzeTbArchitecture } from "@/lib/tbArchitecture";
 
 const MODULES = [
   { id: "testbench", label: "Testbench", desc: "Layered Pure SV (IF/gen/drv/mon/sb/env/test), or UVM / OVM / VMM" },
-  { id: "assertions", label: "SVA Assertions", desc: "SystemVerilog assertions for protocol/safety/liveness" },
+  { id: "assertions", label: "SVA Assertions", desc: "SVA from DUT ports / spec — falls back to auto-formal if the LLM is empty" },
   { id: "checkers", label: "Checkers", desc: "Reference model + protocol checkers" },
   { id: "covergroups", label: "Covergroups", desc: "Covergroups with bins, cross coverage, illegal_bins" },
   { id: "spec2rtl", label: "Spec → RTL", desc: "Generate synthesizable RTL from a spec" },
@@ -29,7 +29,7 @@ const MODULES = [
   { id: "testplan", label: "Testplan", desc: "Comprehensive testplan / coverage plan" },
   { id: "coverage_holes", label: "Coverage-Hole Tests", desc: "Generate tests to close coverage holes" },
   { id: "debug", label: "Debug Analysis", desc: "Root-cause hints from simulation log" },
-  { id: "formal_hints", label: "Formal Hints", desc: "SVA properties for SymbiYosys formal proofs" },
+  { id: "formal_hints", label: "Formal Hints", desc: "Auto SVA from RTL/spec (deterministic); LLM only if you want extras" },
 ];
 
 const TB_METHODOLOGIES = [
@@ -90,6 +90,10 @@ export default function ProjectDetail() {
   const [ratingBusy, setRatingBusy] = useState(false);
   const [architecture, setArchitecture] = useState(null);
   const [tbReview, setTbReview] = useState(null);
+  // What this bench may claim: golden | unproven (+ source rtl|spec). Shown even when sim says PASS.
+  const [tbClaim, setTbClaim] = useState(null);
+  // Engineer edits to a generated testbench; saved as a human fail→fix pair the model learns from.
+  const [editedOutput, setEditedOutput] = useState(null);
   const [outputTab, setOutputTab] = useState("code");
   const outputRef = useRef(null);
   const generateRef = useRef(null);
@@ -317,10 +321,12 @@ export default function ProjectDetail() {
   const generate = async (overrides = {}) => {
     if (streaming) return;
     setOutput("");
+    setEditedOutput(null);
     setCurrentGenId(null);
     setLearningInfo(null);
     setArchitecture(null);
     setTbReview(null);
+    setTbClaim(null);
     setOutputTab("code");
     setStreamStatus("");
     setStreaming(true);
@@ -338,15 +344,25 @@ export default function ProjectDetail() {
     const rtlFiles = (project?.files || []).filter((f) =>
       /\.(v|sv|vh|svh)$/i.test(f.original_filename || f.filename || ""),
     );
+    const specFiles = (project?.files || []).filter((f) =>
+      /\.(md|markdown|txt|rst|pdf|docx)$/i.test(f.original_filename || f.filename || ""),
+    );
 
-    // Testbench must have RTL selected — otherwise the LLM invents fake ports (e.g. data_in).
+    // Testbench needs a port list: RTL first, else a specification that lists ports.
+    // Without one the LLM would invent a fake DUT (e.g. data_in).
     if (moduleToUse === "testbench" && fileIdsToUse.length === 0) {
       if (rtlFiles.length) {
         fileIdsToUse = [rtlFiles[0].id];
         setSelectedFileIds(fileIdsToUse);
         toast.info(`Auto-selected RTL: ${rtlFiles[0].original_filename || rtlFiles[0].filename}`);
+      } else if (specFiles.length) {
+        fileIdsToUse = [specFiles[0].id];
+        setSelectedFileIds(fileIdsToUse);
+        toast.info(
+          `No RTL — using spec port list from ${specFiles[0].original_filename || specFiles[0].filename}`,
+        );
       } else {
-        toast.error("Upload and select an RTL file (.v/.sv) before generating a testbench");
+        toast.error("Upload RTL (.v/.sv) or a specification with a port list before generating a testbench");
         setStreaming(false);
         return;
       }
@@ -375,12 +391,15 @@ export default function ProjectDetail() {
         if (!Object.keys(dvConfig).length) dvConfig = undefined;
       }
       const meth = moduleToUse === "testbench" ? tbMethodology : "sv";
+      // Pure SV Class-based = "auto": a DUT-matched golden skeleton when one exists
+      // (counter, FIFO, mux, parity, AXI-Lite, APB, ...), the model otherwise.
+      // Procedural = smoke prompt. Other methodologies always go to the model.
       const modeForReq =
         moduleToUse === "testbench"
           ? meth === "sv"
             ? genMode === "smoke" || genMode === "skeleton" || genMode === "fast"
               ? "smoke"
-              : "llm"
+              : "auto"
             : "llm"
           : "llm";
       const res = await fetch(`${API}/generate/stream`, {
@@ -434,6 +453,7 @@ export default function ProjectDetail() {
               setCurrentGenId(j.generation_id);
               if (j.engine) engineUsed = j.engine;
               if (j.tb_methodology) methFromMeta = j.tb_methodology;
+              if (j.claim) setTbClaim(j.claim);
               if (j.engine === "skeleton" && j.tb_methodology && j.tb_methodology !== "sv") {
                 toast.error(
                   `Bug: asked for ${String(j.tb_methodology).toUpperCase()} but got Fast-random SV — restart API and retry.`,
@@ -449,6 +469,7 @@ export default function ProjectDetail() {
             else if (j.type === "done") {
               if (j.engine) engineUsed = j.engine;
               if (j.learning) setLearningInfo(j.learning);
+              if (j.claim || j.learning?.claim) setTbClaim(j.claim || j.learning.claim);
               setStreamStatus("");
               const methNote =
                 methFromMeta && methFromMeta !== "sv"
@@ -473,6 +494,16 @@ export default function ProjectDetail() {
                   ? ` · kill ${j.learning.mutation.kill_rate}`
                   : "";
               if (j.review) setTbReview(j.review);
+              if (j.formal?.saved_file?.name) {
+                toast.success(
+                  `Formal: ${j.formal.saved_file.name} (${(j.formal.properties || []).length} properties)`,
+                );
+                if (j.formal.saved_file.id) {
+                  setSelectedFileIds((prev) =>
+                    prev.includes(j.formal.saved_file.id) ? prev : [...prev, j.formal.saved_file.id],
+                  );
+                }
+              }
               if (j.saved_file?.name) {
                 toast.success(`Saved ${j.saved_file.name} to Files`);
                 if (j.saved_file.id) {
@@ -481,9 +512,20 @@ export default function ProjectDetail() {
                   );
                 }
               }
-              toast.success(
-                `LLM generation complete${methNote}${verifyNote}${simNote}${mutNote}`,
-              );
+              const claimObj = j.claim || j.learning?.claim;
+              const claimNote = claimObj?.label ? ` · ${claimObj.label}` : "";
+              const engineNote =
+                engineUsed && engineUsed !== "llm" ? ` · ${engineUsed}` : "";
+              if (claimObj?.label === "unproven") {
+                toast.warning(
+                  `Generation complete${engineNote}${methNote}${verifyNote}${simNote}${mutNote} · UNPROVEN: no independent model matched; a PASS is not functional proof.`,
+                  { duration: 9000 },
+                );
+              } else {
+                toast.success(
+                  `Generation complete${engineNote}${methNote}${verifyNote}${simNote}${mutNote}${claimNote}`,
+                );
+              }
               // Refresh KG learning score after each TB generation
               if (moduleToUse === "testbench") {
                 api.get(`/kg/learning-score`, { params: { project_id: pid, limit: 40 } })
@@ -519,6 +561,51 @@ export default function ProjectDetail() {
     setRatingBusy(false);
   };
 
+  const hasEdits = editedOutput != null && editedOutput !== output;
+
+  const teachFix = async () => {
+    if (!currentGenId || ratingBusy || !hasEdits) return;
+    setRatingBusy(true);
+    try {
+      const { data } = await api.post(`/generations/${currentGenId}/feedback`, {
+        rating: 1,
+        note: "engineer corrected bench",
+        corrected_output: editedOutput,
+      });
+      setLearningInfo(data.learning || null);
+      setOutput(editedOutput);
+      setEditedOutput(null);
+      toast.success("Saved your fix — stored as a human fail→fix pair for the model");
+    } catch {
+      toast.error("Could not save your fix");
+    }
+    setRatingBusy(false);
+  };
+
+  const promoteGolden = async () => {
+    if (!currentGenId || ratingBusy) return;
+    setRatingBusy(true);
+    try {
+      const { data } = await api.post(`/generations/${currentGenId}/promote`, {
+        corrected_output: hasEdits ? editedOutput : undefined,
+        note: "engineer promote",
+      });
+      setLearningInfo((prev) => ({ ...(prev || {}), promote: data }));
+      if (data?.ok) {
+        toast.success(`Promoted — killed mutant ${data.mutant || ""}`.trim());
+      } else if (data?.reason === "mutant_survived") {
+        toast.warning("Not a golden — the bench did not kill a mutant");
+      } else if (data?.reason === "already_golden") {
+        toast.info("A built-in detector already covers this port set");
+      } else {
+        toast.error(data?.note || data?.reason || "Promote failed");
+      }
+    } catch {
+      toast.error("Could not promote this bench");
+    }
+    setRatingBusy(false);
+  };
+
   useEffect(() => {
     if (!pid) return;
     api.get(`/kg/learning-score`, { params: { project_id: pid, limit: 40 } })
@@ -528,7 +615,7 @@ export default function ProjectDetail() {
 
   const downloadOutput = () => {
     const ext = ["testbench", "assertions", "checkers", "covergroups", "spec2rtl", "coverage_holes"].includes(module) ? "sv" : "md";
-    const blob = new Blob([output], { type: "text/plain" });
+    const blob = new Blob([editedOutput ?? output], { type: "text/plain" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -654,7 +741,7 @@ export default function ProjectDetail() {
             <div className="font-mono text-xs uppercase tracking-widest text-slate-400 mb-3">History ({project.generations?.length || 0})</div>
             <div className="space-y-1 max-h-[300px] overflow-y-auto">
               {project.generations?.map((g) => (
-                <button key={g.id} onClick={() => { setModule(g.module); setOutput(g.output || ""); setOutputTab(g.module === "testbench" ? "arch" : "code"); }} className="w-full text-left p-2 hover:bg-[#1A212D] font-mono text-[11px]" data-testid={`gen-${g.id}`}>
+                <button key={g.id} onClick={() => { setModule(g.module); setOutput(g.output || ""); setEditedOutput(null); setCurrentGenId(g.id); setOutputTab(g.module === "testbench" ? "arch" : "code"); }} className="w-full text-left p-2 hover:bg-[#1A212D] font-mono text-[11px]" data-testid={`gen-${g.id}`}>
                   <div className="text-emerald-400">{g.module}</div>
                   <div className="text-slate-500 truncate">{new Date(g.created_at).toLocaleString()} · {g.model}</div>
                 </button>
@@ -728,7 +815,7 @@ export default function ProjectDetail() {
                     </div>
                     {tbMethodology === "sv" && (
                       <div>
-                        <div className="font-mono text-[10px] uppercase tracking-widest text-slate-500 mb-1">SV style (LLM)</div>
+                        <div className="font-mono text-[10px] uppercase tracking-widest text-slate-500 mb-1">SV style</div>
                         <div className="grid grid-cols-2 gap-1" data-testid="tb-gen-mode">
                           {[
                             { id: "llm", label: "Class-based" },
@@ -760,7 +847,7 @@ export default function ProjectDetail() {
                   placeholder={
                     module === "testbench"
                       ? tbMethodology === "sv"
-                        ? "Always LLM. Class-based = full layered stack. Procedural = smoke-style prompt."
+                        ? "Class-based = DUT-matched golden skeleton when one exists, else the model (labelled unproven). Procedural = smoke-style prompt."
                         : `Generate ${tbMethodology.toUpperCase()} env/agent/test for the selected DUT (commercial simulator).`
                       : "e.g., focus on backpressure and AXI4 protocol violations"
                   }
@@ -937,6 +1024,22 @@ export default function ProjectDetail() {
                     </button>
                   </div>
                 )}
+                {module === "testbench" && tbClaim?.label && (
+                  <span
+                    className={`font-mono text-[10px] uppercase tracking-wide px-1.5 py-0.5 border ${
+                      tbClaim.label === "golden"
+                        ? "border-emerald-500/60 text-emerald-400 bg-emerald-500/10"
+                        : "border-amber-500/60 text-amber-400 bg-amber-500/10"
+                    }`}
+                    title={tbClaim.note || ""}
+                    data-testid="tb-claim-badge"
+                  >
+                    {tbClaim.label}
+                    {tbClaim.source === "spec" ? " · from spec" : ""}
+                    {tbClaim.vip_required ? " · user VIP" : ""}
+                    {tbClaim.first_module_only ? ` · ${tbClaim.benched_module} only` : ""}
+                  </span>
+                )}
                 {streaming && (
                   <span className="font-mono text-[10px] text-emerald-400 animate-pulse" data-testid="stream-status">
                     {streamStatus || "streaming..."}
@@ -964,6 +1067,30 @@ export default function ProjectDetail() {
                     >
                       - weak
                     </button>
+                    {hasEdits && (
+                      <button
+                        type="button"
+                        disabled={ratingBusy}
+                        onClick={teachFix}
+                        className="font-mono text-[10px] px-2 py-1 border border-amber-500/50 text-amber-300 hover:bg-amber-500/10"
+                        title="Save your edits as a human fail→fix pair the model learns from"
+                        data-testid="teach-fix"
+                      >
+                        teach my fix
+                      </button>
+                    )}
+                    {(tbClaim?.label === "unproven" || learningInfo?.claim?.label === "unproven") && (
+                      <button
+                        type="button"
+                        disabled={ratingBusy}
+                        onClick={promoteGolden}
+                        className="font-mono text-[10px] px-2 py-1 border border-sky-500/50 text-sky-300 hover:bg-sky-500/10"
+                        title="Keep this bench as a golden only if it kills a mutant of the real RTL"
+                        data-testid="promote-golden"
+                      >
+                        promote if it kills
+                      </button>
+                    )}
                   </div>
                 )}
                 {output && (
@@ -983,8 +1110,36 @@ export default function ProjectDetail() {
                 )}
               </div>
             </div>
+            {module === "testbench" && tbClaim?.label === "unproven" && !streaming && (
+              <div
+                className="border-b border-amber-500/30 bg-amber-500/5 px-4 py-2 font-mono text-[10px] text-amber-300"
+                data-testid="tb-claim-unproven-note"
+              >
+                <span className="uppercase tracking-wide text-amber-400">Unproven bench · </span>
+                {tbClaim.note ||
+                  "No independent model matched these ports; a sim PASS shows the bench ran, not that the DUT is correct."}
+                {tbClaim.source === "spec" && tbClaim.dut_stub_sv ? (
+                  <span className="text-slate-400"> Compiled against a generated port stub, not RTL.</span>
+                ) : null}
+              </div>
+            )}
+            {module === "testbench" && tbClaim?.label === "golden" && tbClaim?.source === "spec" && !streaming && (
+              <div
+                className="border-b border-[#1E293B] px-4 py-2 font-mono text-[10px] text-slate-400"
+                data-testid="tb-claim-spec-note"
+              >
+                Ports came from the specification. The scoreboard model matched (`{tbClaim.benched_module}`), but the
+                bench was only compiled against a port stub — run it against your RTL before trusting a PASS.
+              </div>
+            )}
             {(learningInfo || kgScore) && module === "testbench" && (
               <div className="border-b border-[#1E293B] px-4 py-2 font-mono text-[10px] text-slate-400 flex flex-wrap gap-x-4 gap-y-1" data-testid="kg-learning-bar">
+                {learningInfo?.claim?.label && (
+                  <span>
+                    Claim: <span className={learningInfo.claim.label === "golden" ? "text-emerald-400" : "text-amber-400"}>{learningInfo.claim.label}</span>
+                    {learningInfo.claim.source === "spec" ? " (spec)" : ""}
+                  </span>
+                )}
                 {learningInfo?.final_score != null && (
                   <span>
                     Output score: <span className="text-emerald-400">{learningInfo.final_score}</span>/100
@@ -1002,6 +1157,11 @@ export default function ProjectDetail() {
                     {learningInfo.mutation?.kill_rate != null
                       ? ` · kill ${learningInfo.mutation.kill_rate}`
                       : ""}
+                    {learningInfo.promote?.ok
+                      ? ` · promoted (${learningInfo.promote.mutant || "mutant killed"})`
+                      : learningInfo.promote?.reason
+                        ? ` · promote: ${learningInfo.promote.reason}`
+                        : ""}
                   </span>
                 )}
                 {kgScore?.kg_learning_score != null && (
@@ -1024,9 +1184,12 @@ export default function ProjectDetail() {
                   height="100%"
                   theme="vs-dark"
                   language={outputExt}
-                  value={output}
+                  value={editedOutput ?? output}
+                  onChange={(v) => {
+                    if (module === "testbench" && !streaming && currentGenId) setEditedOutput(v ?? "");
+                  }}
                   options={{
-                    readOnly: true,
+                    readOnly: !(module === "testbench" && !streaming && currentGenId),
                     minimap: { enabled: false },
                     fontFamily: "JetBrains Mono",
                     fontSize: 12,

@@ -1,0 +1,52 @@
+"""One layered TB shape across ChipSutra-VLSI Modelfiles (v1.8.1)."""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MF = ROOT / "models" / "chipsutra-vlsi"
+
+LAYERED = (
+    "interface counter_rtl_if",
+    "class counter_rtl_generator",
+    "class counter_rtl_driver",
+    "class counter_rtl_monitor",
+    "class counter_rtl_scoreboard",
+    "class counter_rtl_env",
+    "class counter_rtl_test",
+    "expected = expected + 1'b1",
+)
+
+
+def _system(text: str) -> str:
+    start = text.index('SYSTEM """') + len('SYSTEM """')
+    end = text.index('"""', start)
+    return text[start:end]
+
+
+def test_version_is_181():
+    assert (MF / "VERSION").read_text(encoding="utf-8").strip() == "1.8.1"
+
+
+def test_3b_7b_14b_share_layered_fewshot():
+    bodies = {
+        name: (MF / f"Modelfile.{name}").read_text(encoding="utf-8")
+        for name in ("3b", "7b", "14b")
+    }
+    for name, text in bodies.items():
+        for needle in LAYERED:
+            assert needle in text, f"{name} missing {needle}"
+        sys_p = _system(text)
+        assert "Prefer synthesizable RTL unless" not in sys_p
+        assert "ChipVerify" not in sys_p
+        assert "UCIe/BoW flit" not in sys_p
+        assert "verification-only" in sys_p
+        assert "LAYERED" in sys_p
+        assert len(sys_p) < 1800, f"{name} SYSTEM still {len(sys_p)} chars"
+
+
+def test_1_5b_and_ft_are_slim_no_rtl_preference_on_tb():
+    for name in ("Modelfile.1.5b", "Modelfile.ft.example"):
+        text = (MF / name).read_text(encoding="utf-8")
+        sys_p = _system(text)
+        assert "Prefer synthesizable RTL unless" not in sys_p
+        assert "Spec→RTL" in sys_p or "Spec->RTL" in sys_p
+        assert "LAYERED" in sys_p

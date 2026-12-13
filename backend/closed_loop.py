@@ -12,6 +12,7 @@ from debug_classify import classify_log, debug_prompt_block
 from dv_verify import verify_status_for_learning, verify_testbench, verilator_bin
 from evidence_pack import evidence_document
 from failfix_log import append_failfix
+from signoff_evidence import artifact_entry, build_record
 
 
 def env_enabled(name: str, default: str = "auto", *, tool_present: bool = True) -> bool:
@@ -64,6 +65,8 @@ class ClosedLoopResult:
     engine: Optional[str] = None
     learning: Dict[str, Any] = field(default_factory=dict)
     events: List[Dict[str, Any]] = field(default_factory=list)
+    # before→after repair pairs (sim evidence + who fixed it) for the learning loop
+    repair_pairs: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def _progress(stage: str, message: str, **extra: Any) -> Dict[str, Any]:
@@ -96,6 +99,12 @@ async def run_closed_loop(
     analysis: Optional[Dict[str, Any]] = None,
     tool_versions: Optional[Dict[str, Any]] = None,
     model: str = "",
+    seeds: Optional[List[Any]] = None,
+    claim_label: str = "",
+    level: str = "block",
+    profile: str = "readiness",
+    reproduce_command: Optional[List[str]] = None,
+    coverage: bool = False,
 ) -> ClosedLoopResult:
     """Sim-run gate with bounded repair, then mutation + evidence on PASS."""
     verify = verify_fn or verify_testbench
@@ -109,7 +118,30 @@ async def run_closed_loop(
     tb = tb_sv
     proto = protocol or "generic"
 
+    # Whether the injected verifier understands the coverage kwarg. A custom
+    # verify_fn (tests, alternate engine) may not; the sim result matters more
+    # than the coverage number, so degrade rather than fail.
+    _verify_takes_coverage = True
+    if coverage and verify_fn is not None:
+        try:
+            import inspect as _inspect
+
+            _params = _inspect.signature(verify_fn).parameters
+            _verify_takes_coverage = "coverage" in _params or any(
+                p.kind == p.VAR_KEYWORD for p in _params.values()
+            )
+        except (TypeError, ValueError):
+            _verify_takes_coverage = False
+
     def _run(code: str) -> Dict[str, Any]:
+        # Coverage is collected on the sim run itself: Verilator needs the flags
+        # at build time, so it cannot be measured after the fact without a
+        # second build. Passing it here means the final vrun carries the numbers
+        # the sign-off gate needs.
+        if coverage and _verify_takes_coverage:
+            return verify(
+                rtl_sources, code, tb_name=tb_name, mode="run", coverage=True
+            )
         return verify(rtl_sources, code, tb_name=tb_name, mode="run")
 
     def _stamp(code: str, eng: str) -> str:
@@ -137,6 +169,23 @@ async def run_closed_loop(
 
     max_rounds = repair_round_limit()
     rounds = 0
+    repair_pairs: List[Dict[str, Any]] = []
+
+    def _pair(before: str, after: str, prior: Dict[str, Any], classified: Dict[str, Any], fixed_by: str, after_run: Dict[str, Any]) -> None:
+        errs = list(prior.get("errors") or [])[:4]
+        log_tail = (prior.get("sim_log") or "").strip().splitlines()[-4:]
+        repair_pairs.append(
+            {
+                "stage": "sim_repair",
+                "fixed_by": fixed_by,
+                "category": (classified or {}).get("top_category") or "sim_fail",
+                "errors": errs + log_tail,
+                "before_sv": before,
+                "after_sv": after,
+                "verified": bool(_sim_ok(after_run)),
+            }
+        )
+
     while (not _sim_ok(vrun)) and rounds < max_rounds:
         rounds += 1
         log = ((vrun.get("sim_log") or "") + "\n" + "\n".join(vrun.get("errors") or []))[:8000]
@@ -155,11 +204,13 @@ async def run_closed_loop(
             except Exception:
                 fixed = tb
             if fixed and fixed.strip() and fixed != tb:
+                prior_tb, prior_run = tb, vrun
                 tb = _stamp(fixed, "llm_repaired")
                 engine = "llm_repaired"
                 changed = True
                 events.append(_replace(tb, engine))
                 vrun = _run(tb)
+                _pair(prior_tb, tb, prior_run, classified, "mechanical", vrun)
                 if _sim_ok(vrun):
                     break
 
@@ -181,11 +232,13 @@ async def run_closed_loop(
                         cand = mechanical_repair(cand)
                     except Exception:
                         pass
+                prior_tb, prior_run = tb, vrun
                 tb = _stamp(cand, "llm_repaired")
                 engine = "llm_repaired"
                 changed = True
                 events.append(_replace(tb, engine))
                 vrun = _run(tb)
+                _pair(prior_tb, tb, prior_run, classified, "model", vrun)
         if not changed:
             break
 
@@ -209,7 +262,21 @@ async def run_closed_loop(
 
     mut_compact = None
     want_mut = env_enabled("CHIPSUTRA_MUTATION", "auto", tool_present=has_v)
-    if sim_pass and want_mut:
+    # Cost gate: mutation on an unproven bench buys nothing. The sign-off record
+    # blocks on g_claim for unproven inputs regardless of kill rate, so those
+    # builds cannot change any verdict. Measured cost: 1 baseline + up to 4
+    # mutants per generate, each a full Verilator build.
+    claim_l = (claim_label or "").strip().lower()
+    mut_blocked_by_claim = claim_l in ("unproven", "refuse")
+    if sim_pass and want_mut and mut_blocked_by_claim:
+        events.append(
+            _progress(
+                "mutation",
+                f"Mutation skipped: bench claim is '{claim_l}' — kill rate cannot unblock sign-off",
+            )
+        )
+        learning["mutation_skipped_claim"] = claim_l
+    elif sim_pass and want_mut:
         events.append(_progress("mutation", "Mutation test (parallel Verilator)…"))
         rtl_blob = "\n\n".join(body for _n, body in rtl_sources if body)
         rtl_name = (rtl_sources[0][0] if rtl_sources else "dut.sv") or "dut.sv"
@@ -256,6 +323,45 @@ async def run_closed_loop(
     )
     learning["evidence"] = evidence
 
+    # Immutable sign-off evidence record: SHAs, tools, seeds, gates, decision.
+    # Separate from the community evidence pack — this one is hash-stamped and
+    # gated, and it never promotes a Verilator run to vendor sign-off.
+    try:
+        arts: Dict[str, Any] = {}
+        rtl_arts = [
+            artifact_entry(name or f"dut{idx}.sv", body)
+            for idx, (name, body) in enumerate(rtl_sources or [])
+            if (body or "").strip()
+        ]
+        if rtl_arts:
+            arts["rtl"] = rtl_arts
+        if (tb or "").strip():
+            arts["tb"] = [artifact_entry(tb_name or "dut_tb.sv", tb)]
+        learning["signoff_record"] = build_record(
+            dut_name=dut_name or "dut",
+            top_module=dut_name or None,
+            level=level,
+            profile=profile,
+            protocol=proto,
+            claim_label=claim_label or "",
+            artifacts=arts,
+            simulator={
+                "engine": vrun.get("engine") or "verilator",
+                "version": (tool_versions or {}).get("verilator"),
+                "provenance": "local",
+            },
+            tool_versions=tool_versions,
+            compile_ok=vrun.get("ok"),
+            sim_pass=sim_pass,
+            seeds=seeds or [],
+            sim_log=(vrun.get("sim_log") or ""),
+            mutation=mut_compact,
+            coverage=(vrun.get("coverage") if coverage else None),
+            reproduce_command=reproduce_command,
+        )
+    except Exception as exc:  # evidence must never break generation
+        learning["signoff_record_error"] = str(exc)[:200]
+
     if rounds or engine == "skeleton_fallback":
         append_failfix(
             {
@@ -269,4 +375,6 @@ async def run_closed_loop(
             }
         )
 
-    return ClosedLoopResult(tb_sv=tb, engine=engine, learning=learning, events=events)
+    return ClosedLoopResult(
+        tb_sv=tb, engine=engine, learning=learning, events=events, repair_pairs=repair_pairs
+    )

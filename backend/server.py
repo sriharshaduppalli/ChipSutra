@@ -40,6 +40,7 @@ from coverage_parse import parse_text_report, summarize_coverage_dat, trend_poin
 from coverage_merge import merge_summary_points
 from coverage_loop import rank_holes, build_closure_prompt, suggest_resim_plan, closure_status, render_hole_sequence
 from formal_parse import parse_sby_log, find_cex_vcds
+from formal_props import build_auto_formal, rtl_has_sva
 from cdc import analyze_rtl_texts
 from cdc_netlist import analyze_yosys_json, merge_cdc_results
 from cdc_deep import analyze_deep, merge_deep
@@ -94,10 +95,28 @@ from spec_checklist import (
     spec_gate_blocks,
 )
 from spec_ir import extract_spec_ir, spec_ir_prompt_block
+from bench_claim import admit_tb_source, dut_stub_sv, public_claim
+from spec_text import extract_text as extract_spec_file_text, TEXT_EXTS as _INLINE_TEXT_EXTS
 from debug_classify import classify_log, debug_prompt_block
 from closed_loop import run_closed_loop
+from learning_loop import (
+    learning_status as _learning_status,
+    record_experience,
+    record_failfix_pair,
+    record_feedback,
+)
+from exemplar_memory import exemplar_prompt_block
 from evidence_pack import evidence_zip_bytes
 from signoff import build_signoff_board
+import orgs as org_model
+from signoff_evidence import (
+    aggregate_project_verdict,
+    record_markdown,
+    restate_waivers,
+    sign_record,
+    verify_record,
+    waiver_state,
+)
 from tb_methodology import (
     normalize_methodology,
     is_class_methodology,
@@ -134,6 +153,23 @@ def _env(key: str, default: Optional[str] = None) -> str:
     if raw is None:
         raise KeyError(key)
     return raw.strip().strip('"').strip("'").lstrip("\ufeff")
+
+
+def _learning_loops_enabled() -> bool:
+    """Experience capture + exemplar memory (storage/learning). Off with CHIPSUTRA_LEARNING_LOOPS=0."""
+    return os.environ.get("CHIPSUTRA_LEARNING_LOOPS", "true").lower() not in ("0", "false", "no")
+
+
+def _coverage_enabled() -> bool:
+    """Collect line+toggle coverage on the generate sim run.
+
+    On by default: this is what fills g_coverage in the sign-off record, and
+    without it that gate is 'missing' on every record ever produced. Costs an
+    extra few seconds of build time. Off with CHIPSUTRA_GENERATE_COVERAGE=0.
+    """
+    return os.environ.get("CHIPSUTRA_GENERATE_COVERAGE", "true").lower() not in (
+        "0", "false", "no",
+    )
 
 
 MONGO_URL = _env("MONGO_URL")
@@ -246,6 +282,10 @@ db = client[DB_NAME]
 # App
 # =========================
 app = FastAPI(title="ChipSutra API")
+
+# Strong refs to detached generate producers so they are not garbage-collected
+# mid-flight. A durable job must outlive the request that started it.
+_JOB_TASKS: set = set()
 api = APIRouter(prefix="/api")
 
 _cors_raw = os.environ.get("CORS_ORIGINS", "http://localhost:3000" if PUBLIC_MODE else "*")
@@ -481,6 +521,11 @@ async def startup():
     await db.projects.create_index("user_id")
     await db.files.create_index("project_id")
     await db.generations.create_index("project_id")
+    # Durable job events: one row per SSE frame, tailed by seq.
+    await db.generation_events.create_index([("generation_id", 1), ("seq", 1)], unique=True)
+    # Organisations: billing/seat unit. Indexed by member for the org switcher.
+    await db.orgs.create_index("members.user_id")
+    await db.orgs.create_index("slug")
     await db.waitlist.create_index("email", unique=True)
     await db.workspaces.create_index("owner_id")
     await db.workspaces.create_index("members.user_id")
@@ -960,10 +1005,13 @@ async def upload_file(pid: str, file: UploadFile = File(...), kind: str = Form("
         "content_type": file.content_type or "application/octet-stream",
         "storage_path": storage_path,
         # Always keep text RTL/spec inline so Generate works even if local storage
-        # paths differ between Docker and native hosts.
+        # paths differ between Docker and native hosts. PDF/DOCX specs are
+        # text-extracted here so a port list inside them can drive a bench.
         "inline_content": (
             data.decode("utf-8", errors="ignore")
-            if ext in ("v", "sv", "vhd", "vhdl", "txt", "md", "vcd", "log", "rpt", "csv", "json", "lib", "sdc", "xml")
+            if ext in (_INLINE_TEXT_EXTS | {"vcd"})
+            else (extract_spec_file_text(data, ext) or None)
+            if ext in ("pdf", "docx")
             else None
         ),
         "is_deleted": False,
@@ -1007,6 +1055,9 @@ def _get_file_text(fdoc: dict) -> str:
     if path:
         try:
             data, _ = get_object(path)
+            ext = (fdoc.get("ext") or "").lower()
+            if ext in ("pdf", "docx"):
+                return extract_spec_file_text(data, ext)
             return data.decode("utf-8", errors="ignore")
         except Exception as e:
             logger.warning(
@@ -1039,6 +1090,10 @@ async def generate_stream(
 ):
     _rate_limit(f"generate:{user['id']}", max_calls=40, window_s=3600)
     _rate_limit(f"generate_ip:{_client_ip(request)}", max_calls=80, window_s=3600)
+    # One switch for the whole request: durable job events (default) so a client
+    # disconnect cannot discard a finished 4-5 minute generate.
+    _durable = (os.environ.get("CHIPSUTRA_DURABLE_JOBS", "true").strip().lower()
+                not in ("0", "false", "no"))
     proj = await require_project(inp.project_id, user["id"], "editor")
     if inp.module not in MODULE_PROMPTS:
         raise HTTPException(400, "Unknown module")
@@ -1059,6 +1114,54 @@ async def generate_stream(
             if used >= FREE_DAILY_QUOTA:
                 raise HTTPException(429, f"Daily quota reached ({FREE_DAILY_QUOTA} generations/day on Free tier). Upgrade to Pro for unlimited.")
             await db.users.update_one({"id": user["id"]}, {"$inc": {"daily_generations": 1}})
+
+    # ---- Org entitlement enforcement (project belongs to an organisation) ----
+    # The user-level quota above is the self-host / personal path. When a project
+    # is owned by an org, the org's plan is the authority: it carries the seat
+    # cap, the daily generation cap, and the feature flags. Checked here so a
+    # downgrade takes effect immediately rather than at the next billing cycle.
+    if proj.get("org_id"):
+        _org = await db.orgs.find_one({"id": proj["org_id"]}, {"_id": 0})
+        if not _org:
+            raise HTTPException(
+                409, "This project's organisation no longer exists. Contact an admin."
+            )
+        _member = org_model.find_member(_org, user["id"])
+        if not _member:
+            raise HTTPException(403, "You are no longer a member of this organisation")
+        _seat_ok = org_model.entitlement(_org, "seats")
+        if _seat_ok["allowed"] is False:
+            raise HTTPException(402, _seat_ok["reason"] or "Seat limit exceeded")
+        _gen = org_model.entitlement(_org, "generations_per_day")
+        if _gen["value"] is not None:
+            _today = datetime.now(timezone.utc).date().isoformat()
+            _used = await db.usage_daily.find_one(
+                {"org_id": _org["id"], "date": _today}, {"_id": 0, "generations": 1}
+            )
+            _n = int((_used or {}).get("generations") or 0)
+            if _n >= int(_gen["value"]):
+                raise HTTPException(
+                    429,
+                    f"Organisation daily limit reached ({_gen['value']} generations/day "
+                    f"on the {_org.get('plan')} plan). Upgrade the plan to continue.",
+                )
+            await db.usage_daily.update_one(
+                {"org_id": _org["id"], "date": _today},
+                {"$inc": {"generations": 1}},
+                upsert=True,
+            )
+        # Feature gate for the methodology being requested. tb_meth is not
+        # resolved yet at this point in the handler, so normalise here.
+        _need = (
+            "uvm_tb"
+            if inp.module == "testbench"
+            and normalize_methodology(inp.tb_methodology or "sv", prompt=inp.prompt or "")
+            == "uvm"
+            else ""
+        )
+        if _need and not org_model.feature_enabled(_org, _need):
+            _fe = org_model.entitlement(_org, _need)
+            raise HTTPException(402, _fe["reason"] or f"{_need} is not in this plan")
 
     # Gather file contexts
     file_context = ""
@@ -1089,10 +1192,20 @@ async def generate_stream(
             },
             {"_id": 0},
         ).to_list(20)
+        if not fdocs and inp.module == "testbench":
+            # No RTL in the project: a specification with a port list can still drive a bench.
+            fdocs = await db.files.find(
+                {
+                    "project_id": inp.project_id,
+                    "is_deleted": {"$ne": True},
+                    "ext": {"$in": ["md", "txt", "pdf", "docx", "markdown", "rst"]},
+                },
+                {"_id": 0},
+            ).to_list(10)
         if fdocs:
             missing_content = []
             logger.info(
-                "generate: selected file_ids missing; falling back to %d project RTL file(s)",
+                "generate: selected file_ids missing; falling back to %d project RTL/spec file(s)",
                 len(fdocs),
             )
 
@@ -1124,14 +1237,6 @@ async def generate_stream(
     if port_block:
         system_msg += "\n\n--- Parsed RTL interfaces ---\n" + port_block
 
-    extra_rules = rules_for_module(
-        inp.module,
-        has_ports=bool(port_block),
-        tb_methodology=inp.tb_methodology or "sv",
-    )
-    if extra_rules:
-        system_msg += "\n\n" + extra_rules
-
     tb_meth = normalize_methodology(inp.tb_methodology or "sv", prompt=inp.prompt or "")
     if inp.module == "testbench":
         system_msg += "\n\n" + methodology_prompt_block(tb_meth)
@@ -1150,25 +1255,58 @@ async def generate_stream(
         if parsed_modules:
             dut_hint = f"module {parsed_modules[0]['name']}"
 
+    # One intake for RTL and specs: what may this Generate claim? (golden / unproven / refuse)
+    tb_claim: Optional[dict] = None
+    dut_source = "rtl"
+    # Declared here so a testbench driven by a *specification* can populate it
+    # (the spec-derived checker needs requirements). Only spec2rtl used to set
+    # this, which meant the checker could never activate for a testbench.
+    spec_ir: Optional[dict] = None
     # Never let the LLM invent a fake DUT (e.g. ChipSutra / data_in) when no RTL was attached.
     if inp.module == "testbench":
         if not file_bodies:
             if not inp.file_ids and not fdocs:
                 raise HTTPException(
                     400,
-                    "Select at least one RTL file (.v/.sv) in the project before generating a testbench.",
+                    "Select at least one RTL file (.v/.sv) or a specification with a port list before generating a testbench.",
                 )
             names = ", ".join(missing_content[:5]) or "selected file(s)"
             raise HTTPException(
                 400,
-                f"Could not read RTL content for: {names}. "
-                "Re-upload the .v/.sv file, then select it and Generate again.",
+                f"Could not read content for: {names}. "
+                "Re-upload the file, then select it and Generate again.",
             )
-        if not any((m.get("ports") or []) for m in parsed_modules):
-            raise HTTPException(
-                400,
-                "Could not parse DUT ports from the selected files. Open the RTL and confirm it has a module (...) port list.",
-            )
+        tb_claim = admit_tb_source("\n\n".join(file_bodies), prompt=inp.prompt or "")
+        if tb_claim.get("action") != "bench":
+            if tb_claim.get("reason") == "no_port_list":
+                raise HTTPException(
+                    400,
+                    "No port list found in the selected files. RTL needs a module (...) port list; "
+                    "a specification needs lines like `input [7:0] data` or `data: input, 8-bit`.",
+                )
+            raise HTTPException(400, f"Refused ({tb_claim.get('reason')}): {tb_claim.get('note')}")
+        benched = tb_claim.get("module") or {}
+        if tb_claim.get("source") == "spec":
+            parsed_modules = [benched]
+            dut_source = "spec"
+            dut_hint = f"module {benched.get('name') or 'dut'}"
+            # Requirements are needed by the spec-derived checker below. Without
+            # this the checker could never activate for a testbench (spec_ir was
+            # only populated for spec2rtl).
+            try:
+                spec_ir = extract_spec_ir(
+                    "\n\n".join(file_bodies) + "\n" + (inp.prompt or ""),
+                    prompt=inp.prompt or "",
+                )
+            except Exception:
+                logger.exception("spec IR extraction failed for testbench")
+                spec_ir = None
+        elif parsed_modules and not (parsed_modules[0].get("ports") or []):
+            # Bench the first module that has ports, not a port-less wrapper.
+            parsed_modules = [m for m in parsed_modules if m.get("ports")] + [
+                m for m in parsed_modules if not m.get("ports")
+            ]
+            dut_hint = f"module {parsed_modules[0]['name']}"
 
     user_text = (inp.prompt or "").strip()
     if not user_text:
@@ -1263,6 +1401,21 @@ async def generate_stream(
             "\n\n--- Retrieved knowledge (secondary; RTL/analysis override) ---\n"
             + rag_block
         )
+    # Exemplar memory: proven benches from this workspace (sim PASS / mutant kills /
+    # engineer thumbs-up) + recurring failure categories for this protocol.
+    exemplar_used: Optional[dict] = None
+    if inp.module == "testbench" and parsed_modules and _learning_loops_enabled():
+        try:
+            _ex = exemplar_prompt_block(
+                protocol=_proto,
+                ports=list(parsed_modules[0].get("ports") or []),
+                methodology=tb_meth,
+            )
+            if _ex.get("text"):
+                system_msg += "\n\n" + _ex["text"]
+                exemplar_used = {"exemplar": _ex.get("used"), "anti_patterns": _ex.get("anti_patterns")}
+        except Exception:
+            logger.exception("exemplar memory lookup failed")
     try:
         from asfigo_packs import prompt_block as _asfigo_pack_prompt
         _pack = _asfigo_pack_prompt(module=inp.module)
@@ -1299,7 +1452,7 @@ async def generate_stream(
             system_msg += f"\n\n--- Scale knowledge ({_scale}) ---\n" + scale_rag
 
     spec_analysis = None
-    spec_ir = None
+    spec_blob = (inp.prompt or "") + "\n" + file_context[:8000]
     debug_analysis = None
     if inp.module == "spec2rtl":
         spec_blob = (inp.prompt or "") + "\n" + file_context[:8000]
@@ -1323,6 +1476,16 @@ async def generate_stream(
             system_msg += "\n\n" + dblock
 
     protocol_pack = dv_plan.get("protocol_pack") or "generic"
+    extra_rules = rules_for_module(
+        inp.module,
+        has_ports=bool(port_block),
+        tb_methodology=inp.tb_methodology or "sv",
+        protocol=protocol_pack,
+        claim_label=(tb_claim or {}).get("label") or "",
+        ports_module=(parsed_modules[0] if parsed_modules else None),
+    )
+    if extra_rules:
+        system_msg += "\n\n" + extra_rules
     cycles = 32
     seed = 1
     m_cyc = re.search(r"\bcycles\s*=\s*(\d+)\b", inp.prompt or "", re.I)
@@ -1371,9 +1534,9 @@ async def generate_stream(
         # Simple DUTs: short outline only (full gold/skeleton in prompt = multi-minute CPU TTFT).
         # Bus protocols: optional full golden few-shot.
         try:
-            from generation_rules import golden_ref_for_protocol, style_ref_for_protocol
+            from generation_rules import inject_protocol_golden, style_ref_for_protocol
 
-            golden_ref = golden_ref_for_protocol(protocol_pack)
+            golden_ref = inject_protocol_golden(protocol_pack, methodology=tb_meth)
             ref_compact = style_ref_for_protocol(
                 protocol_pack, hint_tb, max_lines=40, methodology=tb_meth
             )
@@ -1461,13 +1624,29 @@ async def generate_stream(
         "router": route,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
+    claim_public = public_claim(tb_claim) if tb_claim else None
+    if claim_public:
+        gen_doc["claim"] = claim_public
     await db.generations.insert_one(gen_doc)
 
     async def event_gen():
         _plan_learn = plan_to_learning(dv_plan)
         if design_analysis is not None:
             _plan_learn["design_analysis"] = analysis_to_learning(design_analysis)
-        yield f"data: {json.dumps({'type': 'meta', 'generation_id': gen_id, 'engine': 'llm', 'tb_methodology': tb_meth if inp.module == 'testbench' else None, 'router': route, 'plan': _plan_learn})}\n\n"
+        yield f"data: {json.dumps({'type': 'meta', 'generation_id': gen_id, 'engine': 'llm', 'tb_methodology': tb_meth if inp.module == 'testbench' else None, 'router': route, 'plan': _plan_learn, 'claim': claim_public})}\n\n"
+        if claim_public:
+            _cl = claim_public
+            _src = "specification port list" if _cl.get("source") == "spec" else "RTL"
+            yield "data: " + json.dumps({
+                "type": "progress",
+                "stage": "claim",
+                "message": (
+                    f"Bench target: {_cl.get('benched_module') or 'dut'} from {_src} · "
+                    f"claim={_cl.get('label')}"
+                    + (" (first module only)" if _cl.get("first_module_only") else "")
+                ),
+                "claim": _cl,
+            }) + "\n\n"
         if design_analysis is not None:
             _da = design_analysis
             _rec = _da.get("recommendation") or {}
@@ -1529,17 +1708,84 @@ async def generate_stream(
                 except Exception:
                     skip_llm = False
 
+            # Scaffold-fill strategy: for an unknown/unproven DUT, asking a small
+            # local model for a whole layered TB truncates mid-file (measured:
+            # 2,118 chars at 700 tok, 3,439 at 1500, inside an overfull 4096
+            # window). Emit the structure and let the model write only the
+            # scoreboard: ~256 chars, 12.7s, and 4/4 mutants killed in testing.
+            scaffold_fill = False
+            if (
+                inp.module == "testbench"
+                and tb_meth == "sv"
+                and parsed_modules
+                and skeleton_sv
+                and not skip_llm
+                and gen_mode_l in ("auto", "class", "oop", "llm", "model")
+                and ((tb_claim or {}).get("label") == "unproven")
+                and file_bodies
+            ):
+                scaffold_fill = True
+
+            # Spec-derived checker: a spec with a port list and numbered
+            # requirements produces a functional checker written from the
+            # REQUIREMENTS, never from RTL. That makes it independent of the
+            # implementation, so it can catch a spec deviation — which a checker
+            # read off the RTL never can. No RTL is shown to the model, on
+            # purpose: showing it would let the model copy the bug.
+            spec_fill = False
+            if (
+                inp.module == "testbench"
+                and tb_meth == "sv"
+                and parsed_modules
+                and skeleton_sv
+                and not skip_llm
+                and dut_source == "spec"
+                and gen_mode_l in ("auto", "class", "oop", "llm", "model")
+                and (spec_ir or {}).get("requirements")
+            ):
+                from tb_spec_fill import function_is_opaque
+
+                # Do not even ask: if the spec withholds the function, a model
+                # will invent one. Measured — a 3B wrote `expected = key ^ salt`
+                # for a spec stating the mixing function is proprietary.
+                if function_is_opaque(
+                    list((spec_ir or {}).get("requirements") or []), spec_blob or ""
+                ):
+                    learning["spec_checker_skipped"] = "function_not_specified"
+                    yield "data: " + json.dumps({
+                        "type": "progress",
+                        "stage": "skeleton",
+                        "message": (
+                            "Spec withholds the functional mapping (proprietary/unstated) — "
+                            "emitting X-check bench instead of an invented model."
+                        ),
+                    }) + "\n\n"
+                else:
+                    spec_fill = True
+
             if inp.module == "spec2rtl" and spec_analysis is not None and spec_gate_blocks(spec_analysis):
                 skip_llm = True
                 final = exploratory_stub_rtl(spec_analysis, prompt=inp.prompt or "")
                 engine_tag = "spec_gate"
 
-            async def _client_gone():
+            async def _disconnected() -> bool:
+                """Single source of truth for 'did the client leave?'.
+
+                In durable mode the producer is detached from the request, so a
+                disconnect must never cancel it. Every check in this handler goes
+                through here; a bare request.is_disconnected() would silently
+                re-introduce the bug this feature exists to fix.
+                """
+                if _durable:
+                    return False
                 return await request.is_disconnected()
 
+            # Passed as cancel_check into the LLM stream. Same policy: a durable
+            # job keeps generating after the client leaves.
+            _client_gone = _disconnected
+
             if skip_llm:
-                if engine_tag == "spec_gate":
-                    yield "data: " + json.dumps({
+                if engine_tag == "spec_gate":                    yield "data: " + json.dumps({
                         "type": "progress",
                         "stage": "spec_gate",
                         "message": (
@@ -1559,6 +1805,188 @@ async def generate_stream(
                     }) + "\n\n"
                     final = skeleton_sv
                     engine_tag = "skeleton"
+            elif spec_fill and parsed_modules:
+                # Checker from the requirements, not the RTL. Independence is
+                # the whole point: no DUT source is shown to the model.
+                from tb_spec_fill import (
+                    build_spec_fill_prompt,
+                    parse_spec_fill,
+                    spec_checker_claim,
+                )
+                from tb_model_fill import ScoreboardFillError
+
+                _mod0 = parsed_modules[0]
+                _reqs = list((spec_ir or {}).get("requirements") or [])
+                yield "data: " + json.dumps({
+                    "type": "progress",
+                    "stage": "llm",
+                    "message": (
+                        f"Spec mode: {len(_reqs)} requirement(s) found — asking "
+                        f"{resolved_model} for a spec-derived checker (no RTL shown)"
+                    ),
+                    "model": resolved_model,
+                }) + "\n\n"
+                fill_chunks: List[str] = []
+                try:
+                    async for delta in llm_stream_chat(
+                        provider=resolved_provider,
+                        model=resolved_model,
+                        system=(
+                            "You are a VLSI verification engineer. Implement the checker "
+                            "from the REQUIREMENTS only. Output only the two functions."
+                        ),
+                        user_text=build_spec_fill_prompt(
+                            module=_mod0, requirements=_reqs, protocol=protocol_pack
+                        ),
+                        session_id=session_id,
+                        num_predict=420,
+                        module="testbench",
+                        cancel_check=_client_gone,
+                    ):
+                        if await _disconnected():
+                            break
+                        fill_chunks.append(delta)
+                        yield "data: " + json.dumps({"type": "delta", "content": delta}) + "\n\n"
+                except Exception as fill_err:
+                    logger.warning("spec fill failed: %s", fill_err)
+                    fill_chunks = []
+
+                _out_name = next(
+                    (
+                        p.get("name")
+                        for p in _mod0.get("ports") or []
+                        if (p.get("direction") or "").lower() in ("output", "inout")
+                    ),
+                    "y",
+                )
+                try:
+                    parsed_spec = parse_spec_fill(
+                        "".join(fill_chunks), out_name=str(_out_name), requirements=_reqs
+                    )
+                    final = render_class_sv_tb(
+                        _mod0, cycles=cycles, seed=seed,
+                        scoreboard_fill={
+                            "predict_fn": parsed_spec["predict_fn"],
+                            "check_fn": parsed_spec["check_fn"],
+                        },
+                    )
+                    engine_tag = "llm_spec_fill"
+                    _claim = spec_checker_claim(parsed_spec)
+                    learning["checker_source"] = _claim["checker_source"]
+                    learning["spec_checker"] = {
+                        "requirements_total": parsed_spec.get("requirements_total"),
+                        "mapped": parsed_spec.get("requirements_mapped"),
+                        "unmapped": parsed_spec.get("requirements_unmapped"),
+                        "coverage_ratio": parsed_spec.get("coverage_ratio"),
+                    }
+                    if claim_public is not None:
+                        learning["claim"] = dict(claim_public)
+                        learning["claim"].update(_claim)
+                    yield "data: " + json.dumps({
+                        "type": "progress",
+                        "stage": "llm",
+                        "message": (
+                            f"Spec checker accepted — covers "
+                            f"{len(parsed_spec.get('requirements_mapped') or [])}/"
+                            f"{parsed_spec.get('requirements_total') or 0} requirements "
+                            f"({_claim['label']})"
+                        ),
+                    }) + "\n\n"
+                except ScoreboardFillError as rej:
+                    final = skeleton_sv
+                    engine_tag = "skeleton_fallback"
+                    learning["checker_source"] = "x_check_only"
+                    learning["fill_rejected"] = str(rej)[:200]
+                    yield "data: " + json.dumps({
+                        "type": "progress",
+                        "stage": "skeleton",
+                        "message": f"Spec checker rejected ({rej}); using X-check skeleton.",
+                    }) + "\n\n"
+                raw = final
+            elif scaffold_fill and parsed_modules:
+                # Structure from the emitter, checking logic from the model.
+                # This is the only place a small local model reliably finishes
+                # inside its context window.
+                from tb_model_fill import (
+                    ScoreboardFillError,
+                    build_fill_prompt,
+                    scoreboard_from_reply,
+                )
+
+                _mod0 = parsed_modules[0]
+                _rtl0 = "\n\n".join(file_bodies)[:4000]
+                yield "data: " + json.dumps({
+                    "type": "progress",
+                    "stage": "llm",
+                    "message": (
+                        f"Scaffold mode: emitting structure, asking {resolved_model} "
+                        "for the scoreboard only"
+                    ),
+                    "model": resolved_model,
+                }) + "\n\n"
+                fill_prompt = build_fill_prompt(
+                    module=_mod0, rtl=_rtl0, protocol=protocol_pack
+                )
+                fill_chunks: List[str] = []
+                try:
+                    async for delta in llm_stream_chat(
+                        provider=resolved_provider,
+                        model=resolved_model,
+                        system=(
+                            "You are a VLSI verification engineer. Output only the two "
+                            "SystemVerilog functions requested, nothing else."
+                        ),
+                        user_text=fill_prompt,
+                        session_id=session_id,
+                        num_predict=320,
+                        module="testbench",
+                        cancel_check=_client_gone,
+                    ):
+                        if await _disconnected():
+                            break
+                        fill_chunks.append(delta)
+                        yield "data: " + json.dumps({"type": "delta", "content": delta}) + "\n\n"
+                except Exception as fill_err:
+                    logger.warning("scoreboard fill failed: %s", fill_err)
+                    fill_chunks = []
+
+                fill_reply = "".join(fill_chunks)
+                out_name = next(
+                    (
+                        p.get("name")
+                        for p in _mod0.get("ports") or []
+                        if (p.get("direction") or "").lower() in ("output", "inout")
+                    ),
+                    "y",
+                )
+                try:
+                    _fill = scoreboard_from_reply(fill_reply, out_name=str(out_name))
+                    final = render_class_sv_tb(
+                        _mod0, cycles=cycles, seed=seed, scoreboard_fill=_fill
+                    )
+                    engine_tag = "llm_scaffold_fill"
+                    learning["checker_source"] = "model_from_rtl"
+                    yield "data: " + json.dumps({
+                        "type": "progress",
+                        "stage": "llm",
+                        "message": (
+                            "Model scoreboard accepted — checker derived from the DUT "
+                            "implementation (catches bugs, not spec deviations)"
+                        ),
+                    }) + "\n\n"
+                except ScoreboardFillError as rej:
+                    final = skeleton_sv
+                    engine_tag = "skeleton_fallback"
+                    learning["checker_source"] = "x_check_only"
+                    learning["fill_rejected"] = str(rej)[:200]
+                    yield "data: " + json.dumps({
+                        "type": "progress",
+                        "stage": "skeleton",
+                        "message": (
+                            f"Model scoreboard rejected ({rej}); using X-check skeleton."
+                        ),
+                    }) + "\n\n"
+                raw = final
             else:
                 yield "data: " + json.dumps({
                     "type": "progress",
@@ -1581,9 +2009,10 @@ async def generate_stream(
                             tb_methodology=tb_meth,
                             protocol=(dv_plan.get("protocol_pack") or "generic"),
                         ),
+                        module=inp.module,
                         cancel_check=_client_gone,
                     ):
-                        if await request.is_disconnected():
+                        if await _disconnected():
                             cancelled = True
                             break
                         raw_chunks.append(delta)
@@ -1612,7 +2041,7 @@ async def generate_stream(
                     else:
                         raise
                 else:
-                    if cancelled or await request.is_disconnected():
+                    if cancelled or await _disconnected():
                         await db.generations.update_one(
                             {"id": gen_id},
                             {"$set": {"status": "cancelled", "error": "client_disconnected"}},
@@ -1762,7 +2191,24 @@ async def generate_stream(
                         )
                         ok_s, iss_s = lint_sva(final, required_ports=ports or None)
                         engine_tag = "llm_repaired"
-                    sva_learning = score_sva(final, required_ports=ports or None)
+                    if not rtl_has_sva(final):
+                        rtl_blob = "\n\n".join(file_bodies)
+                        pack = build_auto_formal(
+                            rtl_text=rtl_blob,
+                            spec_text=inp.prompt or "",
+                            prompt=inp.prompt or "",
+                            dut=(parsed_modules[0].get("name") if parsed_modules else "") or "dut",
+                        )
+                        if pack.get("has_clocked_props") and pack.get("sva"):
+                            final = pack["sva"]
+                            engine_tag = "auto_formal"
+                            sva_learning = {
+                                "ok": True,
+                                "engine": "auto_formal",
+                                "property_count": len(pack.get("properties") or []),
+                            }
+                    if engine_tag != "auto_formal":
+                        sva_learning = score_sva(final, required_ports=ports or None)
                     try:
                         from asfigo_bridge import merge_into
                         from asfigo_packs import ft_sva_catalog
@@ -1901,6 +2347,9 @@ async def generate_stream(
                 "router_reason": route.get("reason"),
                 "resolved_model": resolved_model,
             }
+            if claim_public:
+                learning["claim"] = dict(claim_public)
+                learning["dut_source"] = dut_source
             if sva_learning is not None:
                 learning["sva"] = sva_learning
                 learning["lint_ok"] = sva_learning.get("ok")
@@ -2027,9 +2476,16 @@ async def generate_stream(
                 if _do_verify and tb_meth == "sv":
                     yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': 'Verilator lint (auto when installed)…'})}\n\n"
                     rtl_sources = []
-                    for i, body in enumerate(file_bodies[:6]):
-                        fn = (file_names[i] if i < len(file_names) else f"dut_{i}.sv") or f"dut_{i}.sv"
-                        rtl_sources.append((fn, body))
+                    if dut_source == "spec" and parsed_modules:
+                        # No RTL: elaborate the bench against a port stub (compile proof only).
+                        _stub_name = f"{parsed_modules[0].get('name') or 'dut'}_stub.sv"
+                        rtl_sources.append((_stub_name, dut_stub_sv(parsed_modules[0])))
+                        if claim_public is not None:
+                            learning.setdefault("claim", dict(claim_public))["dut_stub_sv"] = rtl_sources[0][1]
+                    else:
+                        for i, body in enumerate(file_bodies[:6]):
+                            fn = (file_names[i] if i < len(file_names) else f"dut_{i}.sv") or f"dut_{i}.sv"
+                            rtl_sources.append((fn, body))
                     vres = verify_testbench(
                         rtl_sources,
                         extract_sv(full) or full,
@@ -2070,6 +2526,20 @@ async def generate_stream(
                                     tb_name=f"{(dut_name or 'dut')}_tb.sv", mode="lint",
                                 )
                                 if vres_fix.get("ok") or _okf or len(_issf) < len(lint_issues or []):
+                                    if _learning_loops_enabled():
+                                        record_failfix_pair(
+                                            generation_id=gen_id,
+                                            dut_name=dut_name or "",
+                                            protocol=protocol_name,
+                                            methodology=tb_meth,
+                                            stage="compile_repair",
+                                            before_sv=extract_sv(full) or full,
+                                            after_sv=fixed,
+                                            errors=list(vres.get("errors") or []),
+                                            category="verilator_mechanical",
+                                            fixed_by="mechanical",
+                                            verified=bool(vres_fix.get("ok")),
+                                        )
                                     full = stamp_tb_header(
                                         fixed,
                                         engine="llm_repaired",
@@ -2131,6 +2601,20 @@ async def generate_stream(
                                         tb_name=f"{(dut_name or 'dut')}_tb.sv", mode="lint",
                                     )
                                     if vres2.get("ok"):
+                                        if _learning_loops_enabled():
+                                            record_failfix_pair(
+                                                generation_id=gen_id,
+                                                dut_name=dut_name or "",
+                                                protocol=protocol_name,
+                                                methodology=tb_meth,
+                                                stage="compile_repair",
+                                                before_sv=extract_sv(full) or full,
+                                                after_sv=cand,
+                                                errors=list(vres.get("errors") or []),
+                                                category="verilator_compile",
+                                                fixed_by="model",
+                                                verified=True,
+                                            )
                                         full = stamp_tb_header(
                                             cand,
                                             engine="llm_repaired",
@@ -2148,64 +2632,100 @@ async def generate_stream(
                             except Exception:
                                 logger.exception("compiler-error self-repair failed")
 
-                        # 3) Closed loop: sim-run → classify/repair ≤N → skeleton → mutation → evidence
-                        if tb_meth == "sv" and rtl_sources:
-                            try:
-                                from tb_class_lint import repair_class_sv_tb as _loop_mech
+                    # 3) Closed loop: sim-run → classify/repair ≤N → skeleton → mutation → evidence
+                    if dut_source == "spec":
+                        learning["sim_gate"] = "skipped_no_rtl"
+                        yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': 'No RTL — bench compiled against a port stub; simulation skipped'})}\n\n"
+                    elif tb_meth == "sv" and rtl_sources:
+                        try:
+                            from tb_class_lint import repair_class_sv_tb as _loop_mech
 
-                                async def _loop_llm(tb_code, classified, vrun, extra_hint=""):
-                                    if not llm_repair_class_sv:
-                                        return tb_code, False
-                                    errs = list(vrun.get("errors") or [])[:8]
-                                    templates = list((classified or {}).get("templates") or [])[:4]
-                                    if extra_hint:
-                                        templates.append(extra_hint[:400])
-                                    return await llm_repair_class_sv(
-                                        provider=resolved_provider,
-                                        model=resolved_model,
-                                        broken_sv=extract_sv(tb_code) or tb_code,
-                                        issues=learning.get("lint_issues") or [],
-                                        dut_hint=(dut_name or ""),
-                                        session_id=session_id,
-                                        compiler_errors=errs + templates,
-                                    )
-
-                                def _mech(code: str) -> str:
-                                    return _loop_mech(
-                                        extract_sv(code) or code,
-                                        required_ports=ports or None,
-                                        dut_outputs=dut_outs or None,
-                                        port_specs=port_specs or None,
-                                        dut_name=dut_name,
-                                    )
-
-                                loop = await run_closed_loop(
-                                    tb_sv=extract_sv(full) or full,
-                                    rtl_sources=rtl_sources,
-                                    tb_name=f"{(dut_name or 'dut')}_tb.sv",
-                                    dut_name=dut_name or "dut",
-                                    protocol=protocol_name or protocol_pack or "generic",
-                                    skeleton_sv=skeleton_sv or "",
-                                    stamp=lambda code, engine, model, protocol: stamp_tb_header(
-                                        code, engine=engine, model=model, protocol=protocol
-                                    ),
-                                    mechanical_repair=_mech if is_class_sv else None,
-                                    llm_repair=_loop_llm if llm_repair_class_sv else None,
-                                    analysis=design_analysis,
-                                    tool_versions=tool_versions(),
-                                    model=resolved_model or "llm",
+                            async def _loop_llm(tb_code, classified, vrun, extra_hint=""):
+                                if not llm_repair_class_sv:
+                                    return tb_code, False
+                                errs = list(vrun.get("errors") or [])[:8]
+                                templates = list((classified or {}).get("templates") or [])[:4]
+                                if extra_hint:
+                                    templates.append(extra_hint[:400])
+                                return await llm_repair_class_sv(
+                                    provider=resolved_provider,
+                                    model=resolved_model,
+                                    broken_sv=extract_sv(tb_code) or tb_code,
+                                    issues=learning.get("lint_issues") or [],
+                                    dut_hint=(dut_name or ""),
+                                    session_id=session_id,
+                                    compiler_errors=errs + templates,
                                 )
-                                for ev in loop.events:
-                                    yield f"data: {json.dumps(ev)}\n\n"
-                                if loop.tb_sv and loop.tb_sv.strip():
-                                    full = loop.tb_sv
-                                if loop.engine:
-                                    done_engine = loop.engine
-                                learning.update(loop.learning or {})
-                            except Exception:
-                                logger.exception("closed-loop sim/repair/mutation failed")
+
+                            def _mech(code: str) -> str:
+                                return _loop_mech(
+                                    extract_sv(code) or code,
+                                    required_ports=ports or None,
+                                    dut_outputs=dut_outs or None,
+                                    port_specs=port_specs or None,
+                                    dut_name=dut_name,
+                                )
+
+                            loop = await run_closed_loop(
+                                tb_sv=extract_sv(full) or full,
+                                rtl_sources=rtl_sources,
+                                tb_name=f"{(dut_name or 'dut')}_tb.sv",
+                                dut_name=dut_name or "dut",
+                                protocol=protocol_name or protocol_pack or "generic",
+                                skeleton_sv=skeleton_sv or "",
+                                stamp=lambda code, engine, model, protocol: stamp_tb_header(
+                                    code, engine=engine, model=model, protocol=protocol
+                                ),
+                                mechanical_repair=_mech if is_class_sv else None,
+                                llm_repair=_loop_llm if llm_repair_class_sv else None,
+                                analysis=design_analysis,
+                                tool_versions=tool_versions(),
+                                model=resolved_model or "llm",
+                                seeds=[seed],
+                                claim_label=(tb_claim or {}).get("label") or "",
+                                level="block",
+                                # Coverage feeds g_coverage in the evidence
+                                # record. Without it that gate is 'missing' on
+                                # every record, which is the whole reason it
+                                # existed but never passed.
+                                coverage=_coverage_enabled(),
+                                reproduce_command=[
+                                    "verilator", "--binary", "--timing", "--assert",
+                                    "--x-initial", "unique", "--top-module",
+                                    f"{(dut_name or 'dut')}_tb",
+                                    f"{(dut_name or 'dut')}.sv",
+                                    f"{(dut_name or 'dut')}_tb.sv",
+                                ],
+                            )
+                            for ev in loop.events:
+                                yield f"data: {json.dumps(ev)}\n\n"
+                            if loop.tb_sv and loop.tb_sv.strip():
+                                full = loop.tb_sv
+                            if loop.engine:
+                                done_engine = loop.engine
+                            learning.update(loop.learning or {})
+                            if _learning_loops_enabled():
+                                for _pr in getattr(loop, "repair_pairs", None) or []:
+                                    record_failfix_pair(
+                                        generation_id=gen_id,
+                                        dut_name=dut_name or "",
+                                        protocol=protocol_name,
+                                        methodology=tb_meth,
+                                        **_pr,
+                                    )
+                        except Exception:
+                            logger.exception("closed-loop sim/repair/mutation failed")
+
+            if claim_public and inp.module == "testbench":
+                _stub_keep = (learning.get("claim") or {}).get("dut_stub_sv")
+                learning["claim"] = public_claim(tb_claim, sim_pass=learning.get("sim_pass"))
+                if _stub_keep:
+                    learning["claim"]["dut_stub_sv"] = _stub_keep
+                if learning.get("skeleton_fallback"):
+                    learning["claim"]["skeleton_fallback"] = True
 
             saved_file = None
+            formal_info = None
             try:
                 dut_save = "dut"
                 if parsed_modules:
@@ -2223,8 +2743,67 @@ async def generate_stream(
                         "name": saved_file.get("original_filename"),
                         "kind": saved_file.get("kind"),
                     }
+                if inp.module in ("testbench", "spec2rtl"):
+                    rtl_blob = "\n\n".join(file_bodies)
+                    spec_blob = inp.prompt or ""
+                    if inp.module == "spec2rtl":
+                        rtl_blob = (extract_sv(full) or full) + "\n" + rtl_blob
+                    pack = build_auto_formal(
+                        rtl_text=rtl_blob,
+                        spec_text=spec_blob,
+                        prompt=spec_blob,
+                        dut=dut_save,
+                    )
+                    if pack.get("has_clocked_props") and pack.get("sva"):
+                        saved_sva = await _persist_generation_output(
+                            project_id=inp.project_id,
+                            module="formal_hints",
+                            content=pack["sva"],
+                            dut_name=pack.get("ir", {}).get("dut") or dut_save,
+                        )
+                        formal_info = {
+                            "properties": pack.get("properties") or [],
+                            "notes": pack.get("notes") or [],
+                            "saved_file": (
+                                {
+                                    "id": saved_sva.get("id"),
+                                    "name": saved_sva.get("original_filename"),
+                                    "kind": saved_sva.get("kind"),
+                                }
+                                if saved_sva
+                                else None
+                            ),
+                        }
+                        learning["formal"] = {
+                            "property_count": len(pack.get("properties") or []),
+                            "dut": pack.get("ir", {}).get("dut") or dut_save,
+                        }
             except Exception:
                 logger.exception("auto-save generated artifact failed")
+            if inp.module == "testbench" and _learning_loops_enabled():
+                # Loop 1: durable experience row (what was asked, what was produced, what the tools said)
+                try:
+                    if exemplar_used:
+                        learning["exemplar_memory"] = exemplar_used
+                    _first = extract_sv(raw) or raw
+                    record_experience(
+                        generation_id=gen_id,
+                        project_id=inp.project_id or "",
+                        dut_name=(parsed_modules[0].get("name") if parsed_modules else "") or "",
+                        ports=list(parsed_modules[0].get("ports") or []) if parsed_modules else [],
+                        protocol=(dv_plan.get("protocol_pack") or protocol_pack or "generic"),
+                        methodology=tb_meth,
+                        gen_mode=inp.gen_mode or "auto",
+                        model=resolved_model or "",
+                        engine=done_engine,
+                        claim=learning.get("claim"),
+                        prompt=inp.prompt or "",
+                        raw_draft=_first,
+                        final_sv=extract_sv(full) or full,
+                        learning=learning,
+                    )
+                except Exception:
+                    logger.exception("learning experience capture failed")
             await db.generations.update_one(
                 {"id": gen_id},
                 {
@@ -2243,6 +2822,8 @@ async def generate_stream(
                 "engine": done_engine,
                 "learning": learning,
             }
+            if learning.get("claim"):
+                done_payload["claim"] = learning["claim"]
             if saved_file:
                 done_payload["saved_file"] = {
                     "id": saved_file.get("id"),
@@ -2265,6 +2846,8 @@ async def generate_stream(
                     )
                 except Exception:
                     logger.exception("TB quality review failed")
+            if formal_info:
+                done_payload["formal"] = formal_info
             yield f"data: {json.dumps(done_payload)}\n\n"
         except Exception as e:
             logger.exception("Generation error")
@@ -2273,8 +2856,118 @@ async def generate_stream(
             await db.generations.update_one({"id": gen_id}, {"$set": {"status": "error", "error": err}})
             yield f"data: {json.dumps({'type': 'error', 'error': err})}\n\n"
 
-    return StreamingResponse(event_gen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    async def _producer() -> None:
+        """Drive event_gen to completion, persisting every event.
+
+        Runs as its own task so a client disconnect cannot cancel it. The
+        generator's own disconnect checks are disabled in durable mode (see
+        _client_gone), so the work always finishes and the record is written.
+        """
+        from job_events import JobRecorder
+
+        rec = JobRecorder(db, gen_id)
+        try:
+            async for frame in event_gen():
+                await rec.record(frame)
+        except Exception as exc:  # never lose the terminal status
+            logger.exception("durable producer failed")
+            await rec.record(
+                "data: " + json.dumps(
+                    {"type": "error", "error": str(exc).strip() or type(exc).__name__}
+                ) + "\n\n"
+            )
+            try:
+                await db.generations.update_one(
+                    {"id": gen_id}, {"$set": {"status": "error", "error": str(exc)[:300]}}
+                )
+            except Exception:
+                pass
+
+    if not _durable:
+        return StreamingResponse(
+            event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # Durable: the producer is detached from this request.
+    _job_task = asyncio.create_task(_producer())
+    _JOB_TASKS.add(_job_task)
+    _job_task.add_done_callback(_JOB_TASKS.discard)
+
+    async def _tail():
+        from job_events import tail_events
+
+        try:
+            async for ev in tail_events(db, gen_id, after=0):
+                yield "data: " + json.dumps(ev) + "\n\n"
+        except asyncio.CancelledError:
+            # Client left. The producer keeps running and the events are on
+            # disk, so a reconnect with ?after=<seq> resumes the stream.
+            raise
+
+    return StreamingResponse(
+        _tail(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-ChipSutra-Job": gen_id,
+        },
+    )
+
+@api.get("/generations/{gen_id}/stream")
+async def resume_generation_stream(
+    gen_id: str,
+    after: int = Query(0, ge=0),
+    user=Depends(get_current_user),
+):
+    """Resume a durable generate stream from the last event the client saw.
+
+    A disconnected client reconnects with ?after=<last seq> and receives every
+    event it missed, then live events until the job finishes. This is what makes
+    closing the tab safe: the producer kept running.
+    """
+    from job_events import events_after, job_finished, tail_events
+
+    doc = await db.generations.find_one({"id": gen_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Generation not found")
+    await require_project(doc["project_id"], user["id"], "viewer")
+
+    async def _tail():
+        async for ev in tail_events(db, gen_id, after=after):
+            yield "data: " + json.dumps(ev) + "\n\n"
+
+    return StreamingResponse(
+        _tail(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-ChipSutra-Job": gen_id},
+    )
+
+
+@api.get("/generations/{gen_id}/events")
+async def list_generation_events(
+    gen_id: str,
+    after: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
+    user=Depends(get_current_user),
+):
+    """Non-streaming view of the event log (debugging, tests, poll fallback)."""
+    from job_events import events_after, job_finished
+
+    doc = await db.generations.find_one({"id": gen_id}, {"_id": 0, "project_id": 1})
+    if not doc:
+        raise HTTPException(404, "Generation not found")
+    await require_project(doc["project_id"], user["id"], "viewer")
+    rows = await events_after(db, gen_id, after=after, limit=limit)
+    return {
+        "generation_id": gen_id,
+        "count": len(rows),
+        "finished": await job_finished(db, gen_id),
+        "events": rows,
+    }
+
 
 @api.get("/generations/{gen_id}")
 async def get_generation(gen_id: str, user=Depends(get_current_user)):
@@ -2327,7 +3020,14 @@ async def download_generation_evidence(gen_id: str, user=Depends(get_current_use
 
 @api.get("/projects/{pid}/signoff")
 async def project_signoff(pid: str, user=Depends(get_current_user)):
-    """Community readiness tiles. ChipSutra does not claim vendor sign-off."""
+    """One project verdict, derived from the hash-stamped evidence records.
+
+    Previously this returned only the soft readiness board (tiles + 0-100 score
+    that can never fail) while a separate per-generation record held the real
+    gates. A customer asking "can I sign this?" got two answers. The records are
+    now authoritative and the board is supporting evidence: the worst record
+    decides, and an unsigned PASS degrades to CONDITIONAL_PASS.
+    """
     await require_project(pid, user["id"], "viewer")
     gens = await db.generations.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(40)
     covs = await db.coverage_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(10)
@@ -2346,27 +3046,218 @@ async def project_signoff(pid: str, user=Depends(get_current_user)):
         sta_runs=stas,
     )
     board["project_id"] = pid
-    return board
+
+    # Per-design records: only generations that reached a simulation run have one.
+    records = []
+    for g in gens:
+        rec = await _generation_signoff_record(g)
+        if rec:
+            records.append(rec)
+    verdict = aggregate_project_verdict(records, board=board)
+    verdict["project_id"] = pid
+    verdict["readiness_score"] = board.get("score")
+    verdict["not_vendor_signoff"] = True
+    return verdict
 
 
 @api.get("/projects/{pid}/signoff.zip")
 async def project_signoff_zip(pid: str, user=Depends(get_current_user)):
-    """ZIP: signoff.json + latest TB evidence. Not a vendor UCIS dump."""
+    """ZIP of the auditable artifacts: the hash-stamped records, plus the board.
+
+    Previously this shipped only the readiness board and the old community
+    evidence pack — omitting the hash-stamped record entirely, so the download
+    contained the one artifact that cannot fail and none that can be audited.
+    """
     await require_project(pid, user["id"], "viewer")
     gens = await db.generations.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(40)
     board = build_signoff_board(generations=gens)
-    files: dict = {"signoff.json": json.dumps(board, indent=2)}
+    board["project_id"] = pid
+
+    records = []
+    for g in gens:
+        rec = await _generation_signoff_record(g)
+        if rec:
+            records.append((g, rec))
+    verdict = aggregate_project_verdict([r for _g, r in records], board=board)
+
+    files: dict = {
+        "signoff.json": json.dumps(verdict, indent=2),
+        "readiness_board.json": json.dumps(board, indent=2),
+        "signoff_report.md": record_markdown(records[0][1]) if records else _no_record_report(pid),
+    }
+    # Every record, plus a human-readable report per design.
+    for g, rec in records:
+        dut = ((rec.get("design") or {}).get("dut") or g.get("id") or "dut")
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(dut))[:40]
+        files[f"records/{safe}.json"] = json.dumps(rec, indent=2)
+        files[f"records/{safe}.md"] = record_markdown(rec)
+
     tb = next((g for g in gens if g.get("module") == "testbench"), None)
     if tb and (tb.get("output") or "").strip():
         files["tb.sv"] = tb["output"]
-        ev = (tb.get("learning") or {}).get("evidence")
-        if ev:
-            files["evidence.json"] = json.dumps(ev, indent=2)
-    blob = evidence_zip_bytes(document=board, files=files)
+    blob = evidence_zip_bytes(document=verdict, files=files)
     return Response(
         content=blob,
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="chipsutra_{pid[:8]}_signoff.zip"'},
+    )
+
+
+def _no_record_report(pid: str) -> str:
+    return (
+        f"# Sign-off evidence — project {pid[:8]}\n\n"
+        "No hash-stamped evidence record exists for this project.\n\n"
+        "A record is created when a generate reaches a simulation run. "
+        "The readiness board in `readiness_board.json` is supporting evidence only "
+        "and cannot be used to sign off a design.\n"
+    )
+
+
+class SignoffWaiverIn(BaseModel):
+    id: str = ""
+    gate: str
+    owner: str = ""
+    reason: str = ""
+    expires: str = ""
+
+
+class SignoffRestateIn(BaseModel):
+    waivers: List[SignoffWaiverIn] = []
+
+
+class SignoffSignIn(BaseModel):
+    signed_by: str
+    note: str = ""
+
+
+async def _generation_signoff_record(gen: dict) -> Optional[dict]:
+    """Latest sign-off record attached to a generation, if any."""
+    rec = ((gen.get("learning") or {}).get("signoff_record")) or None
+    return rec if isinstance(rec, dict) else None
+
+
+@api.get("/generations/{gen_id}/signoff-record")
+async def generation_signoff_record(gen_id: str, user=Depends(get_current_user)):
+    """Hash-stamped evidence record: SHAs, tools, seeds, gates, verdict.
+
+    `verify` re-derives the content hash so a modified record is detectable.
+    A PASS is reported as `signature_ok: false` until a named human signs it.
+    """
+    gen = await db.generations.find_one({"id": gen_id}, {"_id": 0})
+    if not gen:
+        raise HTTPException(404, "Generation not found")
+    await require_project(gen["project_id"], user["id"], "viewer")
+    rec = await _generation_signoff_record(gen)
+    if not rec:
+        return {
+            "available": False,
+            "reason": "No sim-run evidence on this generation (sim gate skipped or not reached).",
+        }
+    checks = verify_record(rec)
+    return {
+        "available": True,
+        "record": rec,
+        "integrity": {
+            "record_id_matches": checks.get("record_id") == checks.get("recomputed_id"),
+            "problems": [p for p in (checks.get("problems") or []) if p != "PASS record is unsigned — no human has accepted it"],
+        },
+        "signature_ok": bool((rec.get("signature") or {}).get("signed_by")),
+        "decision": (rec.get("decision") or {}).get("status"),
+        "tool_of_record": (rec.get("simulator") or {}).get("is_tool_of_record"),
+    }
+
+
+async def _load_gen_for_edit(gen_id: str, user: dict) -> dict:
+    gen = await db.generations.find_one({"id": gen_id}, {"_id": 0})
+    if not gen:
+        raise HTTPException(404, "Generation not found")
+    await require_project(gen["project_id"], user["id"], "editor")
+    return gen
+
+
+@api.post("/generations/{gen_id}/signoff-record/waivers")
+async def restate_generation_waivers(
+    gen_id: str, inp: SignoffRestateIn, user=Depends(get_current_user)
+):
+    """Restate the verdict with a waiver set. Voids any existing signature."""
+    gen = await _load_gen_for_edit(gen_id, user)
+    rec = await _generation_signoff_record(gen)
+    if not rec:
+        raise HTTPException(400, "No evidence record on this generation")
+    waived = []
+    for w in inp.waivers:
+        st = waiver_state(w.model_dump())
+        if not st["valid"]:
+            raise HTTPException(
+                400,
+                f"Waiver for gate '{w.gate}' is not usable: {', '.join(st['problems'])}. "
+                "A waiver needs an owner, a reason and a future expiry.",
+            )
+        waived.append(w.model_dump())
+    from datetime import date as _date
+
+    learn = dict(gen.get("learning") or {})
+    learn["signoff_record"] = restate_waivers(rec, waivers=waived, today=_date.today())
+    await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
+    out = learn["signoff_record"]
+    return {
+        "ok": True,
+        "record_id": out.get("record_id"),
+        "decision": (out.get("decision") or {}).get("status"),
+        "conditions": (out.get("decision") or {}).get("conditions"),
+        "blockers": (out.get("decision") or {}).get("blockers"),
+    }
+
+
+@api.post("/generations/{gen_id}/signoff-record/sign")
+async def sign_generation_record(gen_id: str, inp: SignoffSignIn, user=Depends(get_current_user)):
+    """Human acceptance. Does not upgrade an OSS run into vendor sign-off."""
+    gen = await _load_gen_for_edit(gen_id, user)
+    rec = await _generation_signoff_record(gen)
+    if not rec:
+        raise HTTPException(400, "No evidence record on this generation")
+    who = (inp.signed_by or "").strip()
+    if not who:
+        raise HTTPException(400, "signed_by is required — an unnamed signature is worthless")
+    decision = (rec.get("decision") or {}).get("status")
+    if decision == "FAIL":
+        raise HTTPException(
+            400,
+            "Refusing to sign a FAIL record. Clear the blockers or add valid waivers first.",
+        )
+    sim = rec.get("simulator") or {}
+    learn = dict(gen.get("learning") or {})
+    learn["signoff_record"] = sign_record(rec, signed_by=who, note=inp.note or "")
+    await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
+    return {
+        "ok": True,
+        "record_id": learn["signoff_record"].get("record_id"),
+        "signed_by": who,
+        "decision": decision,
+        "tool_of_record": sim.get("is_tool_of_record"),
+        "warning": None
+        if sim.get("is_tool_of_record")
+        else (
+            f"Signed on {sim.get('engine')} evidence. This is a ChipSutra internal "
+            "acceptance, not a vendor tapeout sign-off."
+        ),
+    }
+
+
+@api.get("/generations/{gen_id}/signoff-report.md")
+async def generation_signoff_report(gen_id: str, user=Depends(get_current_user)):
+    """Reviewer-facing markdown report derived from the evidence record."""
+    gen = await db.generations.find_one({"id": gen_id}, {"_id": 0})
+    if not gen:
+        raise HTTPException(404, "Generation not found")
+    await require_project(gen["project_id"], user["id"], "viewer")
+    rec = await _generation_signoff_record(gen)
+    if not rec:
+        raise HTTPException(404, "No evidence record on this generation")
+    return Response(
+        content=record_markdown(rec),
+        media_type="text/markdown",
+        headers={"Content-Disposition": 'attachment; filename="signoff_report.md"'},
     )
 
 @api.get("/projects/{pid}/generations")
@@ -2379,6 +3270,9 @@ async def list_generations(pid: str, user=Depends(get_current_user)):
 class GenerationFeedbackIn(BaseModel):
     rating: int  # 1 = thumbs up, -1 = thumbs down
     note: Optional[str] = ""
+    # Engineer's corrected bench (optional). Becomes a human fail→fix pair the
+    # model learns from — the strongest signal we have.
+    corrected_output: Optional[str] = None
 
 
 @api.post("/generations/{gen_id}/feedback")
@@ -2401,6 +3295,36 @@ async def generation_feedback(gen_id: str, inp: GenerationFeedbackIn, user=Depen
             "rated_at": datetime.now(timezone.utc).isoformat(),
         }
     )
+    corrected = (inp.corrected_output or "").strip()
+    if corrected and len(corrected) > 200_000:
+        raise HTTPException(400, "corrected_output too large")
+    if _learning_loops_enabled():
+        try:
+            record_feedback(
+                generation_id=gen_id,
+                rating=inp.rating,
+                note=inp.note or "",
+                user_id=user["id"],
+                has_correction=bool(corrected),
+            )
+            if corrected and gen.get("module") == "testbench":
+                _proto = learn.get("protocol_pack") or learn.get("protocol") or "generic"
+                saved = record_failfix_pair(
+                    generation_id=gen_id,
+                    dut_name=((learn.get("claim") or {}).get("benched_module") or ""),
+                    protocol=str(_proto),
+                    methodology=str(learn.get("tb_methodology") or learn.get("methodology") or "sv"),
+                    stage="human",
+                    before_sv=extract_sv(gen.get("output") or "") or (gen.get("output") or ""),
+                    after_sv=extract_sv(corrected) or corrected,
+                    errors=[(inp.note or "")[:300]] if inp.note else [],
+                    category="human_correction",
+                    fixed_by="human",
+                    verified=None,
+                )
+                learn["human_correction"] = bool(saved)
+        except Exception:
+            logger.exception("learning feedback capture failed")
     await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
     await db.kg_feedback.insert_one(
         {
@@ -2418,6 +3342,61 @@ async def generation_feedback(gen_id: str, inp: GenerationFeedbackIn, user=Depen
         }
     )
     return {"ok": True, "learning": learn}
+
+
+class PromoteIn(BaseModel):
+    corrected_output: Optional[str] = None
+    note: Optional[str] = ""
+
+
+@api.post("/generations/{gen_id}/promote")
+async def promote_generation(gen_id: str, inp: PromoteIn, user=Depends(get_current_user)):
+    """Save an unproven bench as a golden detector only if it kills a mutant."""
+    gen = await db.generations.find_one({"id": gen_id}, {"_id": 0})
+    if not gen:
+        raise HTTPException(404, "Generation not found")
+    await require_project(gen["project_id"], user["id"], "editor")
+    if gen.get("module") != "testbench":
+        raise HTTPException(400, "Only a testbench generation can be promoted")
+    tb = (inp.corrected_output or gen.get("output") or "").strip()
+    if not tb:
+        raise HTTPException(400, "No testbench to promote")
+    fdocs = []
+    if gen.get("file_ids"):
+        fdocs = await db.files.find(
+            {"id": {"$in": gen["file_ids"]}, "project_id": gen["project_id"], "is_deleted": {"$ne": True}},
+            {"_id": 0},
+        ).to_list(20)
+    if not fdocs:
+        fdocs = await db.files.find(
+            {
+                "project_id": gen["project_id"],
+                "is_deleted": {"$ne": True},
+                "$or": [
+                    {"ext": {"$in": ["v", "sv"]}},
+                    {"original_filename": {"$regex": r"\.(v|sv)$", "$options": "i"}},
+                ],
+            },
+            {"_id": 0},
+        ).to_list(8)
+    rtl_parts = [_get_file_text(f) for f in fdocs]
+    rtl = "\n\n".join(t for t in rtl_parts if t)
+    if not rtl.strip():
+        raise HTTPException(400, "No RTL on this generation — cannot run a mutant kill")
+    from tb_promote import try_promote
+
+    learn = dict(gen.get("learning") or {})
+    result = try_promote(
+        rtl=rtl,
+        tb_sv=tb,
+        generation_id=gen_id,
+        dut_name=((learn.get("claim") or {}).get("benched_module") or ""),
+        protocol=str(learn.get("protocol_pack") or learn.get("protocol") or "generic"),
+        note=inp.note or "",
+    )
+    learn["promote"] = {k: v for k, v in result.items() if k != "path"}
+    await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
+    return result
 
 
 @api.get("/kg/learning-score")
@@ -2440,6 +3419,90 @@ async def kg_learning_score(
     report = aggregate_learning_report(docs)
     report["scope"] = {"project_id": project_id, "user_id": user["id"], "limit": limit}
     return report
+
+
+@api.get("/learning/status")
+async def learning_loop_status(user=Depends(get_current_user)):
+    """Model learning loops — reports reality, not configuration.
+
+    `live` means the loop is enabled AND its store is writable AND it holds rows
+    it can act on. A loop that is switched on but has never stored anything is
+    `wired_no_data`, not `live`. A loop whose writes are failing is `broken`.
+    Reporting an env flag as "live" is how a learning system dies unnoticed.
+    """
+    from learning_loop import learning_health
+
+    st = _learning_status()
+    enabled = _learning_loops_enabled()
+    health = learning_health()
+    st["enabled"] = enabled
+    st["store"] = health
+    rows = health.get("rows") or {}
+
+    def _state(*, needs: int, capability: bool = False) -> str:
+        if not enabled:
+            return "disabled"
+        if not health.get("writable"):
+            return "broken"
+        if capability:
+            return "ready"
+        return "live" if needs > 0 else "wired_no_data"
+
+    st["loops"] = [
+        {
+            "id": "exemplar_memory",
+            "name": "Exemplar memory (in-context)",
+            "state": _state(needs=int(st.get("proven_benches") or 0) + int(st.get("rated_up") or 0)),
+            "rows": int(st.get("proven_benches") or 0) + int(st.get("rated_up") or 0),
+            "detail": (
+                "Proven or engineer-approved benches are retrieved into the next prompt for the "
+                "same DUT class. Needs at least one proven bench to do anything."
+            ),
+        },
+        {
+            "id": "failfix",
+            "name": "Fail→fix pairs",
+            "state": _state(needs=int(rows.get("failfix") or 0)),
+            "rows": int(rows.get("failfix") or 0),
+            "detail": "Every Verilator/sim repair and every engineer correction is stored as before→after evidence.",
+        },
+        {
+            "id": "feedback",
+            "name": "Engineer feedback",
+            "state": _state(needs=int(rows.get("feedback") or 0)),
+            "rows": int(rows.get("feedback") or 0),
+            "detail": "Thumbs up/down steer exemplar selection; a corrected bench becomes a human fail→fix pair.",
+        },
+        {
+            "id": "promote",
+            "name": "Promote unproven → golden",
+            "state": _state(needs=0, capability=True),
+            "rows": None,
+            "detail": "POST /generations/{id}/promote: a human-approved bench joins Band A only after it kills a mutant.",
+        },
+        {
+            "id": "finetune",
+            "name": "QLoRA fine-tune",
+            "state": "collecting" if not (st.get("finetune") or {}).get("ready") else "ready",
+            "rows": (st.get("finetune") or {}).get("pairs"),
+            "detail": "Exported by scripts/learning_cycle.py when the threshold is met; trained offline (see LORA.md).",
+        },
+    ]
+    # Back-compat: older UI reads `live`. Derive it from state so it stays honest.
+    for lp in st["loops"]:
+        lp["live"] = lp["state"] in ("live", "ready")
+    st["training_happening"] = False
+    st["truth"] = (
+        "No weights are trained in this app. Learning is in-context (exemplars) plus stored "
+        "evidence for a future QLoRA pass. If every loop reads wired_no_data, the system is "
+        "recording nothing and cannot improve yet."
+    )
+    try:
+        _card = Path(__file__).resolve().parent.parent / "models" / "chipsutra-vlsi" / "learning" / "MODEL_CARD.md"
+        st["model_card"] = str(_card) if _card.is_file() else None
+    except Exception:
+        st["model_card"] = None
+    return st
 
 # =========================
 # Coverage parser (simple)
@@ -2666,7 +3729,9 @@ async def project_traceability(pid: str, user=Depends(get_current_user)):
     await require_project(pid, user["id"], "viewer")
     testplan = await _latest_generation_text(pid, "testplan")
     tb = await _latest_generation_text(pid, "testbench")
-    sva = await _latest_generation_text(pid, "assertions")
+    sva = await _latest_generation_text(pid, "assertions") or await _latest_generation_text(
+        pid, "formal_hints"
+    )
     cover = await _latest_generation_text(pid, "covergroups")
     if not any((testplan, tb, sva, cover)):
         fdocs = await db.files.find(
@@ -4042,7 +5107,9 @@ async def create_workspace(inp: WorkspaceIn, user=Depends(get_current_user)):
         "name": inp.name,
         "description": inp.description or "",
         "members": [],
-        "seat_limit": 5,  # billing seat concept — Free tier default
+        # Seat cap now comes from the org plan when the workspace is attached to
+        # one; this default only applies to a standalone workspace.
+        "seat_limit": 5,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.workspaces.insert_one(doc)
@@ -4128,6 +5195,140 @@ async def workspace_projects(wid: str, user=Depends(get_current_user)):
     docs = await db.projects.find({"workspace_id": wid}, {"_id": 0}).sort("created_at", -1).to_list(500)
     return docs
 
+
+# =========================
+# Organisations (billing + seats + entitlements)
+# =========================
+class OrgIn(BaseModel):
+    name: str
+    plan: str = "free"
+
+
+class OrgMemberIn(BaseModel):
+    email: EmailStr
+    role: str = "member"
+
+
+class OrgPlanIn(BaseModel):
+    plan: str
+
+
+async def _require_org(oid: str, user_id: str, minimum: str = "member") -> dict:
+    """Load an org the caller belongs to, with at least `minimum` role."""
+    doc = await db.orgs.find_one({"id": oid}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Organisation not found")
+    member = org_model.find_member(doc, user_id)
+    if not member or not org_model.role_at_least(member.get("role"), minimum):
+        raise HTTPException(404, "Organisation not found or insufficient permission")
+    doc["current_role"] = member.get("role")
+    return doc
+
+
+@api.get("/orgs/plans")
+async def org_plans():
+    """Public plan catalogue — no secrets, safe for the pricing page."""
+    return {"plans": org_model.list_plans()}
+
+
+@api.post("/orgs")
+async def create_org(inp: OrgIn, user=Depends(get_current_user)):
+    try:
+        doc = org_model.new_org(
+            name=inp.name,
+            owner_id=user["id"],
+            owner_email=user.get("email") or "",
+            plan=inp.plan,
+        )
+    except org_model.OrgError as exc:
+        raise HTTPException(400, str(exc))
+    await db.orgs.insert_one(dict(doc))
+    await log_activity(None, user["id"], user.get("name") or user["email"],
+                       "org_created", "org", doc["id"], doc["name"])
+    return doc
+
+
+@api.get("/orgs")
+async def list_orgs(user=Depends(get_current_user)):
+    docs = await db.orgs.find(
+        {"members.user_id": user["id"]}, {"_id": 0}
+    ).sort("created_at", -1).to_list(100)
+    for d in docs:
+        d["seats"] = org_model.seat_status(d)
+        d["current_role"] = (org_model.find_member(d, user["id"]) or {}).get("role")
+    return docs
+
+
+@api.get("/orgs/{oid}")
+async def get_org(oid: str, user=Depends(get_current_user)):
+    doc = await _require_org(oid, user["id"])
+    doc["seats"] = org_model.seat_status(doc)
+    doc["entitlements"] = {
+        k: org_model.entitlement(doc, k)
+        for k in ("generations_per_day", "seats", "projects", "commercial_sim", "sso")
+    }
+    return doc
+
+
+@api.post("/orgs/{oid}/members")
+async def add_org_member(oid: str, inp: OrgMemberIn, user=Depends(get_current_user)):
+    """Invite a seat. Rejected when the plan's seat limit is reached."""
+    doc = await _require_org(oid, user["id"], "admin")
+    invitee = await db.users.find_one({"email": str(inp.email).lower()}, {"_id": 0, "id": 1})
+    if not invitee:
+        raise HTTPException(400, "No ChipSutra user with that email yet")
+    try:
+        updated = org_model.add_member(
+            doc, user_id=invitee["id"], email=str(inp.email), role=inp.role
+        )
+    except org_model.OrgError as exc:
+        raise HTTPException(400, str(exc))
+    await db.orgs.update_one(
+        {"id": oid},
+        {"$set": {"members": updated["members"], "seats_used": updated["seats_used"],
+                  "updated_at": updated["updated_at"]}},
+    )
+    await create_notification(invitee["id"], "org_invite",
+                              f"Added to organisation '{doc['name']}'",
+                              f"{user.get('name') or user['email']} added you as {inp.role}.")
+    return {"ok": True, "seats": org_model.seat_status(updated)}
+
+
+@api.delete("/orgs/{oid}/members/{uid}")
+async def remove_org_member(oid: str, uid: str, user=Depends(get_current_user)):
+    doc = await _require_org(oid, user["id"], "admin")
+    try:
+        updated = org_model.remove_member(doc, uid)
+    except org_model.OrgError as exc:
+        raise HTTPException(400, str(exc))
+    await db.orgs.update_one(
+        {"id": oid},
+        {"$set": {"members": updated["members"], "seats_used": updated["seats_used"],
+                  "updated_at": updated["updated_at"]}},
+    )
+    return {"ok": True, "seats": org_model.seat_status(updated)}
+
+
+@api.put("/orgs/{oid}/plan")
+async def set_org_plan(oid: str, inp: OrgPlanIn, user=Depends(get_current_user)):
+    """Change plan. Never deletes data; may leave the org over its seat cap."""
+    doc = await _require_org(oid, user["id"], "owner")
+    try:
+        updated = org_model.change_plan(doc, inp.plan)
+    except org_model.OrgError as exc:
+        raise HTTPException(400, str(exc))
+    await db.orgs.update_one(
+        {"id": oid}, {"$set": {"plan": updated["plan"], "updated_at": updated["updated_at"]}}
+    )
+    return {
+        "ok": True,
+        "plan": updated["plan"],
+        "seats": org_model.seat_status(updated),
+        "note": "Existing members are kept even if the new plan has fewer seats; "
+                "new invites are blocked until under the cap.",
+    }
+
+
 # =========================
 # Rate limiting (Redis when REDIS_URL is set, in-memory otherwise — see rate_limit.py)
 # =========================
@@ -4146,6 +5347,8 @@ class FormalIn(BaseModel):
     top_module: Optional[str] = None
     depth: int = 10
     mode: str = "prove"  # prove | bmc
+    auto_props: bool = True
+    spec: str = ""
 
 @api.post("/formal/stream")
 async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
@@ -4185,6 +5388,7 @@ async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
             with tempfile.TemporaryDirectory(prefix="chipsutra_formal_") as tmp:
                 try:
                     written = []
+                    rtl_blobs = []
                     for f in fdocs:
                         text = _get_file_text(f)
                         if not text: continue
@@ -4193,7 +5397,25 @@ async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
                         p = os.path.join(tmp, local)
                         with open(p, "w") as fh: fh.write(text)
                         written.append(p)
+                        rtl_blobs.append(text)
                     top = inp.top_module or _extract_top_module(open(written[0]).read())
+                    if top and inp.auto_props and not any(rtl_has_sva(t) for t in rtl_blobs):
+                        pack = build_auto_formal(
+                            rtl_text="\n\n".join(rtl_blobs),
+                            spec_text=inp.spec or "",
+                            prompt=inp.spec or "",
+                            dut=top,
+                            depth=inp.depth,
+                        )
+                        if pack.get("has_clocked_props") and pack.get("sva"):
+                            sva_name = f"{top}_sva.sv"
+                            sva_path = os.path.join(tmp, sva_name)
+                            with open(sva_path, "w") as fh:
+                                fh.write(pack["sva"])
+                            written.append(sva_path)
+                            yield log(
+                                f"[auto-formal] inferred {len(pack.get('properties') or [])} properties for {top}"
+                            )
                     if not top:
                         yield log("[sby] top module not detected", "error")
                         status = "error"
@@ -5574,16 +6796,69 @@ class FormalPackIn(BaseModel):
     dut: str = "dut"
     depth: int = 20
     sby_log: Optional[str] = None
+    rtl: str = ""
 
 
 @api.post("/formal/pack")
 async def formal_pack_from_spec(inp: FormalPackIn, user=Depends(get_current_user)):
-    """Spec IR → SVA + .sby. Optional CEX log classification."""
+    """Spec IR and/or RTL text → SVA + .sby. Optional CEX log classification."""
     from formal_pack import build_formal_pack, classify_cex
 
-    pack = build_formal_pack(inp.spec, prompt=inp.prompt, dut=inp.dut or "dut", depth=inp.depth)
+    pack = build_formal_pack(
+        inp.spec,
+        prompt=inp.prompt,
+        dut=inp.dut or "dut",
+        depth=inp.depth,
+        rtl_text=inp.rtl or "",
+    )
     if inp.sby_log:
         pack["cex_debug"] = classify_cex(inp.sby_log, prior_sva=pack.get("sva") or "")
+    return pack
+
+
+class FormalFromDesignIn(BaseModel):
+    project_id: str
+    rtl_file_ids: List[str] = Field(default_factory=list)
+    spec: str = ""
+    persist: bool = True
+    depth: int = 16
+    dut: Optional[str] = None
+
+
+@api.post("/formal/from-design")
+async def formal_from_design(inp: FormalFromDesignIn, user=Depends(get_current_user)):
+    """Infer SVA from selected RTL and/or pasted spec. Persist as {dut}_formal.sv."""
+    await require_project(inp.project_id, user["id"], "editor")
+    rtl_blob = ""
+    if inp.rtl_file_ids:
+        fdocs = await db.files.find(
+            {"id": {"$in": inp.rtl_file_ids[:20]}, "project_id": inp.project_id, "is_deleted": {"$ne": True}},
+            {"_id": 0},
+        ).to_list(20)
+        rtl_blob = "\n\n".join(_get_file_text(f) for f in fdocs if _get_file_text(f))
+    if not rtl_blob.strip() and not (inp.spec or "").strip():
+        raise HTTPException(400, "Provide RTL file ids and/or a spec")
+    pack = build_auto_formal(
+        rtl_text=rtl_blob,
+        spec_text=inp.spec or "",
+        prompt=inp.spec or "",
+        dut=inp.dut or "",
+        depth=inp.depth,
+    )
+    saved = None
+    if inp.persist and pack.get("sva"):
+        dut_name = pack.get("ir", {}).get("dut") or inp.dut or "dut"
+        saved = await _persist_generation_output(
+            project_id=inp.project_id,
+            module="formal_hints",
+            content=pack["sva"],
+            dut_name=dut_name,
+        )
+    pack["saved_file"] = (
+        {"id": saved.get("id"), "name": saved.get("original_filename"), "kind": saved.get("kind")}
+        if saved
+        else None
+    )
     return pack
 
 

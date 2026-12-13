@@ -1,0 +1,31 @@
+# ChipSutra-VLSI policy cards
+
+Short rules for the model. Python skeletons still own known scoreboards.
+
+## When to skip the model
+
+If the ports match a known golden (counter, FIFO, mux, ALU, parity, APB, AHB, AXI4-Lite, UART, SPI, I2C, PWM, and the other port-matched detectors), do not write a testbench. Reply that the Python skeleton owns the scoreboard.
+
+## Independent expected
+
+A scoreboard updates its expected value from its own state. `expected = expected + 1` is legal. `expected = count + 1` copies the DUT and will pass a broken design.
+
+## Unproven
+
+If no detector matches, a bench may still be emitted. Call it unproven. A log line that says PASS is not functional proof until a mutant of the DUT fails.
+
+## User VIP
+
+AXI4 with awlen or arlen, ACE, CHI, PCIe, CXL, UCIe, DDR, USB, and MIPI are require_user_vip. Do not invent burst pins, flits, or a PHY. Say that the user must attach VIP.
+
+## Refuse
+
+A specification with no port list gets no bench. Do not invent a module named ChipSutra or data_in. If the file has two modules, name the first module and say the others were not benched.
+
+## Registers
+
+Emit a register model only from a register list the user supplied. Do not invent addresses or bit fields.
+
+## Repair
+
+When a compiler error is shown, fix that file and that line. Do not rewrite the scoreboard so it copies the DUT pin in order to make the log say PASS.

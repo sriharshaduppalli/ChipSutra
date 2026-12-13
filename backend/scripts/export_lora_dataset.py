@@ -42,6 +42,284 @@ def _pair(user: str, assistant: str, tag: str) -> dict:
     }
 
 
+def _focus_system() -> str:
+    return (
+        "You are ChipSutra-VLSI. Known port shapes are scored by a Python skeleton, not by you. "
+        "Answer with skip, unproven, user VIP, or refuse. Do not invent pins, register maps, or burst engines. "
+        "A scoreboard updates expected from its own state, never from the DUT output pin."
+    )
+
+
+_PREDICT = {
+    "counter": "expected increments when enable is set. Do not read the count pin to compute expected.",
+    "fifo": "A queue predicts empty, full, count, and the head word.",
+    "mux": "The output follows sel among the data inputs.",
+    "alu": "expected is add, sub, and, or of the driven operands.",
+    "parity": "expected parity is the XOR of data when valid is set.",
+    "apb": "A shadow register: write a word, then read it back. No burst.",
+    "axi_lite": "A shadow register on the write and read data channels. No awlen.",
+    "ahb": "A shadow memory: write, then read.",
+    "axis": "An accepted beat updates the last data. A traffic counter is not the golden.",
+    "uart": "The captured byte matches the byte that was applied. Not a full bit-time decode.",
+    "spi": "The received byte matches the byte that was shifted in.",
+    "i2c": "The latched byte matches the bits that were strobed.",
+    "pwm": "A local counter predicts the pulse from duty.",
+    "gray": "Each binary bit is the XOR of gray from the MSB down to that bit.",
+    "edge": "rise and fall come from the previous din, not from the DUT outputs.",
+    "debounce": "clean changes only after noisy has held for the settle count.",
+    "shifter": "dout is din shifted by shamt.",
+    "cdc": "q is d delayed by two clocks.",
+    "wishbone": "A shadow memory on cyc, stb, and we.",
+    "avalon": "A shadow memory on address, write, and writedata.",
+    "can": "Idle-bus smoke only. Not a full CAN frame scoreboard.",
+}
+
+
+def _policy_rows() -> list:
+    path = ROOT / "knowledge" / "llm_policy_cards.txt"
+    text = path.read_text(encoding="utf-8")
+    rows = []
+    system = _focus_system()
+    for sec in re.split(r"(?m)^##\s+", text)[1:]:
+        title, _, body = sec.partition("\n")
+        body = body.strip()
+        if len(body) < 20:
+            continue
+        rows.append(
+            {
+                "tag": f"policy:{title.strip()[:40]}",
+                "messages": [
+                    {"role": "system", "content": system},
+                    {
+                        "role": "user",
+                        "content": f"ChipSutra rule: {title.strip()}. What should the model do?",
+                    },
+                    {"role": "assistant", "content": body},
+                ],
+            }
+        )
+    return rows
+
+
+def _predict_rule(protocol: str, mod: dict) -> str:
+    ports = mod.get("ports") or []
+    names = {str(p.get("name") or "").lower() for p in ports}
+    outs = {
+        str(p.get("name") or "").lower()
+        for p in ports
+        if str(p.get("direction") or "").lower() in ("output", "out", "inout")
+    }
+    if protocol == "gray" and "gray" in outs:
+        return "gray is bin XOR (bin shifted right by 1)."
+    if protocol == "counter" and not (names & {"enable", "en", "ce"}):
+        return "Do not invent an enable pin. Predict only from ports that exist."
+    return _PREDICT.get(protocol, "Use the Python detector. Do not copy DUT outputs.")
+
+
+def _decision_rows() -> list:
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from bench_claim import admit_tb_source
+    from dv_planner import classify_dut
+    from rtl_ports import extract_modules
+
+    system = _focus_system()
+    rows = []
+    suite = SUITE
+    files = sorted((suite / "duts").glob("*.sv"))
+    files += sorted((suite / "negatives").glob("*"))
+    axi_burst = """
+module axi_burst (
+  input wire aclk, input wire aresetn,
+  input wire [3:0] awlen, input wire awvalid,
+  output wire awready
+);
+endmodule
+"""
+    extras = [("axi_burst_example", axi_burst)]
+    items = [(p.stem, p.read_text(encoding="utf-8")) for p in files] + extras
+    for name, rtl in items:
+        claim = admit_tb_source(rtl)
+        mods = extract_modules(rtl)
+        plan = classify_dut(mods, rtl_text=rtl) if mods else {}
+        protocol = plan.get("protocol") or "none"
+        tags = plan.get("tags") or []
+        if claim.get("action") == "refuse":
+            answer = (
+                "refuse. No port list, so there is no bench. "
+                "Do not invent a module or pins."
+            )
+            label = "refuse"
+        elif "require_user_vip" in tags:
+            answer = (
+                f"user VIP. protocol={protocol}. Do not generate a pin-level golden "
+                "or a burst engine. The user attaches VIP."
+            )
+            label = "user_vip"
+        elif claim.get("label") == "golden":
+            rule = _predict_rule(protocol, mods[0] if mods else {})
+            only = ""
+            if claim.get("first_module_only"):
+                only = f" Only {claim.get('benched_module')} is benched."
+            answer = (
+                f"skip the model. protocol={protocol}. label=golden. "
+                f"benched_module={claim.get('benched_module')}.{only} {rule}"
+            )
+            label = "golden"
+        else:
+            extra = ""
+            if claim.get("first_module_only"):
+                extra = f" Only {claim.get('benched_module')} is benched."
+            answer = (
+                f"unproven. protocol={protocol}. A sim PASS is not functional proof "
+                f"until a mutant fails.{extra}"
+            )
+            label = "unproven"
+        rows.append(
+            {
+                "tag": f"decision:{label}:{name}",
+                "messages": [
+                    {"role": "system", "content": system},
+                    {
+                        "role": "user",
+                        "content": (
+                            "Classify this source for ChipSutra testbench generation. "
+                            "Do not write the testbench.\n\n"
+                            + rtl.strip()
+                        ),
+                    },
+                    {"role": "assistant", "content": answer},
+                ],
+            }
+        )
+    return rows
+
+
+def write_focus(out: Path) -> int:
+    rows = _policy_rows() + _decision_rows()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    meta = {
+        "count": len(rows),
+        "out": str(out),
+        "purpose": "Policy and classify rows for ChipSutra-VLSI. Not a full testbench corpus. Do not train until the focus set is reviewed and the skeleton gate is still green.",
+        "tags": sorted({r["tag"].split(":")[0] for r in rows}),
+    }
+    (out.parent / "focus_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    print(json.dumps(meta, indent=2))
+    return 0
+
+
+def _experience_prompt(row: dict) -> str:
+    ports = ", ".join(row.get("ports") or [])
+    proto = row.get("protocol") or "generic"
+    prompt = (row.get("prompt") or "").strip()
+    head = (
+        f"Generate a Pure SV testbench (NO UVM) for DUT `{row.get('dut') or 'dut'}` "
+        f"(protocol {proto}; ports {ports})."
+    )
+    return head + (f"\n\nUser request: {prompt[:800]}" if prompt else "")
+
+
+def write_experience(out_dir: Path, *, min_pairs: int | None = None) -> dict:
+    """Rows the model earned from real use (storage/learning), three files:
+
+      chipsutra_exp_sft.jsonl   proven finals (sim PASS + golden, or engineer +1)
+      chipsutra_exp_repair.jsonl broken→fixed with the tool evidence that drove the fix
+      chipsutra_pref.jsonl      {prompt, chosen, rejected}: raw draft vs passing final
+    """
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from learning_loop import (
+        FINETUNE_MIN_PAIRS,
+        experience_path,
+        failfix_pairs_path,
+        feedback_by_generation,
+        iter_jsonl,
+        learning_status,
+    )
+
+    fb = feedback_by_generation()
+    sft: list[dict] = []
+    repair: list[dict] = []
+    pref: list[dict] = []
+
+    for e in iter_jsonl(experience_path()):
+        final = (e.get("final_sv") or "").strip()
+        if not final:
+            continue
+        claim = e.get("claim") or {}
+        rating = (fb.get(e.get("generation_id")) or {}).get("rating")
+        if rating == -1 or claim.get("vip_required") or e.get("skeleton_fallback"):
+            continue
+        proven = (e.get("sim_pass") is True and claim.get("label") == "golden") or rating == 1
+        user = _experience_prompt(e)
+        if proven:
+            sft.append(_pair(user, final[:6000], f"exp_final:{e.get('dut')}"))
+        raw = (e.get("raw_draft") or "").strip()
+        if raw and e.get("sim_pass") is True and re.sub(r"\s+", "", raw) != re.sub(r"\s+", "", final):
+            pref.append(
+                {
+                    "tag": f"pref:{e.get('dut')}",
+                    "prompt": user,
+                    "chosen": final[:6000],
+                    "rejected": raw[:6000],
+                    "why": "chosen passed Verilator sim" + (" and mutation" if e.get("kill_rate") else ""),
+                }
+            )
+
+    for p in iter_jsonl(failfix_pairs_path()):
+        before = (p.get("before_sv") or "").strip()
+        after = (p.get("after_sv") or "").strip()
+        if not before or not after:
+            continue
+        if p.get("verified") is False:
+            continue
+        evidence = "\n".join(f"- {x}" for x in (p.get("errors") or [])[:6])
+        user = (
+            f"Repair this Pure SV testbench for DUT `{p.get('dut') or 'dut'}` "
+            f"(protocol {p.get('protocol') or 'generic'}). Tool evidence:\n{evidence or '- (see bench)'}\n\n"
+            f"Broken bench:\n{before[:3500]}"
+        )
+        repair.append(
+            _pair(user, after[:6000], f"exp_repair:{p.get('stage')}:{p.get('fixed_by')}:{p.get('dut')}")
+        )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = {
+        "sft": out_dir / "chipsutra_exp_sft.jsonl",
+        "repair": out_dir / "chipsutra_exp_repair.jsonl",
+        "pref": out_dir / "chipsutra_pref.jsonl",
+    }
+    for key, rows in (("sft", sft), ("repair", repair), ("pref", pref)):
+        with files[key].open("w", encoding="utf-8") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+    need = FINETUNE_MIN_PAIRS if min_pairs is None else min_pairs
+    pairs = len(repair) + len(pref)
+    meta = {
+        "sft": len(sft),
+        "repair": len(repair),
+        "pref": len(pref),
+        "pairs": pairs,
+        "pairs_needed": need,
+        "ready": pairs >= need,
+        "files": {k: str(v) for k, v in files.items()},
+        "status": learning_status(),
+        "purpose": (
+            "Experience rows from real ChipSutra use. Train only when ready=true and "
+            "scripts/prove_designs.py is green; keep the skeleton gate as the judge."
+        ),
+    }
+    (out_dir / "experience_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return meta
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument(
@@ -49,7 +327,31 @@ def main() -> int:
         type=str,
         default=str(ROOT / "storage" / "lora" / "chipsutra_dv.jsonl"),
     )
+    ap.add_argument(
+        "--focus",
+        action="store_true",
+        help="Write policy + classify rows only (the set the model is allowed to learn first)",
+    )
+    ap.add_argument(
+        "--experience",
+        action="store_true",
+        help="Write SFT/repair/preference rows from storage/learning (what the model earned in real use)",
+    )
     args = ap.parse_args()
+    if args.experience:
+        default_out = str(ROOT / "storage" / "lora" / "chipsutra_dv.jsonl")
+        exp_dir = ROOT / "storage" / "lora" if args.out == default_out else Path(args.out)
+        meta = write_experience(exp_dir)
+        print(json.dumps({k: v for k, v in meta.items() if k != "status"}, indent=2))
+        return 0
+    if args.focus:
+        default_out = str(ROOT / "storage" / "lora" / "chipsutra_dv.jsonl")
+        focus_out = (
+            ROOT.parent / "models" / "chipsutra-vlsi" / "learning" / "chipsutra_focus.jsonl"
+            if args.out == default_out
+            else Path(args.out)
+        )
+        return write_focus(focus_out)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
 

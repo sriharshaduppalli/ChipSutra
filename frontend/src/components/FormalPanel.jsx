@@ -17,6 +17,7 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
   const [specText, setSpecText] = useState("");
   const [packing, setPacking] = useState(false);
   const [pack, setPack] = useState(null);
+  const [autoProps, setAutoProps] = useState(true);
 
   const rtlIds = selectedFileIds.filter(fid => {
     const f = (project.files || []).find(x => x.id === fid);
@@ -36,6 +37,8 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
           top_module: topModule || null,
           depth,
           mode,
+          auto_props: autoProps,
+          spec: specText,
         }),
       });
       if (!res.ok || !res.body) throw new Error();
@@ -69,22 +72,29 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
     setPacking(true);
     setPack(null);
     try {
-      const res = await fetch(`${API}/formal/pack`, {
+      const res = await fetch(`${API}/formal/from-design`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}` },
         body: JSON.stringify({
+          project_id: project.id,
+          rtl_file_ids: rtlIds,
           spec: specText,
-          prompt: specText,
-          dut: topModule || "dut",
+          dut: topModule || null,
           depth,
+          persist: true,
         }),
       });
       if (!res.ok) throw new Error("pack failed");
       const data = await res.json();
       setPack(data);
-      toast.success("SVA pack built from Spec IR");
+      const n = (data.properties || []).length;
+      toast.success(
+        data.saved_file?.name
+          ? `Saved ${data.saved_file.name} · ${n} properties`
+          : `Inferred ${n} properties`,
+      );
     } catch {
-      toast.error("Spec pack failed");
+      toast.error("Could not infer properties from RTL/spec");
     }
     setPacking(false);
   };
@@ -112,11 +122,18 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
             <input type="number" min={1} max={30} value={depth} onChange={e => setDepth(parseInt(e.target.value) || 10)} className="w-16 bg-[#0B0E14] border border-[#1E293B] px-2 py-1 text-xs font-mono focus:outline-none focus:border-emerald-500" data-testid="formal-depth" />
           </div>
           <input placeholder="top module (auto)" value={topModule} onChange={e => setTopModule(e.target.value)} className="flex-1 min-w-[180px] bg-[#0B0E14] border border-[#1E293B] px-2 py-1 text-xs font-mono focus:outline-none focus:border-emerald-500" data-testid="formal-top" />
+          <label className="font-mono text-[10px] text-slate-400 inline-flex items-center gap-1">
+            <input type="checkbox" checked={autoProps} onChange={(e) => setAutoProps(e.target.checked)} data-testid="formal-auto-props" />
+            auto-props
+          </label>
           <button disabled={running || rtlIds.length === 0} onClick={run} className="btn-neon text-xs inline-flex items-center gap-1" data-testid="formal-run">
             {running ? <><Loader2 size={12} className="animate-spin" /> Proving...</> : <><Play size={12} /> Run Formal</>}
           </button>
         </div>
-        <div className="p-2 border-b border-[#1E293B] font-mono text-[10px] text-slate-500">RTL must contain <span className="text-emerald-400">`assert property`</span>, <span className="text-emerald-400">`assume property`</span>, or <span className="text-emerald-400">`cover property`</span>. Or paste a spec below to emit a conservative BMC pack (not Jasper sign-off).</div>
+        <div className="p-2 border-b border-[#1E293B] font-mono text-[10px] text-slate-500">
+          Select DUT RTL (no SVA required). Auto-props infers reset/enable/FIFO/handshake contracts from parsed ports or a pasted spec.
+          Not Jasper sign-off. Combo DUTs without a clock are skipped — ChipSutra will not invent clk.
+        </div>
         <div className="px-4 py-2 border-b border-[#1E293B] space-y-2">
           <textarea
             value={specText}
@@ -125,9 +142,14 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
             className="w-full h-16 bg-[#0B0E14] border border-[#1E293B] px-2 py-1 text-[11px] font-mono text-slate-200"
             data-testid="formal-spec"
           />
-          <button type="button" onClick={buildPack} disabled={packing} className="btn-outline-neon text-[10px]" data-testid="formal-pack">
-            {packing ? "Building…" : "Build SVA pack from spec"}
+          <button type="button" onClick={buildPack} disabled={packing || (!rtlIds.length && !specText.trim())} className="btn-outline-neon text-[10px]" data-testid="formal-pack">
+            {packing ? "Building…" : "Generate properties from RTL / spec"}
           </button>
+          {pack?.properties?.length > 0 && (
+            <div className="font-mono text-[10px] text-slate-400" data-testid="formal-prop-list">
+              {pack.properties.map((p) => `${p.kind} ${p.name}`).join(" · ")}
+            </div>
+          )}
           {pack?.sva && (
             <pre className="max-h-28 overflow-auto text-[10px] text-slate-400 font-mono whitespace-pre-wrap" data-testid="formal-pack-sva">{pack.sva}</pre>
           )}
@@ -149,7 +171,7 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
           {logs.length === 0 && !running && (
             <div className="text-slate-500">
               <div className="text-emerald-400">chipsutra ~ formal $</div>
-              <div className="mt-2">Select .v/.sv files with SVA properties and hit Run Formal.</div>
+              <div className="mt-2">Select DUT .v/.sv files and hit Run Formal — properties are inferred if the RTL has none.</div>
               <div className="mt-1">Runs <span className="text-emerald-400">SymbiYosys</span> with <span className="text-emerald-400">Yosys + Z3 SMT</span>.</div>
             </div>
           )}

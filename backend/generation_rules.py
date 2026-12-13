@@ -63,9 +63,9 @@ Rules: separate mailbox new(); task→endtask; always #5 clk=~clk; independent g
 
 def golden_ref_for_protocol(protocol: str, max_chars: int = 4500) -> str:
     """Golden TB text for a protocol, or "" when none/unavailable."""
-    proto = (protocol or "").lower()
+    proto = (protocol or "").lower().strip()
     # Skip heavy gold for simple DUTs (latency). Modelfile few-shot covers them.
-    if proto in _LIGHT_PROMPT_PROTOCOLS:
+    if proto in _LIGHT_PROMPT_PROTOCOLS or proto in ("", "generic", "unknown"):
         return ""
     fname = GOLDEN_REF_BY_PROTOCOL.get(proto)
     if not fname:
@@ -75,6 +75,19 @@ def golden_ref_for_protocol(protocol: str, max_chars: int = 4500) -> str:
     except Exception:
         return ""
     return text[:max_chars]
+
+
+def inject_protocol_golden(protocol: str, *, methodology: str = "sv") -> str:
+    """Full golden few-shot only when the planner tagged a protocol we have gold for.
+
+    Week 3: never dump AXI/APB gold into a counter/generic/unproven prompt.
+    UVM uses the Example-1 wiring excerpt, not a Pure-SV golden file.
+    """
+    from tb_methodology import normalize_methodology
+
+    if normalize_methodology(methodology) != "sv":
+        return ""
+    return golden_ref_for_protocol(protocol)
 
 
 # ChipVerify UVM Example 1 topology (ChipSutra wording — not a page dump).
@@ -393,6 +406,7 @@ HARD RULES for debug:
 _MODULE_RULES = {
     "testbench": TESTBENCH_RULES,
     "assertions": ASSERTIONS_RULES,
+    "formal_hints": ASSERTIONS_RULES,
     "covergroups": COVERGROUPS_RULES,
     "checkers": CHECKERS_RULES,
     "spec2rtl": SPEC2RTL_RULES,
@@ -414,19 +428,75 @@ _MODULE_NUM_PREDICT = {
 }
 
 
+# Unknown / generic DUT: short contract + staged scenarios. Named protocols keep
+# the full HARD RULES + briefs. Band A skips the model entirely.
+_SLIM_TB_PROTOCOLS = frozenset({"generic", "unknown", "unproven", "fsm"})
+
+TESTBENCH_RULES_SLIM = """
+HARD RULES for an unproven / unknown DUT (layered Pure SV, NO UVM):
+1. Use ONLY the DUT name and ports from the attached list. Never invent signals.
+2. Emit interface + txn + generator + driver + monitor + scoreboard + env + test + top.
+3. Real constraint (never {1;}). always #5 clk=~clk. Close with endmodule.
+4. Checker is independent: X / hold only. Never expected = count|y|out|q.
+5. Tag every planned driver hook with `// scenario: <id>`.
+6. No uvm_*, run_test, analysis_port, or essay after endmodule.
+7. Burst / coherent / high-speed ports: VIP outline only — no invented pin golden.
+""".strip()
+
+
+def use_slim_tb_rules(
+    protocol: str = "",
+    *,
+    claim_label: str = "",
+    tb_methodology: str = "sv",
+) -> bool:
+    """True when Generate should send the short unknown-DUT contract."""
+    meth = normalize_methodology(tb_methodology)
+    if meth != "sv":
+        return False
+    label = (claim_label or "").lower()
+    if label == "unproven":
+        return True
+    if label == "golden":
+        return False
+    proto = (protocol or "").lower()
+    if not proto:
+        return False
+    return proto in _SLIM_TB_PROTOCOLS
+
+
+def unknown_scenario_brief(ports_module: Optional[dict] = None) -> str:
+    """Staged scenario list for an unproven DUT, or a one-line fallback."""
+    try:
+        from tb_staged import plan_scenarios, scenario_header
+
+        if ports_module and (ports_module.get("ports") or ports_module.get("name")):
+            return scenario_header(plan_scenarios(ports_module)).rstrip()
+    except Exception:
+        pass
+    return (
+        "// ChipSutra staged unproven bench — tag each hook `// scenario: <id>`.\n"
+        "// Checker is X-only; expected is never a DUT pin."
+    )
+
+
 def rules_for_module(
     module: str,
     *,
     has_ports: bool = False,
     tb_methodology: str = "sv",
+    protocol: str = "",
+    claim_label: str = "",
+    ports_module: Optional[dict] = None,
 ) -> str:
     """Return extra system-prompt rules for a generate module."""
     meth = normalize_methodology(tb_methodology)
+    slim = False
     if module == "testbench":
         base = rules_for_methodology(meth) if meth != "sv" else TESTBENCH_RULES
-        # Always attach methodology prompt intent for TB
         if meth == "sv":
-            base = TESTBENCH_RULES
+            slim = use_slim_tb_rules(protocol, claim_label=claim_label, tb_methodology=meth)
+            base = TESTBENCH_RULES_SLIM if slim else TESTBENCH_RULES
     else:
         base = _MODULE_RULES.get(module or "", "")
     if not base and module != "testbench":
@@ -436,11 +506,13 @@ def rules_for_module(
             "\n8. A parsed port list was provided — treat it as the contract. "
             "If your draft uses any port not in that list, rewrite before answering."
         )
-        if meth == "sv":
+        if meth == "sv" and not slim:
             base += (
                 "\n9. Protocol goldens: counter expected+=enable; FIFO q[$]; parity ^data; "
                 "AXI-Lite model_reg + handshakes. Prefer class fields matching these."
             )
+    if slim and module == "testbench":
+        return (base + "\n\n" + unknown_scenario_brief(ports_module)).strip()
     # Compact briefs on the generate path — the full essays destroy 7B TTFT.
     if module in ("testbench", "assertions", "covergroups", "checkers"):
         base = (base + "\n\n" + SV_FUNDAMENTALS_BRIEF).strip()

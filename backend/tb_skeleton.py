@@ -344,9 +344,27 @@ def detect_counter_model(roles: Dict[str, Any]) -> Optional[Tuple[Optional[dict]
     return None
 
 
+def module_needs_user_vip(module: dict) -> bool:
+    """Burst / coherent / high-speed port sets: no pin-level golden is invented."""
+    if not module or not module.get("ports"):
+        return False
+    try:
+        from dv_planner import classify_dut
+
+        cls = classify_dut([module])
+        return "require_user_vip" in (cls.get("tags") or [])
+    except Exception:
+        names = {(p.get("name") or "").lower() for p in module.get("ports") or []}
+        return bool(names & {"awlen", "arlen", "s_axi_awlen", "s_axi_arlen", "awburst", "arburst"})
+
+
 def module_has_known_golden(module: dict) -> bool:
     """True when ChipSutra can emit a real (non-noop) scoreboard for this DUT."""
     if not module or not module.get("ports"):
+        return False
+    if module_needs_user_vip(module):
+        # A valid/ready or AXI-Lite subset may match, but checking only that
+        # subset of a burst/coherent bus would be a fake golden.
         return False
     roles = classify_ports(module.get("ports") or [])
     params = module.get("parameters") or {}
@@ -1618,6 +1636,7 @@ def render_class_sv_tb(
     *,
     cycles: int = 32,
     seed: int = 1,
+    scoreboard_fill: Optional[dict] = None,
 ) -> str:
     """Emit a layered Pure SV class TB (NO UVM) — default Pure SV path.
 
@@ -1626,10 +1645,24 @@ def render_class_sv_tb(
 
     Combinational mux uses a layered class TB without virtual-interface handles
     (Verilator 5.x can DIDNOTCONVERGE on combo + virtual interface members).
+
+    scoreboard_fill: optional {"predict_fn": [...], "check_fn": [...]} from
+    tb_model_fill. When supplied, the deterministic predict/check bodies are
+    replaced with the model's — everything else stays emitted, so a truncated
+    or malformed reply can only cost the checker, never the structure.
     """
     name = module.get("name") or "dut"
     ports = [dict(p) for p in (module.get("ports") or [])]
     roles = classify_ports(ports)
+
+    def _finish(sv: str) -> str:
+        try:
+            from tb_staged import stamp_unproven_scenarios
+
+            return stamp_unproven_scenarios(sv, module)
+        except Exception:
+            return sv
+
     mux = detect_mux_model(roles)
     if mux:
         sv = render_mux_class_tb(module, mux, cycles=cycles, seed=seed)
@@ -1647,10 +1680,28 @@ def render_class_sv_tb(
             return special
     except Exception:
         pass
+    # Human-promoted golden (mutant-killed) for this port signature.
+    try:
+        from tb_promote import try_render_promoted
+
+        promoted = try_render_promoted(module)
+        if promoted:
+            return promoted
+    except Exception:
+        pass
 
     clk = roles["clk"]
     rst = roles["rst"]
     active_low = roles["active_low_reset"]
+    if clk is None and roles["inputs"] and roles["outputs"]:
+        # Clockless DUT with no known model: the virtual-interface layered TB does
+        # not converge on pure combinational logic under Verilator.
+        try:
+            from tb_dut_goldens import render_generic_combo_class_tb
+
+            return _finish(render_generic_combo_class_tb(module, cycles=cycles, seed=seed))
+        except Exception:
+            pass
     clk_name = clk["name"] if clk else "clk"
     rst_name = rst["name"] if rst else None
     tb_name = f"{name}_tb"
@@ -1697,6 +1748,7 @@ def render_class_sv_tb(
         if (fifo or parity or edge or pwm or debounce or syncff or stream)
         else detect_counter_model(roles)
     )
+    known_model = bool(fifo or parity or edge or pwm or debounce or syncff or stream or counter)
     stim_inputs = list(roles["inputs"])
     outs = list(roles["outputs"])
 
@@ -2197,9 +2249,12 @@ def render_class_sv_tb(
                 "        errors++;\n"
                 "      end"
             )
+            # unproven: no model says what the reset value is, so observe it;
+            # only an X after reset is a finding.
             post_reset_check = (
-                f"    if (vif.{o0} !== '0) begin\n"
-                f'      $error("post-reset {o0} not 0");\n'
+                f'    $display("[%0t] post-reset {o0} = %0h (unproven bench: observed, not asserted)", $time, vif.{o0});\n'
+                f"    if ($isunknown(vif.{o0})) begin\n"
+                f'      $error("post-reset {o0} is X");\n'
                 "      env.sb.errors++;\n"
                 "    end"
             )
@@ -2212,17 +2267,27 @@ def render_class_sv_tb(
             check_call = "      ;"
             post_reset_check = "    ;"
 
-    # DUT port map via interface (clock from TB net)
+    # DUT port map via interface (clock from TB net). inout ports go through a
+    # top-level wire: Verilator rejects a tristate driver on a hierarchical
+    # interface member, and the bench never drives a pad itself.
     dut_ports: List[str] = []
+    inout_nets: List[str] = []
     for p in ports:
         pn = p["name"]
         if clk and pn == clk["name"]:
             dut_ports.append(f"    .{pn}({clk_name})")
+        elif (p.get("direction") or "").lower() == "inout":
+            _w = width_bits(p.get("width", ""), p)
+            _dim = f" [{_w - 1}:0]" if _w > 1 else ""
+            inout_nets.append(f"  wire{_dim} {pn}_pad;")
+            inout_nets.append(f"  assign vif.{pn} = {pn}_pad;")
+            dut_ports.append(f"    .{pn}({pn}_pad)")
         else:
             dut_ports.append(f"    .{pn}(vif.{pn})")
     dut_mapped = [
         line + ("," if i < len(dut_ports) - 1 else "") for i, line in enumerate(dut_ports)
     ]
+    inout_block = ("\n".join(inout_nets) + "\n") if inout_nets else ""
 
     rst_assert = "1'b0" if (rst_name and active_low) else "1'b1"
     rst_deassert = "1'b1" if (rst_name and active_low) else "1'b0"
@@ -2303,6 +2368,63 @@ def render_class_sv_tb(
                 f"    if (vif.{empty_n} !== 1'b1) env.sb.errors++;\n"
                 f"    if (vif.{full_n} !== 1'b0) env.sb.errors++;\n"
             )
+    elif not known_model:
+        parts: List[str] = []
+        if rst_name:
+            parts.append(
+                "    // scenario: mid_reset\n"
+                f"    vif.{rst_name} = {rst_assert};\n"
+                "    repeat (2) @(posedge vif.clk);\n"
+                f"    vif.{rst_name} = {rst_deassert};\n"
+                "    @(posedge vif.clk);\n"
+            )
+            if outs:
+                parts.append(
+                    f"    if ($isunknown(vif.{outs[0]['name']})) env.sb.errors++;\n"
+                )
+        en_p = next(
+            (p for p in stim_inputs if (p.get("name") or "").lower() in {"en", "enable", "ce"}),
+            None,
+        )
+        if en_p:
+            parts.append(
+                f"    // scenario: enable_held_low\n"
+                f"    vif.{en_p['name']} = 1'b0;\n"
+                "    repeat (4) @(posedge vif.clk);\n"
+            )
+        after_run = "".join(parts)
+
+    # Model-filled scoreboard: the LLM's only irreplaceable contribution is the
+    # checking logic. Everything structural stays emitted. Applied only for the
+    # generic/unknown path (a known golden's predictor is already exact).
+    if scoreboard_fill and not known_model:
+        _pf = scoreboard_fill.get("predict_fn") or []
+        _cf = scoreboard_fill.get("check_fn") or []
+        if _pf and _cf:
+            predict_fn = list(_pf)
+            check_fn = list(_cf)
+            _out = outs[0] if outs else {"name": "y", "width": ""}
+            _et = sv_type(_out.get("width", ""), _out)
+            sb_members = [
+                f"  {_et} expected;",
+                "  int errors;",
+                "  function new(); expected = '0; errors = 0; endfunction",
+            ]
+            # The model's predict() takes the DUT inputs; feed them from the txn.
+            # stim_inputs already excludes clk and reset (classify_ports).
+            _fill_inputs = [p for p in stim_inputs if p.get("name")]
+            if _fill_inputs:
+                predict_call = "      predict({});".format(
+                    ", ".join(f"t.{p['name']}" for p in _fill_inputs)
+                )
+            if outs:
+                check_call = (
+                    "      if (!check(p.{o})) begin\n"
+                    '        $error("[%0t] SB mismatch {o}=%0h expected=%0h", '
+                    "$time, p.{o}, expected);\n"
+                    "        errors++;\n"
+                    "      end"
+                ).format(o=outs[0]["name"])
 
     lines = f"""// ChipSutra Pure SV layered class TB (NO UVM)
 // Components: interface, generator, driver, monitor, scoreboard, env, test
@@ -2461,7 +2583,7 @@ endclass
 module {tb_name};
   logic {clk_name};
   {if_name} vif({clk_name});
-
+{inout_block}
   {name}{param_bind} dut (
 {chr(10).join(dut_mapped)}
   );
@@ -2513,9 +2635,9 @@ endmodule
     try:
         from tb_scale_emit import apply_scale_emit
 
-        return apply_scale_emit(lines, module)
+        return _finish(apply_scale_emit(lines, module))
     except Exception:
-        return lines
+        return _finish(lines)
 
 
 def resolve_tb_emit(

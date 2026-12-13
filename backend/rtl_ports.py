@@ -41,6 +41,40 @@ _PARAM_ASSIGN = re.compile(
     r"(\w+)\s*=\s*(\d+)",
     re.IGNORECASE,
 )
+# typedef logic [7:0] byte_t;  /  typedef logic signed [15:0] sample_t;
+_TYPEDEF_VEC = re.compile(
+    rf"\btypedef\s+(?:{_NETTYPE})\s*(?:signed|unsigned)?\s*(\[[^\]]+\])?\s*(\w+)\s*;",
+    re.IGNORECASE,
+)
+# typedef struct packed { logic [7:0] a; logic b; } pkt_t;
+_TYPEDEF_STRUCT = re.compile(
+    r"\btypedef\s+struct\s+packed\s*\{(.*?)\}\s*(\w+)\s*;",
+    re.IGNORECASE | re.DOTALL,
+)
+_STRUCT_FIELD = re.compile(
+    rf"(?:{_NETTYPE})\s*(?:signed|unsigned)?\s*(\[[^\]]+\])?\s*([\w\s,]+?)\s*;",
+    re.IGNORECASE,
+)
+_PORT_KEYWORDS = {"input", "output", "inout", "ref", "parameter", "localparam"} | set(
+    _NETTYPE.strip("(?:)").split("|")
+)
+
+
+def extract_typedefs(text: str) -> Dict[str, Tuple[str, int]]:
+    """User types that resolve to a vector: {name: (width, bits)}."""
+    out: Dict[str, Tuple[str, int]] = {}
+    for m in _TYPEDEF_VEC.finditer(text):
+        width, bits = resolve_width_expr(m.group(1) or "", {})
+        out[m.group(2)] = (width, bits)
+    for m in _TYPEDEF_STRUCT.finditer(text):
+        total = 0
+        for f in _STRUCT_FIELD.finditer(m.group(1)):
+            _, bits = resolve_width_expr(f.group(1) or "", {})
+            names = [n for n in re.split(r"[,\s]+", f.group(2)) if n]
+            total += bits * max(len(names), 1)
+        if total:
+            out[m.group(2)] = (("" if total == 1 else f"[{total - 1}:0]"), total)
+    return out
 
 
 def _clean_port_list(body: str) -> str:
@@ -129,11 +163,30 @@ def resolve_width_expr(width: str, params: Optional[Dict[str, int]] = None) -> T
     return w, 1
 
 
+def _interface_port_name(chunk: str) -> Optional[str]:
+    """`my_if.slave bus` / `my_if bus` → "bus"; None when not an interface-style port."""
+    toks = chunk.strip().rstrip(",").split()
+    if len(toks) != 2:
+        return None
+    head, name = toks
+    if not re.match(r"^\w+(\.\w+)?$", head) or not re.match(r"^\w+$", name):
+        return None
+    if head.lower() in _PORT_KEYWORDS or head.lower() in ("signed", "unsigned"):
+        return None
+    return name
+
+
 def extract_modules(rtl: str) -> List[dict]:
-    """Return list of {name, ports: [...], parameters: {NAME: int}}."""
+    """Return list of {name, ports: [...], parameters: {NAME: int}}.
+
+    Also reports what the regex parser cannot bench honestly:
+    `interface_ports` (modport-typed ports) and `unsupported_ports`
+    (unpacked array ports), so callers can refuse instead of guessing.
+    """
     if not rtl or not rtl.strip():
         return []
     text = _clean_port_list(rtl)
+    typedefs = extract_typedefs(text)
     modules: List[dict] = []
     for m in _MODULE_HDR.finditer(text):
         name = m.group(1)
@@ -141,6 +194,8 @@ def extract_modules(rtl: str) -> List[dict]:
         port_body = m.group(3) or ""
         params = extract_parameters(param_body)
         ports: List[dict] = []
+        interface_ports: List[str] = []
+        unsupported: List[dict] = []
         seen: set[str] = set()
         # Split on direction keywords so `output logic full, empty` yields both names.
         chunks = re.split(
@@ -154,12 +209,40 @@ def extract_modules(rtl: str) -> List[dict]:
                 continue
             pm = _ANSI_DECL.match(chunk.rstrip(",").strip())
             if not pm:
+                for piece in chunk.split(","):
+                    iname = _interface_port_name(piece)
+                    if iname:
+                        interface_ports.append(iname)
                 continue
             direction = pm.group(1).lower()
             raw_w = (pm.group(3) or "").strip()
             width, bits = resolve_width_expr(raw_w, params)
             for raw in pm.group(4).split(","):
-                pname = raw.strip().split()[-1] if raw.strip() else ""
+                toks = raw.strip().split()
+                if not toks:
+                    continue
+                p_width, p_bits = width, bits
+                unpacked = ""
+                # `data [0:3]` → unpacked array port (not benchable by the regex path)
+                if len(toks) >= 2 and toks[-1].startswith("[") and re.match(r"^\w+$", toks[-2]):
+                    unpacked = toks[-1]
+                    toks = toks[:-1]
+                pname = toks[-1]
+                if len(toks) >= 2:
+                    head = toks[0]
+                    if head in typedefs and not raw_w:
+                        p_width, p_bits = typedefs[head]
+                    elif (
+                        "." in head
+                        or (
+                            head.lower() not in _PORT_KEYWORDS
+                            and head.lower() not in ("signed", "unsigned")
+                            and head not in typedefs
+                            and not head.startswith("[")
+                        )
+                    ) and len(toks) == 2:
+                        interface_ports.append(pname)
+                        continue
                 if not pname or not re.match(r"^\w+$", pname):
                     continue
                 if pname.lower() in ("input", "output", "inout"):
@@ -167,12 +250,15 @@ def extract_modules(rtl: str) -> List[dict]:
                 if pname in seen:
                     continue
                 seen.add(pname)
+                if unpacked:
+                    unsupported.append({"name": pname, "why": f"unpacked array port {unpacked}"})
                 ports.append(
                     {
                         "direction": direction,
-                        "width": width,
-                        "bits": bits,
+                        "width": p_width,
+                        "bits": p_bits,
                         "name": pname,
+                        **({"unpacked": unpacked} if unpacked else {}),
                     }
                 )
         if not ports:
@@ -202,8 +288,20 @@ def extract_modules(rtl: str) -> List[dict]:
             if header_names and ports:
                 order = {n: i for i, n in enumerate(header_names)}
                 ports.sort(key=lambda p: order.get(p["name"], 999))
-        modules.append({"name": name, "ports": ports, "parameters": params})
+        mod = {"name": name, "ports": ports, "parameters": params}
+        if interface_ports:
+            mod["interface_ports"] = interface_ports
+        if unsupported:
+            mod["unsupported_ports"] = unsupported
+        modules.append(mod)
     return modules
+
+
+_VHDL_ENTITY = re.compile(r"\bentity\s+\w+\s+is\b", re.IGNORECASE)
+
+
+def looks_like_vhdl(text: str) -> bool:
+    return bool(_VHDL_ENTITY.search(text or "")) and not _MODULE_HDR.search(_clean_port_list(text or ""))
 
 
 def format_port_context(modules: List[dict], *, max_modules: int = 5) -> str:

@@ -60,6 +60,7 @@ flowchart TB
 | Verifier | `backend/dv_verify.py` (new) | Lint + Verilator compile/run score |
 | Debug agent | extend debug module + `tool_log` | Ranked causes + regenerate patch |
 | Sign-off board | `backend/signoff.py` + UI (new) | Checklist, evidence, residual risk |
+| Sign-off evidence record | `backend/signoff_evidence.py` | Hash-stamped, gated, waivered per-run evidence (see [SIGNOFF_EVIDENCE.md](./SIGNOFF_EVIDENCE.md)) |
 | Eval harness | `backend/scripts/dv_eval_suite.py` (new) | Golden accuracy + latency SLOs |
 | Learner | ChipSutra-VLSI-LLM LoRA pipeline | Curated JSONL from fails |
 

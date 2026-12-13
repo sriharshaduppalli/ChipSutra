@@ -18,6 +18,21 @@ _PORT_KV = re.compile(
     r"(?im)^\s*(?:[-*]\s+)?([A-Za-z_]\w*)\s*[:—-]\s*(input|output|inout|clock|reset)\b"
     r"(?:\s*,?\s*(\[[^\]]+\]|\d+\s*-?\s*bit))?",
 )
+# Markdown / ASCII table row: | name | input | 8-bit | ...   (also "in"/"out")
+_PORT_TABLE = re.compile(
+    r"(?im)^\s*\|?\s*`?([A-Za-z_]\w*)`?\s*\|\s*(input|output|inout|in|out|clock|reset)\s*\|\s*([^|\n]*)",
+)
+_DIR_NORM = {"in": "input", "out": "output", "clock": "input", "reset": "input"}
+# English that follows "input"/"output" in prose without naming a pin.
+_PROSE_STOP = {
+    "shall", "must", "should", "will", "may", "can", "is", "are", "was", "be", "been",
+    "of", "the", "a", "an", "to", "and", "or", "that", "which", "when", "if", "then",
+    "port", "ports", "pin", "pins", "signal", "signals", "side", "stage", "value", "values",
+    "bit", "bits", "bus", "line", "lines", "register", "registers", "width", "list",
+    "interface", "interfaces", "clock", "reset", "edge", "level", "vector", "word", "words",
+    "wire", "reg", "logic", "with", "from", "for", "on", "at", "in", "by", "as", "it", "its",
+    "buffer", "buffers", "stream", "streams", "channel", "channels", "section", "table",
+}
 _REQ = re.compile(
     r"(?im)^\s*(?:(?:REQ[-_]?|R)(\d+)[.:)]\s+|(\d+)[.)]\s+|[-*]\s+(?:The DUT |DUT shall |shall |must ))"
     r"(.+)$",
@@ -40,6 +55,11 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
 
     for m in _PORT_LINE.finditer(blob):
         _add(m.group(3), m.group(1), m.group(2) or "")
+    for m in _PORT_TABLE.finditer(blob):
+        direction = _DIR_NORM.get(m.group(2).lower(), m.group(2).lower())
+        cell = (m.group(3) or "").strip()
+        wm = re.search(r"(\[[^\]]+\]|\d+\s*-?\s*bits?)", cell, re.I)
+        _add(m.group(1), direction, wm.group(1) if wm else "")
     for m in _PORT_KV.finditer(blob):
         direction = m.group(2).lower()
         if direction in ("clock",):
@@ -47,23 +67,55 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
         if direction in ("reset",):
             direction = "input"
         _add(m.group(1), direction, m.group(3) or "")
+    # Inline prose: "input enable, output count[7:0]" — same line only, and never
+    # an English word that happens to follow "output" ("the output shall ...").
+    for m in re.finditer(
+        r"\b(input|output|inout)[ \t]+(?:wire|reg|logic[ \t]+)?(?:(\[[^\]]+\])[ \t]+)?([A-Za-z_]\w*)(?:[ \t]*(\[[^\]]+\]))?",
+        blob,
+        re.I,
+    ):
+        if m.group(3).lower() in _PROSE_STOP and not (m.group(2) or m.group(4)):
+            continue
+        _add(m.group(3), m.group(1), m.group(2) or m.group(4) or "")
+    for m in _CLK_NAME.finditer(blob):
+        if m.group(0).lower() != "clock":
+            _add(m.group(0), "input")
+    for m in _RST_NAME.finditer(blob):
+        if m.group(0).lower() != "reset":
+            _add(m.group(0), "input")
 
     reqs: List[Dict[str, str]] = []
-    for m in _REQ.finditer(blob):
-        rid = m.group(1) or m.group(2) or str(len(reqs) + 1)
-        body = (m.group(3) or "").strip()
+    seen_req = set()
+
+    def _add_req(rid: str, body: str) -> None:
+        body = (body or "").strip()
         if len(body) < 8:
-            continue
+            return
+        key = f"REQ-{rid}"
+        if key in seen_req:
+            return
+        seen_req.add(key)
         kind = "functional"
         low = body.lower()
         if any(k in low for k in ("assert", "never", "shall not", "must not")):
             kind = "safety"
         elif any(k in low for k in ("cover", "reach")):
             kind = "cover"
-        reqs.append({"id": f"REQ-{rid}", "kind": kind, "text": body[:240]})
+        reqs.append({"id": key, "kind": kind, "text": body[:240]})
 
-    clocks = sorted({m.group(0) for m in _CLK_NAME.finditer(blob)}, key=str.lower)
-    resets = sorted({m.group(0) for m in _RST_NAME.finditer(blob)}, key=str.lower)
+    for m in _REQ.finditer(blob):
+        _add_req(m.group(1) or m.group(2) or str(len(reqs) + 1), m.group(3) or "")
+    for m in re.finditer(r"\bREQ[-_]?(\d+)\s*[:.)]\s*(.+?)(?:\.|$)", blob, re.I):
+        _add_req(m.group(1), m.group(2) or "")
+
+    clocks = sorted(
+        {m.group(0) for m in _CLK_NAME.finditer(blob) if m.group(0).lower() != "clock"},
+        key=str.lower,
+    )
+    resets = sorted(
+        {m.group(0) for m in _RST_NAME.finditer(blob) if m.group(0).lower() != "reset"},
+        key=str.lower,
+    )
     return {
         "version": "0.1",
         "ports": ports[:32],
