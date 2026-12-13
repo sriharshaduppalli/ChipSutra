@@ -105,7 +105,7 @@ def limits() -> Dict[str, int]:
     }
 
 # System paths the toolchain needs. Missing ones are skipped, not fatal.
-_RO_PATHS = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt")
+# System paths are no longer allow-listed: the sandbox binds / read-only instead.
 
 
 def _bwrap_argv(workdir: str, command: List[str], *, writable: bool = True) -> List[str]:
@@ -118,13 +118,21 @@ def _bwrap_argv(workdir: str, command: List[str], *, writable: bool = True) -> L
 
         bwrap: Can't chdir to /tmp/dbg.cmb4: No such file or directory
 
-    Every sandboxed build failed on Linux for that reason, while Windows dev
-    looked fine because its temp dir is /mnt/c/... and never shadowed. The tmpfs
-    therefore comes first, and the work dir is bound inside it.
+    Both failures were recorded here because both surfaced as the misleading
+    `exec: <path>: not found`:
+
+    1. The shadowing above: every sandboxed build failed on Linux, while Windows
+       dev looked fine because its temp dir is /mnt/c/... and never shadowed.
+    2. `/usr/bin/verilator` is a **Perl script** (`#! /usr/bin/perl`), not an ELF
+       binary. With an allow-list of system paths, a missing interpreter or lib
+       path made execve return ENOENT and the error named verilator, not perl.
+
+    A read-only root bind removes that whole class of bug, so the path allow-list
+    is gone. Mount order still matters: /tmp must come before the work dir bind.
     """
     argv = ["bwrap", "--die-with-parent", "--new-session", "--unshare-net", "--unshare-pid"]
-    for p in _RO_PATHS:
-        argv += ["--ro-bind-try", p, p]
+    # Everything read-only, including the Perl interpreter verilator needs.
+    argv += ["--ro-bind", "/", "/"]
     # A private /tmp first, so it cannot shadow the work dir bound below.
     argv += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
     # The work dir is the only writable thing; the sim binary lives inside it.
