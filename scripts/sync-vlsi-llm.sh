@@ -1,41 +1,58 @@
-# Sync vendored Modelfiles from ChipSutra-VLSI-LLM (canonical repo).
-# Usage:
-#   ./scripts/sync-vlsi-llm.sh
-#   ./scripts/sync-vlsi-llm.sh /path/to/ChipSutra-VLSI-LLM
+# Export canonical ChipSutra model files to the public ChipSutra-VLSI-LLM mirror.
 #
-# Or set CHIPSUTRA_VLSI_LLM_REPO to a local clone.
+# This script used to copy the OTHER way (mirror -> ChipSutra), from when the LLM
+# repo was canonical. That stopped being true: the architecture work landed in
+# models/chipsutra-vlsi/ (v1.8.1) while the mirror stalled at v1.2.1. Running the
+# old direction would have regressed the product, including back to
+# repeat_penalty 1.18 - a measured defect that punished repeated port names.
+#
+# Kept under the old name so anyone running the familiar command gets the correct
+# behaviour instead of a silent downgrade.
+#
+# Usage:
+#   ./scripts/sync-vlsi-llm.sh                              # clone mirror, export
+#   ./scripts/sync-vlsi-llm.sh /path/to/ChipSutra-VLSI-LLM  # use a local clone
+#   ./scripts/sync-vlsi-llm.sh --check                      # drift check only
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEST="$ROOT/models/chipsutra-vlsi"
-SRC="${1:-${CHIPSUTRA_VLSI_LLM_REPO:-}}"
+PY="${PYTHON:-python3}"
+EXPORT="$ROOT/scripts/export_vlsi_llm.py"
 
-if [ -z "$SRC" ]; then
-  TMP="$(mktemp -d)"
-  trap 'rm -rf "$TMP"' EXIT
-  git clone --depth 1 https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM.git "$TMP/llm"
-  SRC="$TMP/llm"
-  echo "[sync] cloned upstream into temp dir"
-fi
+ARG1="${1:-}"
+CHECK=0
+REPO=""
 
-if [ ! -d "$SRC/modelfiles" ]; then
-  echo "ERROR: $SRC/modelfiles not found" >&2
-  exit 1
-fi
+case "$ARG1" in
+  --check)
+    CHECK=1
+    REPO="${CHIPSUTRA_VLSI_LLM_REPO:-}"
+    ;;
+  "")
+    REPO="${CHIPSUTRA_VLSI_LLM_REPO:-}"
+    ;;
+  *)
+    REPO="$ARG1"
+    ;;
+esac
 
-cp "$SRC/modelfiles/Modelfile."* "$DEST/"
-if [ -f "$SRC/VERSION" ]; then
-  cp "$SRC/VERSION" "$DEST/VERSION"
-fi
-KNOW="$ROOT/backend/knowledge"
-mkdir -p "$KNOW"
-for f in vlsi_protocols_compact.txt vlsi_soc_dft_power.txt vlsi_verification_glossary.txt covergroup_patterns.txt; do
-  if [ -f "$SRC/prompts/$f" ]; then
-    cp "$SRC/prompts/$f" "$KNOW/$f"
-    echo "[sync] updated $KNOW/$f"
+TMP_DIR=""
+cleanup() {
+  if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
   fi
-done
-# Keep bootstrap script in ChipSutra (not overwritten)
-echo "[sync] updated $DEST from $SRC"
-echo "[sync] VERSION=$(cat "$DEST/VERSION" 2>/dev/null || echo unknown)"
-echo "[sync] commit both repos if you changed Modelfiles upstream."
+}
+trap cleanup EXIT
+
+if [ -z "$REPO" ]; then
+  TMP_DIR="$(mktemp -d)"
+  git clone --depth 1 https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM.git "$TMP_DIR/llm"
+  REPO="$TMP_DIR/llm"
+  echo "[export] cloned mirror into temp dir"
+fi
+
+if [ "$CHECK" -eq 1 ]; then
+  exec "$PY" "$EXPORT" --repo "$REPO" --check
+fi
+
+exec "$PY" "$EXPORT" --repo "$REPO"

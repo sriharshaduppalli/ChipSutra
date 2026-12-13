@@ -1,0 +1,3 @@
+# Candidate Modelfile MESSAGE few-shots from this workspace's proven benches.
+# Review each one, then paste into models/chipsutra-vlsi/Modelfile.* under the existing MESSAGE block.
+# generated 2026-10-25T18:00:07.766077+00:00

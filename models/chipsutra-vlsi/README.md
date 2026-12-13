@@ -25,10 +25,11 @@ GitHub: Actions → **Sync ChipSutra-VLSI modelfiles** (opens a PR).
 | `chipsutra-vlsi:3b` (default) | qwen2.5-coder:3b | Modelfile.3b |
 | `chipsutra-vlsi:7b` | qwen2.5-coder:7b | Modelfile.7b |
 
-After changing Modelfiles, recreate the tag:
+**Prompt version:** `VERSION` (1.8.1). 3B/7B/14B share one layered counter few-shot and a slim SYSTEM. Recreate tags after a Modelfile edit:
 
 ```bash
 ollama create chipsutra-vlsi:3b -f models/chipsutra-vlsi/Modelfile.3b
+ollama create chipsutra-vlsi:7b -f models/chipsutra-vlsi/Modelfile.7b
 ```
 
 ## Accuracy / knowledge

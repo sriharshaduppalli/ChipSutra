@@ -1,41 +1,36 @@
-# Sync vendored Modelfiles from ChipSutra-VLSI-LLM
+# Export canonical ChipSutra model files to the public ChipSutra-VLSI-LLM mirror.
+#
+# This script used to copy the OTHER way (mirror -> ChipSutra), from when the LLM
+# repo was canonical. That stopped being true: the architecture work landed in
+# models/chipsutra-vlsi/ (v1.8.1) while the mirror stalled at v1.2.1. Running the
+# old direction would have regressed the product, including back to
+# repeat_penalty 1.18 - a measured defect that punished repeated port names.
+#
+# Kept under the old name so anyone running the familiar command gets the correct
+# behaviour instead of a silent downgrade.
+#
+# Usage:
+#   .\scripts\sync-vlsi-llm.ps1                                  # clone mirror, export
+#   .\scripts\sync-vlsi-llm.ps1 ..\ChipSutra-VLSI-LLM            # use a local clone
+#   .\scripts\sync-vlsi-llm.ps1 -Check                           # drift check only
 param(
-    [string]$SourceRepo = $env:CHIPSUTRA_VLSI_LLM_REPO
+    [string]$SourceRepo = $env:CHIPSUTRA_VLSI_LLM_REPO,
+    [switch]$Check
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$Dest = Join-Path $Root 'models\chipsutra-vlsi'
+$Export = Join-Path $Root 'scripts\export_vlsi_llm.py'
 
 if (-not $SourceRepo) {
-    $Tmp = Join-Path $env:TEMP ("chipsutra-vlsi-sync-" + [guid]::NewGuid().ToString())
+    $Tmp = Join-Path $env:TEMP ("chipsutra-vlsi-mirror-" + [guid]::NewGuid().ToString())
     git clone --depth 1 https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM.git $Tmp
     $SourceRepo = $Tmp
-    Write-Host "[sync] cloned upstream to temp"
+    Write-Host "[export] cloned mirror to temp"
 }
 
-$SrcModelfiles = Join-Path $SourceRepo 'modelfiles'
-if (-not (Test-Path $SrcModelfiles)) { throw "Missing $SrcModelfiles" }
+$args = @($Export, '--repo', $SourceRepo)
+if ($Check) { $args += '--check' }
 
-Copy-Item -Force (Join-Path $SrcModelfiles 'Modelfile.*') $Dest
-$ver = Join-Path $SourceRepo 'VERSION'
-if (Test-Path $ver) { Copy-Item -Force $ver (Join-Path $Dest 'VERSION') }
-$know = Join-Path $Root 'backend\knowledge'
-New-Item -ItemType Directory -Force -Path $know | Out-Null
-$prompts = Join-Path $SourceRepo 'prompts'
-$ragFiles = @(
-  'vlsi_protocols_compact.txt',
-  'vlsi_soc_dft_power.txt',
-  'vlsi_verification_glossary.txt',
-  'covergroup_patterns.txt'
-)
-foreach ($name in $ragFiles) {
-  $src = Join-Path $prompts $name
-  if (Test-Path $src) {
-    Copy-Item -Force $src (Join-Path $know $name)
-    Write-Host "[sync] updated backend/knowledge/$name"
-  }
-}
-
-Write-Host "[sync] updated $Dest"
-Write-Host "[sync] VERSION=$((Get-Content (Join-Path $Dest 'VERSION') -ErrorAction SilentlyContinue))"
+& py -3 @args
+exit $LASTEXITCODE

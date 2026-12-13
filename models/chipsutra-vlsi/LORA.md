@@ -1,9 +1,41 @@
 # ChipSutra QLoRA fine-tune (G8)
 
-Permanent weight-level fix for recurring TB bugs (class scoping, invented pins,
-WSTRB, post-reset checks) using pairs the proof loop already produces.
+Permanent weight-level fix for recurring TB bugs. The model does not replace Python skeletons.
 
-## Export dataset
+## Focus set (learn this first)
+
+```powershell
+cd backend
+python scripts/export_lora_dataset.py --focus
+# → models/chipsutra-vlsi/learning/chipsutra_focus.jsonl
+```
+
+Each row is a classify decision, not a full testbench: skip the model, unproven, user VIP, or refuse. Policy text is `backend/knowledge/llm_policy_cards.txt`. Do not train on this until it has been reviewed and `python scripts/prove_designs.py` is still green. Do not start a GPU job from the UVM textbook export below until the focus set is the behavior you want.
+
+## Experience export (what the model earned in real use)
+
+```powershell
+cd backend
+python scripts/export_lora_dataset.py --experience
+# → storage/lora/chipsutra_exp_sft.jsonl
+#    storage/lora/chipsutra_exp_repair.jsonl
+#    storage/lora/chipsutra_pref.jsonl
+#    storage/lora/experience_meta.json
+```
+
+Sources are `storage/learning/` (one row per Generate, plus every Verilator/sim/human before→after pair). Preference rows are `{prompt, chosen, rejected}`: the raw draft vs the bench that sim-passed. Train only when `experience_meta.ready` is true.
+
+One learning cycle (export + model card; `--gate` runs `prove_designs.py` first and skips export when red):
+
+```powershell
+python scripts/learning_cycle.py --gate --messages
+# → models/chipsutra-vlsi/learning/MODEL_CARD.md
+#    models/chipsutra-vlsi/learning/MESSAGES_candidate.txt  (review, then paste into Modelfile.*)
+```
+
+Live today, no GPU: proven benches from this workspace are retrieved into the next prompt (`backend/exemplar_memory.py`). Status: `GET /api/learning/status`.
+
+## Full export (later, after the focus set)
 
 ```powershell
 cd backend

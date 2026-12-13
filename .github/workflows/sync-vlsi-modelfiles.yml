@@ -1,44 +1,56 @@
-name: Sync ChipSutra-VLSI modelfiles
+# Verify the public ChipSutra-VLSI-LLM mirror matches the canonical model files.
+#
+# This workflow used to be a reverse sync: it copied the mirror INTO ChipSutra.
+# That direction is now wrong and dangerous. The architecture work (slim SYSTEM,
+# one layered TB shape, num_ctx 4096, repeat_penalty 1.05, baked few-shot) lives in
+# models/chipsutra-vlsi/ at v1.8.1, while the mirror had stalled at v1.2.1. The old
+# workflow would have regressed the product — including back to repeat_penalty
+# 1.18, a measured defect that punished repeated port names and @(posedge clk).
+#
+# ChipSutra is canonical. This workflow only CHECKS for drift and tells you to run
+# the exporter; it never writes to either repo.
+
+name: Check ChipSutra-VLSI mirror
 
 on:
   workflow_dispatch:
-    inputs:
-      upstream_ref:
-        description: "ChipSutra-VLSI-LLM git ref (branch/tag)"
-        required: false
-        default: master
+  schedule:
+    # Weekly, so a stale mirror is noticed rather than discovered by a customer.
+    - cron: "0 4 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - "models/chipsutra-vlsi/**"
+      - "backend/knowledge/vlsi_*.txt"
+      - "backend/knowledge/covergroup_patterns.txt"
+      - "scripts/export_vlsi_llm.py"
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
-  sync:
+  drift:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch upstream LLM repo
-        run: |
-          git clone --depth 1 --branch "${{ inputs.upstream_ref }}" \
-            https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM.git /tmp/vlsi-llm
-
-      - name: Copy modelfiles + VERSION + RAG knowledge
-        run: |
-          cp /tmp/vlsi-llm/modelfiles/Modelfile.* models/chipsutra-vlsi/
-          cp /tmp/vlsi-llm/VERSION models/chipsutra-vlsi/VERSION
-          mkdir -p backend/knowledge
-          for f in vlsi_protocols_compact.txt vlsi_soc_dft_power.txt vlsi_verification_glossary.txt; do
-            cp "/tmp/vlsi-llm/prompts/$f" "backend/knowledge/$f"
-          done
-          chmod +x models/chipsutra-vlsi/ollama-bootstrap.sh
-
-      - name: Create PR if changed
-        uses: peter-evans/create-pull-request@v6
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          commit-message: "Sync models/chipsutra-vlsi from ChipSutra-VLSI-LLM."
-          title: "Sync ChipSutra-VLSI modelfiles (${{ inputs.upstream_ref }})"
-          body: |
-            Automated sync from [ChipSutra-VLSI-LLM](https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM) `${{ inputs.upstream_ref }}`.
-            Review Modelfile diffs before merge.
-          branch: sync/vlsi-modelfiles
+          python-version: "3.12"
+
+      - name: Fetch the public mirror
+        run: |
+          git clone --depth 1 https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM.git /tmp/mirror
+
+      - name: Check for drift (repo must match models/chipsutra-vlsi)
+        run: |
+          python scripts/export_vlsi_llm.py --repo /tmp/mirror --check
+
+      - name: How to fix a drift failure
+        if: failure()
+        run: |
+          echo "::error::The public mirror is out of date."
+          echo "ChipSutra is canonical. To publish:"
+          echo "  python scripts/export_vlsi_llm.py --repo ../ChipSutra-VLSI-LLM"
+          echo "then review, commit, and tag v\$(cat models/chipsutra-vlsi/VERSION) in the mirror."
