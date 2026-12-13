@@ -1,6 +1,8 @@
 """Tests for dv_verify and llm_router."""
 from __future__ import annotations
 
+import pytest
+
 from dv_verify import verify_testbench, verify_sv_sources, verilator_bin, verify_status_for_learning
 from llm_router import resolve_model, model_3b, prewarm_status
 
@@ -114,3 +116,46 @@ def test_prewarm_status_shape():
     st = prewarm_status()
     assert "attempted" in st
     assert "ok" in st
+
+
+def test_sandboxed_build_uses_absolute_tool_path(monkeypatch, tmp_path):
+    """A bare `verilator` does not resolve inside a Linux sandbox.
+
+    Measured on a GitHub runner: the build died with
+    `/usr/bin/sh: 1: exec: verilator: not found` and returncode 127, even though
+    verilator was on PATH for the parent process. The login shell the sandbox
+    spawns does not reproduce this process's PATH, so the tool must be passed as
+    an absolute path.
+
+    Scoped to POSIX: on Windows the sandboxed path goes through
+    `wsl ... bash -lc`, and inside WSL `verilator` is on PATH, so the bare name
+    is correct there.
+    """
+    import os as _os
+
+    if _os.name == "nt":
+        pytest.skip("native sandbox mode is a Linux path; Windows uses the WSL shim")
+
+    seen = {}
+
+    import dv_sandbox
+
+    real = dv_sandbox.run_sandboxed
+
+    def spy(workdir, command, **kw):
+        seen["argv"] = list(command)
+        return {"ok": False, "returncode": 127, "stdout": "", "stderr": "spy",
+                "mode": "native", "limits": {}, "timed_out": False}
+
+    monkeypatch.setattr(dv_sandbox, "run_sandboxed", spy)
+    verify_sv_sources(
+        [("dut.sv", RTL)], top_module="counter_rtl", mode="lint", sandbox="native"
+    )
+    monkeypatch.setattr(dv_sandbox, "run_sandboxed", real)
+
+    argv = seen.get("argv") or []
+    assert argv, "sandbox runner was not invoked"
+    assert argv[0] != "verilator", (
+        "the sandbox must receive an absolute tool path, not the bare name; "
+        f"got {argv[0]!r}"
+    )

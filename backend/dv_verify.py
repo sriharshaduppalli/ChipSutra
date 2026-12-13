@@ -164,9 +164,18 @@ def verify_sv_sources(
 
         sbx_mode = require_sandbox() if sandbox is None else sandbox
         sandboxed = sbx_mode in ("native", "bwrap")
-        # Inside the sandbox the bare toolchain name is used: the Windows .bat
-        # shim cannot run inside a Linux namespace.
-        tool = "verilator" if sandboxed else vbin
+        # Inside a Linux namespace use an absolute tool path. The bare name
+        # failed on a GitHub runner with `sh: exec: verilator: not found` even
+        # though it is on PATH outside, because the login shell the sandbox
+        # spawns does not reproduce this process's PATH. The Windows .bat shim
+        # also cannot run inside a namespace, so resolve past it.
+        if sandboxed:
+            tool = (
+                shutil.which("verilator")
+                or ("/usr/bin/verilator" if os.name != "nt" else "verilator")
+            )
+        else:
+            tool = vbin
 
         if mode in ("compile", "run"):
             # --assert is REQUIRED: without it Verilator drops assert statements
