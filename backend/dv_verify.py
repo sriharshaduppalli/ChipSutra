@@ -314,13 +314,19 @@ def verify_testbench(
     mode: str = "lint",
     timeout_s: float = 45.0,
     coverage: bool = False,
+    sandbox: Optional[str] = None,
 ) -> Dict:
     """Verify TB + DUT RTL together."""
     sources = list(rtl_texts or [])
     sources.append((tb_name, tb_sv or ""))
     top = _tb_module_name(tb_sv)
     return verify_sv_sources(
-        sources, top_module=top, mode=mode, timeout_s=timeout_s, coverage=coverage
+        sources,
+        top_module=top,
+        mode=mode,
+        timeout_s=timeout_s,
+        coverage=coverage,
+        sandbox=sandbox,
     )
 
 
