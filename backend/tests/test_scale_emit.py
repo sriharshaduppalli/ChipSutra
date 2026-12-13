@@ -1,4 +1,6 @@
 """IP / subsystem scale emitters. Block goldens stay unchanged."""
+import pytest
+
 from dv_user_config import attach_knobs, parse_dv_config
 from rtl_ports import extract_modules
 from tb_class_lint import lint_class_sv_tb
@@ -132,5 +134,24 @@ def test_ip_apb_verilator_if_present():
     result = verify_testbench([("apb_regs.sv", rtl)], sv, tb_name="apb_regs_tb.sv", mode="run")
     if result.get("skipped") or result.get("reason") == "verilator_not_on_path":
         return
-    assert result.get("ok") is True, result.get("sim_log") or result
-    assert result.get("sim_pass") is True, result.get("sim_log")
+
+    # Build a full diagnostic: pytest truncates a raw dict with "...", which is
+    # exactly what made the CI failure impossible to diagnose ("ok': False, ...
+    # 'mode': 'run', ..."). Print the reason, errors, command and log tail so the
+    # next failure in CI is actionable on its own.
+    if result.get("ok") is not True or result.get("sim_pass") is not True:
+        diag = [
+            f"reason={result.get('reason')}",
+            f"returncode={result.get('returncode')}",
+            f"sandbox={result.get('sandbox')}",
+            f"mode={result.get('mode')}",
+            f"top={result.get('top_module')}",
+            f"tb_chars={len(sv)}",
+            f"errors={result.get('errors')}",
+            f"command={' '.join(str(c) for c in (result.get('command') or []))}",
+            "--- build log tail ---",
+            (result.get("log") or "")[-3000:],
+            "--- sim log ---",
+            (result.get("sim_log") or "(none)")[-2000:],
+        ]
+        pytest.fail("\n".join(diag))

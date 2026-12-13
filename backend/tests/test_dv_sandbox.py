@@ -78,6 +78,46 @@ def test_require_sandbox_allows_opt_out(monkeypatch):
 
 
 # ---------------- command wrapping ----------------
+def test_tmpfs_is_mounted_before_the_workdir(monkeypatch):
+    """Mount order is load-bearing, not cosmetic.
+
+    bwrap applies mounts in order and a later mount shadows an earlier one.
+    `tempfile.TemporaryDirectory()` lives under /tmp on Linux, so mounting
+    `--tmpfs /tmp` after binding the work dir hid it and every sandboxed build
+    failed with:
+
+        bwrap: Can't chdir to /tmp/...: No such file or directory
+
+    Windows dev never caught it because its temp dir is /mnt/c/... .
+    """
+    monkeypatch.delenv("CHIPSUTRA_SANDBOX", raising=False)
+    w = wrap_command("/tmp/work", ["true"], mode="native")
+    argv = [str(c) for c in w["argv"]]  # type: ignore[arg-type]
+    tmpfs_at = argv.index("--tmpfs")
+    bind_at = argv.index("--bind")
+    assert tmpfs_at < bind_at, (
+        "--tmpfs /tmp must come before --bind <workdir>, otherwise it shadows "
+        f"the work dir: {' '.join(argv)}"
+    )
+
+
+def test_workdir_is_bound_and_chdir_target(monkeypatch):
+    monkeypatch.delenv("CHIPSUTRA_SANDBOX", raising=False)
+    w = wrap_command("/tmp/work", ["true"], mode="native")
+    argv = [str(c) for c in w["argv"]]  # type: ignore[arg-type]
+    assert "--chdir" in argv
+    assert argv[argv.index("--chdir") + 1] == "/tmp/work"
+    # The same path is bound, so the chdir target exists inside the namespace.
+    assert "/tmp/work" in argv[argv.index("--bind") : argv.index("--bind") + 3]
+
+
+def test_unprivileged_uid_is_applied(monkeypatch):
+    monkeypatch.delenv("CHIPSUTRA_SANDBOX", raising=False)
+    w = wrap_command("/tmp/work", ["true"], mode="native")
+    argv = [str(c) for c in w["argv"]]  # type: ignore[arg-type]
+    assert argv[argv.index("--uid") + 1] == "65534"
+
+
 def test_wrap_without_sandbox_still_applies_rlimits(monkeypatch):
     """No isolation must not mean no resource limits — where a POSIX shell exists."""
     monkeypatch.setenv("CHIPSUTRA_SANDBOX", "off")

@@ -109,13 +109,26 @@ _RO_PATHS = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt")
 
 
 def _bwrap_argv(workdir: str, command: List[str], *, writable: bool = True) -> List[str]:
-    """bwrap argv that keeps the toolchain usable and everything else locked down."""
+    """bwrap argv that keeps the toolchain usable and everything else locked down.
+
+    MOUNT ORDER MATTERS. bwrap applies mounts in the order given, and a later
+    mount shadows an earlier one. `tempfile.TemporaryDirectory()` puts the work
+    dir under /tmp on Linux, so mounting `--tmpfs /tmp` *after* binding the work
+    dir hid it completely:
+
+        bwrap: Can't chdir to /tmp/dbg.cmb4: No such file or directory
+
+    Every sandboxed build failed on Linux for that reason, while Windows dev
+    looked fine because its temp dir is /mnt/c/... and never shadowed. The tmpfs
+    therefore comes first, and the work dir is bound inside it.
+    """
     argv = ["bwrap", "--die-with-parent", "--new-session", "--unshare-net", "--unshare-pid"]
     for p in _RO_PATHS:
         argv += ["--ro-bind-try", p, p]
+    # A private /tmp first, so it cannot shadow the work dir bound below.
+    argv += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
     # The work dir is the only writable thing; the sim binary lives inside it.
     argv += ["--bind" if writable else "--ro-bind", workdir, workdir]
-    argv += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
     # Drop privileges: a runaway TB cannot write outside the work dir.
     argv += ["--uid", "65534", "--gid", "65534"]
     argv += ["--chdir", workdir]
@@ -215,6 +228,18 @@ def run_sandboxed(
     wrapped = wrap_command(workdir, command, writable=writable, mode=mode)
     argv = list(wrapped["argv"])  # type: ignore[arg-type]
     used = str(wrapped["mode"])
+    if used == "native" and writable:
+        # The sandbox runs as uid 65534 and must create obj_dir here. A
+        # TemporaryDirectory is 0700 and owned by the API user, so whether that
+        # works depends on how the kernel maps uids inside the user namespace —
+        # it happened to work on WSL and could fail on a GitHub runner. Granting
+        # the directory itself is the one permission the build actually needs
+        # (not recursive), and the dir holds only generated RTL/TB and is removed
+        # by TemporaryDirectory immediately after.
+        try:
+            os.chmod(workdir, 0o777)
+        except OSError:
+            pass
     try:
         proc = subprocess.run(
             argv,
