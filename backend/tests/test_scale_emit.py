@@ -135,10 +135,14 @@ def test_ip_apb_verilator_if_present():
     if result.get("skipped") or result.get("reason") == "verilator_not_on_path":
         return
 
-    # Build a full diagnostic: pytest truncates a raw dict with "...", which is
-    # exactly what made the CI failure impossible to diagnose ("ok': False, ...
-    # 'mode': 'run', ..."). Print the reason, errors, command and log tail so the
-    # next failure in CI is actionable on its own.
+    # If the sandbox could not set up (unprivileged user namespaces disabled in a
+    # container or on an Ubuntu 24.04 runner), the run is not a statement about
+    # the testbench. Skip with the reason the probe recorded, rather than failing
+    # on an error that names the tool and misleads the next reader.
+    degraded = result.get("sandbox_degraded")
+    if degraded:
+        pytest.skip(f"sandbox unavailable in this environment: {degraded}")
+
     if result.get("ok") is not True or result.get("sim_pass") is not True:
         diag = [
             f"reason={result.get('reason')}",

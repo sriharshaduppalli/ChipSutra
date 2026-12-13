@@ -159,11 +159,22 @@ def verify_sv_sources(
         top = top_module or _tb_module_name(sources[-1][1]) or "tb"
         basenames = [os.path.basename(p) for p in paths]
 
-        # Untrusted RTL: never execute it unprotected when a sandbox exists.
-        from dv_sandbox import require_sandbox, run_sandboxed
+        # Untrusted RTL: never execute it unprotected when a sandbox works.
+        from dv_sandbox import require_sandbox, run_sandboxed, sandbox_selftest
 
         sbx_mode = require_sandbox() if sandbox is None else sandbox
         sandboxed = sbx_mode in ("native", "bwrap")
+        sbx_reason = ""
+        if sandboxed and sandbox is None:
+            # Presence of bwrap does not mean it works: containerised CI runners
+            # often disable unprivileged user namespaces, and the failure then
+            # surfaces as a misleading `exec: <tool>: not found`. Probe once and
+            # degrade explicitly rather than reporting a tool error that isn't.
+            probe = sandbox_selftest(sbx_mode)
+            if not probe.get("ok"):
+                sbx_reason = str(probe.get("reason") or "sandbox probe failed")
+                sbx_mode = "none"
+                sandboxed = False
         # Inside a Linux namespace use an absolute tool path. The bare name
         # failed on a GitHub runner with `sh: exec: verilator: not found` even
         # though it is on PATH outside, because the login shell the sandbox
@@ -262,6 +273,8 @@ def verify_sv_sources(
                 "command": cmd,
                 "sandbox": sbx_mode,
             }
+            if sbx_reason:
+                out["sandbox_degraded"] = sbx_reason
             if mode == "run":
                 out["sim_pass"] = sim_pass
                 out["sim_log"] = sim_log[-4000:]

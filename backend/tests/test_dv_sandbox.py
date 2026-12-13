@@ -71,6 +71,45 @@ def test_require_sandbox_raises_when_required_and_absent(monkeypatch):
         require_sandbox()
 
 
+def test_require_sandbox_raises_when_sandbox_does_not_work(monkeypatch):
+    """"Required" must mean working, not merely installed.
+
+    A bwrap binary that cannot set up a namespace is worse than none: it fails
+    later with an error naming the tool rather than the sandbox.
+    """
+    import dv_sandbox
+
+    monkeypatch.setenv("CHIPSUTRA_SANDBOX", "native")
+    monkeypatch.setenv("CHIPSUTRA_REQUIRE_SANDBOX", "1")
+    monkeypatch.setattr(
+        dv_sandbox, "sandbox_selftest",
+        lambda mode=None: {"ok": False, "mode": "native", "reason": "probe failed: EPERM"},
+    )
+    with pytest.raises(SandboxUnavailable) as exc:
+        dv_sandbox.require_sandbox()
+    assert "does not work" in str(exc.value) or "EPERM" in str(exc.value)
+
+
+def test_selftest_is_cached_between_calls(monkeypatch):
+    """The probe runs once; a build loop must not pay for it per call."""
+    import dv_sandbox
+
+    dv_sandbox.reset_selftest()
+    calls = {"n": 0}
+    real = dv_sandbox.subprocess.run
+
+    def counting(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+
+    monkeypatch.setattr(dv_sandbox.subprocess, "run", counting)
+    first = dv_sandbox.sandbox_selftest("native")
+    second = dv_sandbox.sandbox_selftest("native")
+    assert first == second
+    assert calls["n"] <= 1, "probe ran more than once"
+    dv_sandbox.reset_selftest()
+
+
 def test_require_sandbox_allows_opt_out(monkeypatch):
     monkeypatch.setenv("CHIPSUTRA_SANDBOX", "off")
     monkeypatch.delenv("CHIPSUTRA_REQUIRE_SANDBOX", raising=False)
