@@ -15,15 +15,35 @@ from typing import Dict, List, Optional, Tuple
 
 
 def verilator_bin() -> Optional[str]:
-    """Resolve Verilator: PATH first, then backend/tools shim (WSL bat)."""
+    """Resolve Verilator: PATH first, then a platform-appropriate local shim.
+
+    The `.bat` shim is Windows-only (it shells into WSL). It is committed to the
+    repo, so on Linux it exists and `os.access` may even report it executable
+    through a mount, but execve fails regardless:
+
+        /usr/bin/sh: 1: exec: .../backend/tools/verilator.bat: Permission denied
+
+    That only showed up on a CI job that does not install Verilator, where the
+    PATH lookup returns None and the fallback silently picked the Windows shim.
+    Every earlier error message ("exec: /usr/bin/verilator: not found") was a
+    downstream symptom of this one.
+    """
     found = shutil.which("verilator")
     if found:
         return found
+
     tools = Path(__file__).resolve().parent / "tools"
-    for name in ("verilator.bat", "verilator.BAT", "verilator.cmd", "verilator"):
+    # Only consider shell-specific shims on the platform they target.
+    candidates = (
+        ("verilator.bat", "verilator.BAT", "verilator.cmd")
+        if os.name == "nt"
+        else ("verilator",)
+    )
+    for name in candidates:
         cand = tools / name
-        if cand.is_file():
+        if cand.is_file() and os.access(str(cand), os.X_OK):
             return str(cand)
+
     env = (os.environ.get("VERILATOR_ROOT") or "").strip()
     if env:
         for name in ("bin/verilator", "verilator"):

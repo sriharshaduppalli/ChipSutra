@@ -112,6 +112,32 @@ def test_resolve_honors_explicit_3b_tier(monkeypatch):
     assert r["reason"] == "tier_3b"
 
 
+def test_verilator_bin_never_returns_the_windows_shim_off_windows(monkeypatch):
+    """The committed .bat shim must not be chosen on POSIX.
+
+    It exists in the repo and shells into WSL, so on Linux it is present but not
+    executable as a program:
+
+        /usr/bin/sh: 1: exec: .../backend/tools/verilator.bat: Permission denied
+
+    A CI job that does not install Verilator hit exactly this fallback, and the
+    resulting error looked like a missing tool for several wrong diagnoses.
+    """
+    import os as _os
+
+    if _os.name == "nt":
+        pytest.skip("the shim is the correct answer on Windows")
+
+    import dv_verify
+
+    monkeypatch.setattr(dv_verify.shutil, "which", lambda name: None)
+    monkeypatch.delenv("VERILATOR_ROOT", raising=False)
+    resolved = dv_verify.verilator_bin()
+    assert resolved is None or not resolved.lower().endswith((".bat", ".cmd")), (
+        f"resolved to a Windows shim on POSIX: {resolved!r}"
+    )
+
+
 def test_prewarm_status_shape():
     st = prewarm_status()
     assert "attempted" in st
