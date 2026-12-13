@@ -1,4 +1,9 @@
 """Unit tests for coverage/formal/CDC helpers (no Verilator required)."""
+import shutil
+from pathlib import Path
+
+import pytest
+
 from coverage_parse import parse_text_report, parse_lcov_info, trend_points, merge_metric_lists
 from formal_parse import parse_sby_log
 from cdc import analyze_rtl_texts
@@ -76,6 +81,25 @@ def test_build_manifest_shape():
     versions = tool_versions()
     assert "eqy" in versions and "opensta" in versions and "cocotb" in versions
     assert "iverilog" in versions and "verible_lint" in versions and "slang" in versions
+
+
+def test_verilator_version_resolves_through_the_shim():
+    """Provenance must not be null when the toolchain exists behind a shim.
+
+    `which verilator` returns None on Windows, where Verilator runs via the WSL
+    shim. The evidence record then claimed tool_versions.verilator = null for a
+    simulation that had actually run on Verilator 5.032 — the first field an
+    auditor checks.
+    """
+    from eda_tools import _verilator_version
+
+    v = _verilator_version()
+    if shutil.which("verilator") is None and not (
+        Path(__file__).resolve().parents[1] / "tools" / "verilator.bat"
+    ).is_file():
+        pytest.skip("no verilator on this host")
+    assert v, "verilator exists but the version was not reported"
+    assert "Verilator" in v or v == "present"
 
 
 def test_eqy_and_coverage_helpers_smoke():
