@@ -10,7 +10,11 @@ from tb_skeleton import classify_ports, detect_mux_model, render_class_sv_tb
 
 ROOT = Path(__file__).resolve().parents[1]
 DUT = (ROOT / "scripts" / "eval_suite" / "duts" / "mux_4to1.sv").read_text(encoding="utf-8")
-BROKEN = (ROOT / "storage" / "sim_mux_4to1" / "mux_4to1_broken_tb.sv").read_text(
+# Committed fixture, not a generated artifact. This used to read
+# backend/storage/sim_mux_4to1/mux_4to1_broken_tb.sv, which is gitignored: it
+# existed on the machine that generated it and nowhere else, so in a clean clone
+# the read raised at *collection* time and took down the entire test run.
+BROKEN = (ROOT / "tests" / "fixtures" / "mux_4to1_broken_tb.sv").read_text(
     encoding="utf-8"
 )
 
