@@ -174,6 +174,12 @@ def test_sandboxed_build_uses_absolute_tool_path(monkeypatch, tmp_path):
                 "mode": "native", "limits": {}, "timed_out": False}
 
     monkeypatch.setattr(dv_sandbox, "run_sandboxed", spy)
+    # Force the probe to report success, otherwise verify_sv_sources degrades to
+    # sandbox="none" before ever calling the runner and the spy sees nothing.
+    monkeypatch.setattr(
+        dv_sandbox, "sandbox_selftest",
+        lambda mode=None: {"ok": True, "mode": "native", "reason": ""},
+    )
     verify_sv_sources(
         [("dut.sv", RTL)], top_module="counter_rtl", mode="lint", sandbox="native"
     )

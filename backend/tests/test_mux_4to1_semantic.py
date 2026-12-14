@@ -2,6 +2,8 @@
 from pathlib import Path
 import re
 
+import pytest
+
 from dv_verify import verify_testbench
 from rtl_ports import extract_modules
 from tb_class_lint import repair_class_sv_tb
@@ -61,11 +63,18 @@ def test_skeleton_mux_has_real_check():
 
 
 def test_repaired_mux_sim_pass():
+    from dv_verify import verilator_bin
+
+    if not verilator_bin():
+        pytest.skip("verilator not installed")
+
     mod = extract_modules(DUT)[0]
     fixed = repair_class_sv_tb(
         BROKEN, port_specs=mod["ports"], dut_name=mod["name"], clk_name="clk"
     )
     r = verify_testbench(
-        [("mux_4to1.sv", DUT)], fixed, tb_name="mux_4to1_tb.sv", mode="run"
+        [("mux_4to1.sv", DUT)], fixed, tb_name="mux_4to1_tb.sv", mode="run", sandbox="none"
     )
+    if r.get("skipped"):
+        pytest.skip(f"verification skipped: {r.get('reason')}")
     assert r.get("sim_pass") is True, r.get("sim_log") or r.get("log")
