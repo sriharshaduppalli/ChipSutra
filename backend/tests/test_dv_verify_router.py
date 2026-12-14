@@ -180,6 +180,13 @@ def test_sandboxed_build_uses_absolute_tool_path(monkeypatch, tmp_path):
         dv_sandbox, "sandbox_selftest",
         lambda mode=None: {"ok": True, "mode": "native", "reason": ""},
     )
+    # CI's validate job installs no Verilator, so verify_sv_sources returns
+    # "verilator_not_on_path" before reaching the sandbox at all. This test is
+    # about how the command is built, not about whether the tool is installed,
+    # so stub resolution and assert on the argv the runner receives.
+    import dv_verify as _dv
+
+    monkeypatch.setattr(_dv, "verilator_bin", lambda: "/usr/bin/verilator")
     verify_sv_sources(
         [("dut.sv", RTL)], top_module="counter_rtl", mode="lint", sandbox="native"
     )
