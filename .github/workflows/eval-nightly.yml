@@ -1,6 +1,6 @@
 # Nightly / on-demand eval hook (Community)
+# Runs Verilator-backed golden, RAL, closed-loop and evidence regression tests.
 # Does NOT run chipsutra-vlsi:7b — that needs a local Ollama box.
-# Fail→fix LoRA training stays on the laptop that generated storage/failfix.jsonl.
 
 name: ChipSutra eval hook
 
@@ -9,38 +9,58 @@ on:
   schedule:
     - cron: "0 3 * * *"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   closed-loop-unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+
+      - name: Install Verilator
+        run: sudo apt-get update && sudo apt-get install -y verilator
+
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
+
       - name: Install OSS backend deps
         run: pip install -r backend/requirements-oss.txt
+
       - name: Closed-loop / evidence / spec-IR unit tests
         working-directory: backend
         run: python -m pytest -n 0 -q tests/test_closed_loop.py tests/test_evidence_pack.py tests/test_spec_debug.py tests/test_dv_mutation.py tests/test_ollama_runtime.py tests/test_ci_review.py tests/test_formal_pack.py tests/test_sim_adapter.py tests/test_opensta_demo.py tests/test_coverage_industry.py
-      - name: Skeleton goldens + planner (no Ollama)
+
+      - name: Skeleton goldens + planner + Verilator RAL/IP smoke
         working-directory: backend
         run: python -m pytest -n 0 -q tests/test_eval_dut_goldens.py tests/test_tb_skeleton.py tests/test_dv_planner.py tests/test_generation_rules.py tests/test_dv_user_config.py tests/test_tb_ral.py tests/test_reg_hjson.py tests/test_ral_crosscheck.py tests/test_scale_emit.py tests/test_signoff.py tests/test_rtl_ir.py
+
       - name: Learning-loop unit tests
         working-directory: backend
         run: python -m pytest -n 0 -q tests/test_learning_loop.py tests/test_bench_claim.py
+
       - name: Learning cycle (export + model card; empty store in CI, real store on the Ollama box)
         working-directory: backend
         run: python scripts/learning_cycle.py --out storage/lora
-      - uses: actions/upload-artifact@v4
+
+      - uses: actions/upload-artifact@v7
         with:
           name: chipsutra-learning-state
+          retention-days: 14
           path: |
             models/chipsutra-vlsi/learning/MODEL_CARD.md
             backend/storage/lora/experience_meta.json
           if-no-files-found: ignore
+
       - name: Remind local eval
         run: |
           echo "Full TB bakeoff: backend/scripts/eval_llm_vs_premium.py (needs Ollama + Verilator)."
-          echo "Experience + fail→fix pairs accumulate at backend/storage/learning/ on the box running Generate."
+          echo "Experience + fail->fix pairs accumulate at backend/storage/learning/ on the box running Generate."
           echo "Run 'python scripts/learning_cycle.py --gate --messages' there to refresh MODEL_CARD.md and the QLoRA export."

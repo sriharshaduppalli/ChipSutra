@@ -1,0 +1,117 @@
+name: Reusable Python Quality & Security CI
+
+# Shared enterprise Python CI callable by ChipSutra and related repositories
+# (e.g. ChipSutra-VLSI-LLM, UVM_TB_AUTOGEN, SDK/IP repos):
+#
+#   jobs:
+#     python-ci:
+#       uses: sriharshaduppalli/ChipSutra/.github/workflows/reusable-python-ci.yml@main
+#       with:
+#         python-version: "3.12"
+#         requirements-file: "requirements.txt"
+#         pytest-args: "tests -q"
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: "Python version to install"
+        required: false
+        type: string
+        default: "3.12"
+      working-directory:
+        description: "Subdirectory containing Python sources/tests"
+        required: false
+        type: string
+        default: "."
+      requirements-file:
+        description: "Path to pip requirements file (optional; falls back to pyproject.toml)"
+        required: false
+        type: string
+        default: ""
+      compile-target:
+        description: "Directory to byte-compile (relative to working-directory)"
+        required: false
+        type: string
+        default: "."
+      pytest-args:
+        description: "Arguments passed to pytest"
+        required: false
+        type: string
+        default: "-q"
+
+permissions:
+  contents: read
+
+jobs:
+  python-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install dependencies
+        env:
+          REQ_FILE: ${{ inputs.requirements-file }}
+        working-directory: .
+        run: |
+          python -m pip install --upgrade pip pytest
+          if [ -n "$REQ_FILE" ] && [ -f "$REQ_FILE" ]; then
+            pip install -r "$REQ_FILE"
+          elif [ -f "pyproject.toml" ] || [ -f "setup.cfg" ] || [ -f "setup.py" ]; then
+            pip install -e .
+          elif [ -f "requirements.txt" ]; then
+            pip install -r requirements.txt
+          fi
+
+      - name: Byte-compile Python sources
+        env:
+          TARGET: ${{ inputs.compile-target }}
+        run: python -m compileall -q "$TARGET"
+
+      - name: Credential-shape and forbidden-file scan
+        working-directory: .
+        run: |
+          python - <<'PY'
+          import re, subprocess, sys
+          from pathlib import Path
+          rx = re.compile(
+              r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|"
+              r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{28,}|"
+              r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})|"
+              r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
+          )
+          bad_name = re.compile(r"(?:^|/)(?:\.env(?:\.(?!example$)[^/]+)?|id_rsa[^/]*|[^/]*\.(?:pem|key|p12|pfx))$")
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          hits = []
+          for f in files:
+              if bad_name.search(f):
+                  hits.append(f"{f}: forbidden secret/key filename")
+                  continue
+              p = Path(f)
+              if p.suffix.lower() in {".png", ".jpg", ".ico", ".pdf", ".lock"} or not p.is_file():
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              for i, line in enumerate(txt.splitlines(), 1):
+                  if rx.search(line):
+                      hits.append(f"{f}:{i}: credential-shaped token")
+          if hits:
+              sys.stderr.write("Secret hygiene check failed:\n" + "\n".join(f"  - {h}" for h in hits) + "\n")
+              raise SystemExit(1)
+          print("secret hygiene: OK")
+          PY
+
+      - name: Run test suite
+        env:
+          PYTEST_ARGS: ${{ inputs.pytest-args }}
+        run: |
+          set -f
+          # shellcheck disable=SC2086
+          python -m pytest $PYTEST_ARGS

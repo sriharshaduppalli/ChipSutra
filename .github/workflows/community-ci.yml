@@ -7,15 +7,19 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Validate docker-compose files
         run: |
@@ -27,7 +31,7 @@ jobs:
           docker compose -f docker-compose.prod.yml --env-file deploy/env.prod.example config --quiet
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -47,6 +51,9 @@ jobs:
       - name: Guard against credential-shaped strings in tracked files
         run: python scripts/check_secrets.py
 
+      - name: Guard GitHub Actions workflow security and hygiene
+        run: python scripts/check_workflows.py
+
       - name: Guard against stale docs/RULES.md catalogue
         run: python scripts/gen_rules_doc.py --check
 
@@ -58,13 +65,14 @@ jobs:
 
   frontend-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: yarn
@@ -80,8 +88,9 @@ jobs:
 
   golden-rtl:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Verilator
         run: sudo apt-get update && sudo apt-get install -y verilator

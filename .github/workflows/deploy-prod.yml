@@ -15,6 +15,9 @@ on:
         required: false
         default: main
 
+permissions:
+  contents: read
+
 concurrency:
   group: deploy-prod
   cancel-in-progress: false
@@ -26,40 +29,52 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     environment: production
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Check deploy secrets
+      - name: Validate deploy secrets and target ref
         id: gate
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
+          TARGET_REF: ${{ inputs.ref || 'main' }}
         run: |
           if [ -z "$HOST" ]; then
             echo "DEPLOY_HOST not set — skipping (configure secrets per docs/AUTOMATION.md)."
             echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if ! printf '%s' "$TARGET_REF" | grep -Eq '^[A-Za-z0-9._/-]{1,128}$'; then
+            echo "::error::Invalid git ref format"
+            exit 1
+          fi
+          echo "ref=$TARGET_REF" >> "$GITHUB_OUTPUT"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Deploy over SSH
         if: steps.gate.outputs.ready == 'true'
-        uses: appleboy/ssh-action@v1.2.0
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          REMOTE_PATH: ${{ secrets.DEPLOY_PATH || '/opt/chipsutra' }}
+          TARGET_REF: ${{ steps.gate.outputs.ref }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           port: ${{ secrets.DEPLOY_PORT || 22 }}
+          envs: REMOTE_PATH,TARGET_REF
           command_timeout: 30m
           script: |
             set -euo pipefail
-            cd "${{ secrets.DEPLOY_PATH || '/opt/chipsutra' }}"
-            ./scripts/deploy-prod.sh "${{ inputs.ref || 'main' }}"
+            cd "$REMOTE_PATH"
+            ./scripts/deploy-prod.sh "$TARGET_REF"
 
       - name: Post-deploy smoke test
         if: steps.gate.outputs.ready == 'true'
+        env:
+          API_URL: ${{ secrets.PUBLIC_API_URL || 'https://api.chipsutra.org' }}
+          APP_URL: ${{ secrets.PUBLIC_APP_URL || 'https://chipsutra.org' }}
         run: |
           chmod +x scripts/prod-smoke.sh
-          ./scripts/prod-smoke.sh \
-            "${{ secrets.PUBLIC_API_URL || 'https://api.chipsutra.org' }}" \
-            "${{ secrets.PUBLIC_APP_URL || 'https://chipsutra.org' }}"
+          ./scripts/prod-smoke.sh "$API_URL" "$APP_URL"

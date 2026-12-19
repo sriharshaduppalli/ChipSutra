@@ -1,6 +1,6 @@
 name: Release
 
-# Tag -> GitHub Release with generated notes. No manual release writing.
+# Tag -> signed GitHub Release with dependency manifests, checksums and provenance.
 
 on:
   push:
@@ -8,39 +8,62 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Build release notes
+      - name: Build release notes and supply-chain bundle
         id: notes
         run: |
           TAG="${GITHUB_REF_NAME}"
           PREV="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          mkdir -p dist
+          cp backend/requirements-oss.txt "dist/chipsutra-${TAG}-python-requirements.txt"
+          cp frontend/yarn.lock "dist/chipsutra-${TAG}-frontend-yarn.lock"
+          git archive --format=tar.gz --prefix="chipsutra-${TAG#v}/" -o "dist/chipsutra-${TAG}.tar.gz" "${TAG}"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
           {
             echo "notes<<EOF"
             if [ -n "$PREV" ]; then
-              echo "### Changes since ${PREV}"
-              git log --no-merges --pretty='- %s' "${PREV}..${TAG}"
+              echo "### Highlights since ${PREV}"
+              git log --no-merges --pretty='- %s (%h)' "${PREV}..${TAG}"
             else
-              echo "### Changes"
-              git log --no-merges --pretty='- %s' -n 50
+              echo "### Highlights"
+              git log --no-merges --pretty='- %s (%h)' -n 50
             fi
             echo ""
-            echo "### Images"
+            echo "### Signed Container Images"
             echo "- \`ghcr.io/${GITHUB_REPOSITORY}-backend:${TAG#v}\`"
             echo "- \`ghcr.io/${GITHUB_REPOSITORY}-frontend:${TAG#v}\`"
+            echo ""
+            echo "### Verification"
+            echo " Verify release artifacts with \`gh attestation verify dist/chipsutra-${TAG}.tar.gz -R ${GITHUB_REPOSITORY}\`."
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
+      - name: Attest release archive provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: "dist/*"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
         with:
           body: ${{ steps.notes.outputs.notes }}
           generate_release_notes: true
+          files: dist/*

@@ -1,0 +1,80 @@
+# Area labels applied automatically to same-repo PRs by .github/workflows/pr-governance.yml
+
+dv-engine:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "backend/bench_claim.py"
+          - "backend/signoff*.py"
+          - "backend/dv_*.py"
+          - "backend/tb_*.py"
+          - "backend/closed_loop.py"
+          - "backend/formal*.py"
+          - "backend/cdc*.py"
+          - "backend/coverage*.py"
+          - "backend/ucis*.py"
+          - "backend/rtl_*.py"
+          - "backend/spec_ir.py"
+          - "backend/reg_hjson.py"
+          - "backend/knowledge/**"
+          - "backend/rules/**"
+
+backend:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "backend/server.py"
+          - "backend/core/**"
+          - "backend/storage*.py"
+          - "backend/job_events.py"
+          - "backend/db_indexes.py"
+          - "backend/retention.py"
+          - "backend/eda_exec.py"
+          - "backend/requirements*.txt"
+
+security:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "SECURITY.md"
+          - "backend/auth*.py"
+          - "backend/orgs.py"
+          - "backend/audit_log.py"
+          - "backend/dv_sandbox.py"
+          - "scripts/check_secrets.py"
+          - "scripts/check_workflows.py"
+          - ".github/workflows/codeql.yml"
+          - ".github/workflows/dependency-review.yml"
+
+frontend:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "frontend/**"
+
+site:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "site/**"
+          - ".github/workflows/pages.yml"
+
+models:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "models/**"
+          - "backend/llm_*.py"
+          - "backend/rag*.py"
+          - "backend/learning_loop.py"
+          - "backend/exemplar_memory.py"
+          - "backend/generation_rules.py"
+
+infra:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - "deploy/**"
+          - "docker-compose*.yml"
+          - "**/Dockerfile*"
+          - "scripts/**"
+
+docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "*.md"
+          - "docs/**"

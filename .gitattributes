@@ -1,23 +1,42 @@
-# Normalize text in the repo; keep anything Linux executes as LF regardless of
-# the contributor's OS (a CRLF entrypoint breaks `/bin/sh` inside containers).
+# Normalize text in the repo; keep anything Linux or EDA tools execute as LF
+# regardless of the contributor's OS (CRLF breaks `/bin/sh` and some SV preprocessors).
 * text=auto
 
-*.sh            text eol=lf
-Dockerfile      text eol=lf
-*.Dockerfile    text eol=lf
-Makefile        text eol=lf
-*.yml           text eol=lf
-*.yaml          text eol=lf
-Caddyfile*      text eol=lf
+# Shell, container, workflow & git-hook files
+*.sh                text eol=lf
+.githooks/*         text eol=lf
+Dockerfile          text eol=lf
+*.Dockerfile        text eol=lf
+Modelfile*          text eol=lf
+Makefile*           text eol=lf
+*.yml               text eol=lf
+*.yaml              text eol=lf
+Caddyfile*          text eol=lf
 ollama-bootstrap.sh text eol=lf
 
-*.ps1           text eol=crlf
-*.bat           text eol=crlf
-*.cmd           text eol=crlf
+# RTL & verification sources: LF + accurate GitHub Linguist language classification
+*.sv                text eol=lf linguist-language=SystemVerilog
+*.svh               text eol=lf linguist-language=SystemVerilog
+*.v                 text eol=lf linguist-language=Verilog
+*.vh                text eol=lf linguist-language=Verilog
 
-*.png binary
-*.jpg binary
-*.gif binary
-*.ico binary
-*.vcd -text
-*.fst binary
+# Windows host scripts
+*.ps1               text eol=crlf
+*.bat               text eol=crlf
+*.cmd               text eol=crlf
+
+# Generated / lock / dataset artifacts (excluded from GitHub language bar skew)
+docs/RULES.md       text eol=lf linguist-generated=true
+*.jsonl             text eol=lf linguist-generated=true
+*yarn.lock          text eol=lf linguist-generated=true
+*package-lock.json  text eol=lf linguist-generated=true
+
+# Binary & waveform artifacts
+*.png               binary
+*.jpg               binary
+*.jpeg              binary
+*.gif               binary
+*.ico               binary
+*.webp              binary
+*.vcd               -text
+*.fst               binary

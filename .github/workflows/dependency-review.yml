@@ -1,0 +1,38 @@
+name: Dependency & License Review
+
+# Blocks pull requests that introduce known high/critical CVEs or copyleft licences
+# incompatible with ChipSutra's commercial + MIT licensing model.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "backend/requirements*.txt"
+      - "frontend/package.json"
+      - "frontend/yarn.lock"
+      - "backend/Dockerfile*"
+      - "frontend/Dockerfile*"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dep-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Audit dependency diffs and licences
+        uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high
+          deny-licenses: GPL-2.0, GPL-3.0, AGPL-3.0, LGPL-3.0
