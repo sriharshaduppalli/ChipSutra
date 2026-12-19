@@ -40,14 +40,10 @@ and PID namespaces unshared, uid dropped to 65534, plus address-space / CPU / fi
 | GitHub Actions / shared CI | Nothing useful | **Not a security boundary.** Do not treat CI as isolated |
 
 Inside a container, the container *is* the sandbox: a separate mount namespace, its own PID
-namespace, and no network reach to the host beyond what you publish. Running bwrap inside it
-adds nothing and usually fails.
-
-> **Known gap, verified 13 Dec 2026:** `backend/Dockerfile` has **no `USER` directive**, so the
-> container currently runs as **root**. That weakens the "container is the sandbox" claim: a
-> root process inside a container is still root in that namespace. Adding a non-root `USER` is
-> tracked in [docs/REPO_PLAN.md](./docs/REPO_PLAN.md). Until then, treat container isolation as
-> namespace-level only, not privilege-level.
+namespace, non-root `USER chipsutra:chipsutra` (`uid 10001` in `backend/Dockerfile`), and no
+network reach to the host beyond what you publish. Running bwrap inside it adds nothing and
+usually fails. For multi-tenant production, combine `--cap-drop=ALL`, `--security-opt=no-new-privileges`,
+and egress firewall rules on the worker network.
 
 ### Why sandboxing often fails in CI and containers
 

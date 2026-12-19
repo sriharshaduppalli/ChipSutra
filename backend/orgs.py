@@ -82,8 +82,7 @@ def list_plans() -> List[Dict[str, Any]]:
     return [{"id": pid, **spec} for pid, spec in PLANS.items()]
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+from core.timeutil import now_iso as _now
 
 
 def _slug(name: str) -> str:
@@ -164,6 +163,7 @@ def new_org(
     owner_email: str = "",
     plan: str = DEFAULT_PLAN,
     billing_ref: Optional[str] = None,
+    allow_model_learning: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Create an org document owned by `owner_id`."""
     clean = (name or "").strip()
@@ -173,6 +173,8 @@ def new_org(
     if plan_l not in PLANS:
         raise OrgError(f"unknown plan '{plan}'")
     oid = str(uuid.uuid4())
+    # Paid/commercial orgs default to zero disk-learning capture unless opted in.
+    default_learn = (plan_l == "free") if allow_model_learning is None else bool(allow_model_learning)
     return {
         "id": oid,
         "slug": f"{_slug(clean)}-{oid[:6]}",
@@ -185,12 +187,41 @@ def new_org(
         ],
         "billing_ref": billing_ref,
         "seats_used": 1,
+        "allow_model_learning": default_learn,
         "created_at": _now(),
         "updated_at": _now(),
     }
 
 
-ROLE_ORDER = {"viewer": 0, "member": 1, "admin": 2, "owner": 3}
+ROLE_ORDER = {"viewer": 0, "member": 1, "signoff_lead": 2, "admin": 3, "owner": 4}
+
+
+def can_self_assign_plan(
+    target_plan: str,
+    *,
+    is_platform_admin: bool = False,
+    billing_verified: bool = False,
+) -> bool:
+    """Prevent unbilled self-upgrade to paid plans (`team` / `enterprise`).
+
+    Self-service callers may always create or downgrade to `free`. Moving onto
+    a paid tier requires either a platform admin or a verified billing webhook.
+    """
+    plan_l = (target_plan or DEFAULT_PLAN).strip().lower()
+    if plan_l not in PLANS:
+        return False
+    if plan_l == DEFAULT_PLAN:
+        return True
+    return bool(is_platform_admin or billing_verified)
+
+
+def org_allows_learning(org: Optional[dict]) -> bool:
+    """Whether an org permits intra-org learning capture (never cross-org)."""
+    if not org:
+        return True
+    if "allow_model_learning" in org:
+        return bool(org.get("allow_model_learning"))
+    return (org.get("plan") or DEFAULT_PLAN).lower() == "free"
 
 
 def role_at_least(role: Optional[str], minimum: str) -> bool:

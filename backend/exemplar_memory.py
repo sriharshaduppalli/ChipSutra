@@ -80,6 +80,25 @@ def _excerpt(sv: str, max_chars: int = _MAX_EXEMPLAR_CHARS) -> str:
     return text
 
 
+def _row_visible_to_tenant(row: Dict[str, Any], tenant_id: Optional[str]) -> bool:
+    """Enforce strict tenant isolation on prompt-injected exemplars and error snippets.
+
+    - When `tenant_id` is supplied (every authenticated API call), only rows owned
+      by that exact `tenant_id` or explicitly marked `public_golden=True` may be
+      surfaced. Legacy untagged rows and foreign tenant rows are strictly excluded.
+    - When `tenant_id is None` (local offline CLI / unit tests without tenant context),
+      only untagged local rows or `public_golden=True` rows are visible — tagged
+      tenant rows remain isolated.
+    """
+    if row.get("public_golden") is True:
+        return True
+    row_tenant = (row.get("tenant_id") or "").strip()
+    if tenant_id is None:
+        return row_tenant == ""
+    clean = tenant_id.strip()
+    return bool(clean) and row_tenant == clean
+
+
 def find_exemplars(
     *,
     protocol: str,
@@ -87,12 +106,15 @@ def find_exemplars(
     methodology: str = "sv",
     k: int = 1,
     exclude_generation_id: str = "",
+    tenant_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Best past benches for this DUT class, most trusted + most similar first."""
     want_ports = [f"{(p.get('direction') or '?')[:1]}:{p.get('name')}:{p.get('bits') or 1}" for p in ports or []]
     fb = feedback_by_generation()
     cands = []
     for row in iter_jsonl(experience_path()):
+        if not _row_visible_to_tenant(row, tenant_id):
+            continue
         if row.get("generation_id") == exclude_generation_id:
             continue
         if (row.get("methodology") or "sv") != (methodology or "sv"):
@@ -125,11 +147,18 @@ def find_exemplars(
     return out
 
 
-def recurring_failures(*, protocol: str, limit: int = _MAX_ANTI_PATTERNS) -> List[str]:
+def recurring_failures(
+    *,
+    protocol: str,
+    limit: int = _MAX_ANTI_PATTERNS,
+    tenant_id: Optional[str] = None,
+) -> List[str]:
     """What has gone wrong before on this protocol (from fail→fix evidence)."""
     counts: Counter = Counter()
     sample: Dict[str, str] = {}
     for row in iter_jsonl(failfix_pairs_path()):
+        if not _row_visible_to_tenant(row, tenant_id):
+            continue
         if (row.get("protocol") or "generic") != (protocol or "generic"):
             continue
         key = row.get("category") or row.get("stage") or "unknown"
@@ -150,6 +179,7 @@ def exemplar_prompt_block(
     ports: Sequence[dict],
     methodology: str = "sv",
     exclude_generation_id: str = "",
+    tenant_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Prompt text + a compact learning record of what was injected."""
     ex = find_exemplars(
@@ -158,8 +188,9 @@ def exemplar_prompt_block(
         methodology=methodology,
         k=1,
         exclude_generation_id=exclude_generation_id,
+        tenant_id=tenant_id,
     )
-    anti = recurring_failures(protocol=protocol)
+    anti = recurring_failures(protocol=protocol, tenant_id=tenant_id)
     if not ex and not anti:
         return {"text": "", "used": None, "anti_patterns": []}
     lines = ["--- Learned from this workspace (proven; RTL and analysis still override) ---"]

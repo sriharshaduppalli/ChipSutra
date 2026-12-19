@@ -18,6 +18,7 @@ export default function Projects() {
   const navigate = useNavigate();
   const [projects, setProjects] = useState([]);
   const [workspaces, setWorkspaces] = useState([]);
+  const [orgs, setOrgs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [wizardBusy, setWizardBusy] = useState(false);
@@ -35,13 +36,18 @@ export default function Projects() {
     }
     setWizardBusy(false);
   };
-  const [form, setForm] = useState({ name: "", description: "", design_type: "block", language: "systemverilog", workspace_id: "" });
+  const [form, setForm] = useState({ name: "", description: "", design_type: "block", language: "systemverilog", workspace_id: "", org_id: "" });
 
   const load = async () => {
     try {
-      const [pr, ws] = await Promise.all([api.get("/projects"), api.get("/workspaces")]);
+      const [pr, ws, og] = await Promise.all([
+        api.get("/projects"),
+        api.get("/workspaces"),
+        api.get("/orgs").catch(() => ({ data: [] })),
+      ]);
       setProjects(pr.data);
       setWorkspaces(ws.data);
+      setOrgs(og.data || []);
     } catch (err) {
       toast.error("Failed to load projects");
     } finally { setLoading(false); }
@@ -53,13 +59,19 @@ export default function Projects() {
     e.preventDefault();
     if (!form.name.trim()) return;
     try {
-      const payload = { ...form, workspace_id: form.workspace_id || null };
+      const payload = {
+        ...form,
+        workspace_id: form.workspace_id || null,
+        org_id: form.org_id || null,
+      };
       await api.post("/projects", payload);
       toast.success("Project created");
       setCreating(false);
-      setForm({ name: "", description: "", design_type: "block", language: "systemverilog", workspace_id: "" });
+      setForm({ name: "", description: "", design_type: "block", language: "systemverilog", workspace_id: "", org_id: "" });
       load();
-    } catch (err) { toast.error("Failed to create project"); }
+    } catch (err) {
+      toast.error(err.response?.data?.detail || "Failed to create project");
+    }
   };
 
   const del = async (pid) => {
@@ -99,6 +111,12 @@ export default function Projects() {
               {LANGS.map(l => <option key={l} value={l}>{l}</option>)}
             </select>
           </div>
+          {orgs.length > 0 && (
+            <select value={form.org_id} onChange={e=>setForm({...form, org_id: e.target.value})} className="w-full bg-[#0B0E14] border border-[#1E293B] px-3 py-2.5 text-sm font-mono focus:outline-none focus:border-emerald-500" data-testid="np-org">
+              <option value="">— Personal ownership (no organisation) —</option>
+              {orgs.map(o => <option key={o.id} value={o.id}>Org: {o.name} ({o.plan})</option>)}
+            </select>
+          )}
           {workspaces.length > 0 && (
             <select value={form.workspace_id} onChange={e=>setForm({...form, workspace_id: e.target.value})} className="w-full bg-[#0B0E14] border border-[#1E293B] px-3 py-2.5 text-sm font-mono focus:outline-none focus:border-emerald-500" data-testid="np-ws">
               <option value="">— Personal (no workspace) —</option>
@@ -130,6 +148,7 @@ export default function Projects() {
               <div className="flex items-start justify-between mb-3">
                 <FileCode2 size={18} className="text-emerald-400" />
                 <div className="flex gap-2">
+                  {p.org_id && <span className="pin-badge uppercase text-emerald-400">ORG</span>}
                   <span className="pin-badge uppercase">{p.design_type}</span>
                   <span className="pin-badge uppercase text-slate-400">{p.language}</span>
                 </div>

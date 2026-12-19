@@ -36,8 +36,10 @@ EXCLUDE: set[str] = set()
 def run(args: list[str]) -> int:
     print(f"\n$ pytest {' '.join(args)}", flush=True)
     env = dict(os.environ)
-    env.setdefault("MONGO_URL", "mongodb://localhost:27017")
-    env.setdefault("DB_NAME", "chipsutra_ci")
+    # Force a local URI so a developer Atlas `MONGO_URL` in the shell / .env cannot
+    # block collection on DNS SRV lookups or bill a remote cluster during unit CI.
+    env["MONGO_URL"] = "mongodb://localhost:27017"
+    env["DB_NAME"] = "chipsutra_ci"
     # A unit run must not require a live model or API. Tests that need them skip
     # themselves; clearing these here makes that explicit rather than accidental.
     env.pop("REACT_APP_BACKEND_URL", None)

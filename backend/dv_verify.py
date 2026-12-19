@@ -53,11 +53,7 @@ def verilator_bin() -> Optional[str]:
     return None
 
 
-def _safe_name(name: str, fallback: str) -> str:
-    n = re.sub(r"[^A-Za-z0-9_.\-]", "_", name or fallback)
-    if not n.endswith((".v", ".sv")):
-        n += ".sv"
-    return n
+from core.names import safe_source_name as _safe_name
 
 
 def _tb_module_name(sv: str) -> Optional[str]:

@@ -585,15 +585,17 @@ def default_user_prompt(
             )
         if meth == "ovm":
             return (
-                f"Generate a compact OVM (legacy) testbench for {dut} with ovm_* components "
-                "and run_test(). Exact DUT ports. Do not use uvm_* macros. "
-                "OVM+VMM mix only if the user asked: interconnected adapters, not wrappers."
+                f"OVM was requested for {dut}, but ChipSutra does not invent ovm_* VIP. "
+                "Emit a LAYERED Pure SystemVerilog TB (interface, generator, driver, monitor, "
+                "scoreboard, env, test, top) with exact DUT ports. Mark methodology=ovm "
+                "(legacy Pure SV equivalent). Do not emit ovm_*, uvm_*, or vmm_*."
             )
         if meth == "vmm":
             return (
-                f"Generate a compact VMM-style (legacy) testbench for {dut} with vmm_data / "
-                "channel / xactor layers and a top. Exact DUT ports. "
-                "Do not emit uvm_*. Channel↔TLM adapters only if mixing with OVM was requested."
+                f"VMM was requested for {dut}, but ChipSutra does not invent vmm_* VIP. "
+                "Emit a LAYERED Pure SystemVerilog TB (interface, generator, driver, monitor, "
+                "scoreboard, env, test, top) with exact DUT ports. Mark methodology=vmm "
+                "(legacy Pure SV equivalent). Do not emit ovm_*, uvm_*, or vmm_*."
             )
         return (
             f"Generate a LAYERED Pure SystemVerilog testbench for {dut} (NO UVM). "

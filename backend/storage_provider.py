@@ -67,6 +67,21 @@ def storage_mode() -> str:
     return _active_mode or init_storage()
 
 
+def _safe_local_path(rel_path: str) -> Path:
+    """Resolve `rel_path` strictly inside `LOCAL_ROOT` — blocks `..`, absolute, and null-byte traversal."""
+    clean = (rel_path or "").strip().replace("\\", "/")
+    if not clean or "\x00" in clean or clean.startswith("/"):
+        raise ValueError("Invalid storage object path")
+    parts = [p for p in clean.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." or ":" in p for p in parts):
+        raise ValueError("Path traversal refused in storage object path")
+    root = LOCAL_ROOT.resolve()
+    full = (root / "/".join(parts)).resolve()
+    if not full.is_relative_to(root):
+        raise ValueError("Resolved storage path escapes LOCAL_ROOT")
+    return full
+
+
 def put_object(path: str, data: bytes, content_type: str = "application/octet-stream") -> dict:
     mode = storage_mode()
     if mode == "emergent":
@@ -78,7 +93,7 @@ def put_object(path: str, data: bytes, content_type: str = "application/octet-st
         r.raise_for_status()
         return r.json()
     # Local
-    full = LOCAL_ROOT / path
+    full = _safe_local_path(path)
     full.parent.mkdir(parents=True, exist_ok=True)
     full.write_bytes(data)
     return {"path": path}
@@ -94,7 +109,7 @@ def get_object(path: str) -> tuple[bytes, str]:
         r.raise_for_status()
         return r.content, r.headers.get("Content-Type", "application/octet-stream")
     # Local
-    full = LOCAL_ROOT / path
+    full = _safe_local_path(path)
     if not full.exists():
         raise FileNotFoundError(path)
     return full.read_bytes(), "application/octet-stream"
