@@ -1,6 +1,8 @@
 """Tests for dv_verify and llm_router."""
 from __future__ import annotations
 
+import pytest
+
 from dv_verify import verify_testbench, verify_sv_sources, verilator_bin, verify_status_for_learning
 from llm_router import resolve_model, model_3b, prewarm_status
 
@@ -110,7 +112,89 @@ def test_resolve_honors_explicit_3b_tier(monkeypatch):
     assert r["reason"] == "tier_3b"
 
 
+def test_verilator_bin_never_returns_the_windows_shim_off_windows(monkeypatch):
+    """The committed .bat shim must not be chosen on POSIX.
+
+    It exists in the repo and shells into WSL, so on Linux it is present but not
+    executable as a program:
+
+        /usr/bin/sh: 1: exec: .../backend/tools/verilator.bat: Permission denied
+
+    A CI job that does not install Verilator hit exactly this fallback, and the
+    resulting error looked like a missing tool for several wrong diagnoses.
+    """
+    import os as _os
+
+    if _os.name == "nt":
+        pytest.skip("the shim is the correct answer on Windows")
+
+    import dv_verify
+
+    monkeypatch.setattr(dv_verify.shutil, "which", lambda name: None)
+    monkeypatch.delenv("VERILATOR_ROOT", raising=False)
+    resolved = dv_verify.verilator_bin()
+    assert resolved is None or not resolved.lower().endswith((".bat", ".cmd")), (
+        f"resolved to a Windows shim on POSIX: {resolved!r}"
+    )
+
+
 def test_prewarm_status_shape():
     st = prewarm_status()
     assert "attempted" in st
     assert "ok" in st
+
+
+def test_sandboxed_build_uses_absolute_tool_path(monkeypatch, tmp_path):
+    """A bare `verilator` does not resolve inside a Linux sandbox.
+
+    Measured on a GitHub runner: the build died with
+    `/usr/bin/sh: 1: exec: verilator: not found` and returncode 127, even though
+    verilator was on PATH for the parent process. The login shell the sandbox
+    spawns does not reproduce this process's PATH, so the tool must be passed as
+    an absolute path.
+
+    Scoped to POSIX: on Windows the sandboxed path goes through
+    `wsl ... bash -lc`, and inside WSL `verilator` is on PATH, so the bare name
+    is correct there.
+    """
+    import os as _os
+
+    if _os.name == "nt":
+        pytest.skip("native sandbox mode is a Linux path; Windows uses the WSL shim")
+
+    seen = {}
+
+    import dv_sandbox
+
+    real = dv_sandbox.run_sandboxed
+
+    def spy(workdir, command, **kw):
+        seen["argv"] = list(command)
+        return {"ok": False, "returncode": 127, "stdout": "", "stderr": "spy",
+                "mode": "native", "limits": {}, "timed_out": False}
+
+    monkeypatch.setattr(dv_sandbox, "run_sandboxed", spy)
+    # Force the probe to report success, otherwise verify_sv_sources degrades to
+    # sandbox="none" before ever calling the runner and the spy sees nothing.
+    monkeypatch.setattr(
+        dv_sandbox, "sandbox_selftest",
+        lambda mode=None: {"ok": True, "mode": "native", "reason": ""},
+    )
+    # CI's validate job installs no Verilator, so verify_sv_sources returns
+    # "verilator_not_on_path" before reaching the sandbox at all. This test is
+    # about how the command is built, not about whether the tool is installed,
+    # so stub resolution and assert on the argv the runner receives.
+    import dv_verify as _dv
+
+    monkeypatch.setattr(_dv, "verilator_bin", lambda: "/usr/bin/verilator")
+    verify_sv_sources(
+        [("dut.sv", RTL)], top_module="counter_rtl", mode="lint", sandbox="native"
+    )
+    monkeypatch.setattr(dv_sandbox, "run_sandboxed", real)
+
+    argv = seen.get("argv") or []
+    assert argv, "sandbox runner was not invoked"
+    assert argv[0] != "verilator", (
+        "the sandbox must receive an absolute tool path, not the bare name; "
+        f"got {argv[0]!r}"
+    )

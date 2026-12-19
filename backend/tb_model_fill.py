@@ -29,20 +29,11 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from core.sv import ports_brief as _ports_brief
 from tb_skeleton import classify_ports
 
 # Output budget for a scoreboard-only fill. Two small functions.
 FILL_NUM_PREDICT = 320
-
-
-def _ports_brief(ports: List[dict]) -> str:
-    rows = []
-    for p in ports or []:
-        d = (p.get("direction") or "input").lower()
-        w = (p.get("width") or "").strip()
-        w = f" {w}" if w else ""
-        rows.append(f"  {d}{w} {p.get('name')}")
-    return "\n".join(rows)
 
 
 def build_fill_prompt(

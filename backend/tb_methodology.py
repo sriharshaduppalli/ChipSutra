@@ -90,16 +90,19 @@ def methodology_prompt_block(methodology: str) -> str:
         )
     if m == "ovm":
         return (
-            "METHODOLOGY: OVM (legacy Accellera). Emit compact OVM components: "
-            "ovm_sequence_item, sequencer, driver, monitor, agent, env, test, and top that calls run_test(). "
-            "Use OVM macros/APIs (not UVM). Match DUT ports exactly. Mark as legacy / commercial-sim oriented."
+            "METHODOLOGY: OVM was requested (legacy). ChipSutra does NOT invent ovm_* library APIs "
+            "or VIP. Emit a DUT-correct LAYERED Pure SystemVerilog TB (interface, generator, "
+            "driver, monitor, scoreboard, env, test, top) and mark: "
+            "// ChipSutra methodology=ovm (legacy) — Pure SV equivalent, no invented OVM VIP. "
+            "Never emit fake ovm_* macros."
         )
     # vmm
     return (
-        "METHODOLOGY: VMM (legacy Synopsys). Emit compact VMM-style layers: "
-        "vmm_data transaction, vmm_channel, atomic generator / xactor driver & monitor, "
-        "scoreboard, env, and a top program/module. Use VMM base classes/macros where appropriate. "
-        "Match DUT ports exactly. Mark as legacy / VCS-oriented."
+        "METHODOLOGY: VMM was requested (legacy). ChipSutra does NOT invent vmm_* library APIs "
+        "or VIP. Emit a DUT-correct LAYERED Pure SystemVerilog TB (interface, generator, "
+        "driver, monitor, scoreboard, env, test, top) and mark: "
+        "// ChipSutra methodology=vmm (legacy) — Pure SV equivalent, no invented VMM VIP. "
+        "Never emit fake vmm_* macros."
     )
 
 
@@ -142,29 +145,74 @@ HARD RULES for UVM testbench (IEEE 1800.2 / UVM 1.2 style):
 """.strip()
     if m == "ovm":
         return """
-HARD RULES for OVM testbench:
-1. Output OVM SystemVerilog only. Use ovm_* base classes/macros (not uvm_*).
-2. Exact DUT ports. Compact agent/env/test/top with run_test().
-3. Mark top comment: // ChipSutra methodology=ovm (legacy).
-4. Keep compact; one sequence driving legal stimulus.
+HARD RULES for OVM request (honesty):
+1. Do NOT invent ovm_* base classes, macros, or VIP — ChipSutra has no OVM library.
+2. Emit LAYERED Pure SV (interface/gen/drv/mon/sb/env/test/top) with exact DUT ports.
+3. Mark top comment: // ChipSutra methodology=ovm (legacy) — Pure SV equivalent.
+4. No uvm_* / ovm_* / vmm_* identifiers.
 """.strip()
     return """
-HARD RULES for VMM testbench:
-1. Output VMM-style SystemVerilog only (vmm_data / channel / xactor patterns).
-2. Exact DUT ports. Compact env + top.
-3. Mark top comment: // ChipSutra methodology=vmm (legacy).
-4. Keep compact; legal randomized stimulus.
+HARD RULES for VMM request (honesty):
+1. Do NOT invent vmm_* base classes, macros, or VIP — ChipSutra has no VMM library.
+2. Emit LAYERED Pure SV (interface/gen/drv/mon/sb/env/test/top) with exact DUT ports.
+3. Mark top comment: // ChipSutra methodology=vmm (legacy) — Pure SV equivalent.
+4. No uvm_* / ovm_* / vmm_* identifiers.
 """.strip()
 
 
 def plan_note_for_methodology(methodology: str) -> str:
     m = normalize_methodology(methodology)
     return {
-        "sv": "Pure SV: always LLM (class-based by default; smoke style optional).",
-        "uvm": "UVM: always LLM.",
-        "ovm": "OVM: always LLM (legacy).",
-        "vmm": "VMM: always LLM (legacy).",
+        "sv": "Pure SV: scaffold-fill for unproven; skeleton floor; LLM only when needed.",
+        "uvm": "UVM: DUT-correct smoke for unproven; LLM + lint/repair when forced.",
+        "ovm": "OVM: Pure SV layered equivalent (no invented OVM VIP).",
+        "vmm": "VMM: Pure SV layered equivalent (no invented VMM VIP).",
     }[m]
+
+
+def prefer_deterministic_tb(
+    *,
+    methodology: str,
+    claim_label: str = "",
+    gen_mode: str = "auto",
+    has_rtl_bodies: bool = False,
+    has_spec_requirements: bool = False,
+) -> str:
+    """Route TB generation for syntax-clean, design-generic output.
+
+    Returns one of:
+      scaffold_fill — Python structure + narrow LLM scoreboard (needs RTL)
+      spec_fill     — checker from numbered requirements (no RTL shown)
+      skeleton      — deterministic DUT-correct TB (no whole-file LLM)
+      llm           — whole-file LLM (then lint/repair)
+
+    Fine-tune is NOT a substitute for this gate (see learning MODEL_CARD).
+    """
+    m = normalize_methodology(methodology)
+    mode = (gen_mode or "auto").lower().strip()
+    claim = (claim_label or "").lower().strip()
+
+    # Legacy libraries: never invent ovm_*/vmm_* — always Pure SV equivalent.
+    if m in ("ovm", "vmm"):
+        return "skeleton"
+
+    _oop_modes = ("auto", "class", "oop", "llm", "model")
+
+    # Spec-derived checker for any claim when requirements exist (generic, no RTL leak).
+    if m == "sv" and has_spec_requirements and mode in _oop_modes:
+        return "spec_fill"
+
+    # Unproven Pure SV: structure from Python; model only fills checker when RTL exists.
+    if m == "sv" and claim == "unproven" and mode in _oop_modes:
+        if has_rtl_bodies:
+            return "scaffold_fill"
+        return "skeleton"
+
+    # Unproven UVM: DUT-port smoke is syntax-clean for any design; force LLM via gen_mode=llm.
+    if m == "uvm" and claim == "unproven" and mode in ("auto", "class", "oop"):
+        return "skeleton"
+
+    return "llm"
 
 
 def intent_from_methodology(methodology: str) -> Dict[str, Any]:
@@ -174,5 +222,6 @@ def intent_from_methodology(methodology: str) -> Dict[str, Any]:
         "label": LABELS[m],
         "class_based": is_class_methodology(m),
         "oop_tb": True,
-        "allows_skeleton": m == "sv",
+        "allows_skeleton": m in ("sv", "ovm", "vmm"),
+        "legacy_equiv_sv": m in ("ovm", "vmm"),
     }

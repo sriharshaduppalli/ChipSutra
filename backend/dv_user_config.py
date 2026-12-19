@@ -54,18 +54,7 @@ def _as_dict(raw: Union[dict, str, None]) -> Dict[str, Any]:
     return {}
 
 
-def _int(val: Any) -> Optional[int]:
-    if val is None or val == "":
-        return None
-    if isinstance(val, bool):
-        return int(val)
-    if isinstance(val, int):
-        return val
-    s = str(val).strip().lower()
-    try:
-        return int(s, 0)
-    except ValueError:
-        return None
+from core.numbers import as_int as _int
 
 
 def _norm_scale(val: Any) -> str:

@@ -347,9 +347,13 @@ def choose_testbench_output(
                 )
                 return header + skeleton.lstrip(), "skeleton_fallback", ["uvm_missing_from_llm"]
             return cleaned, "llm", ["uvm_missing_from_llm"]
-        # Ensure package import survives extract_sv edge cases
-        if "import uvm_pkg" in (llm_text or "") and "import uvm_pkg" not in cleaned:
-            cleaned = 'import uvm_pkg::*;\n`include "uvm_macros.svh"\n' + cleaned
+        # Always restore UVM preamble (models omit it; extract_sv can strip it).
+        try:
+            from tb_uvm_lint import ensure_uvm_preamble
+        except Exception:
+            ensure_uvm_preamble = None  # type: ignore
+        if ensure_uvm_preamble:
+            cleaned = ensure_uvm_preamble(cleaned)
         ok_u, issues_u = lint_uvm_tb(cleaned, port_specs=port_specs)
         # Empty scoreboard / hard issues → repair (may emit full protocol skeleton)
         needs_repair = (not ok_u) or ("uvm_empty_scoreboard" in (issues_u or []))

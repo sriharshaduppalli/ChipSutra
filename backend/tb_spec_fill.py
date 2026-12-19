@@ -31,6 +31,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from core.sv import ports_brief as _ports_brief
 from tb_model_fill import (
     ScoreboardFillError,
     _CHECK_RE,
@@ -42,15 +43,6 @@ from tb_model_fill import (
 
 # Output budget: predict + check, potentially with comments per requirement.
 SPEC_FILL_NUM_PREDICT = 420
-
-
-def _ports_brief(ports: List[dict]) -> str:
-    rows = []
-    for p in ports or []:
-        d = (p.get("direction") or "input").lower()
-        w = (p.get("width") or "").strip()
-        rows.append(f"  {d} {w} {p.get('name')}".replace("  ", " "))
-    return "\n".join(rows)
 
 
 def build_spec_fill_prompt(

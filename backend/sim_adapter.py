@@ -38,9 +38,7 @@ class VerilatorAdapter:
         return verify_testbench(rtl, tb, tb_name=tb_name, mode="lint")
 
 
-def _safe_name(name: str, idx: int) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name or "").name)
-    return cleaned or f"f{idx}.sv"
+from core.names import safe_basename as _safe_name
 
 
 class IcarusAdapter:
