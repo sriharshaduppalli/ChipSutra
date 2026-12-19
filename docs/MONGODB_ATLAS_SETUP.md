@@ -72,14 +72,14 @@ curl https://api.ipify.org
 3. Copy the connection string. It looks like:
 
 ```text
-mongodb+srv://myuser:<password>@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority
+mongodb+srv://<db_user>:<db_password>@cluster0.xxxxx.mongodb.net/?retryWrites=true&w=majority
 ```
 
 4. Replace `<password>` with your real password.  
 5. Prefer a database name in the path:
 
 ```text
-mongodb+srv://myuser:MyEncodedPass@cluster0.xxxxx.mongodb.net/chipsutra_db?retryWrites=true&w=majority
+mongodb+srv://<db_user>:<url_encoded_db_password>@cluster0.xxxxx.mongodb.net/chipsutra_db?retryWrites=true&w=majority
 ```
 
 **Special characters in password:** URL-encode them (`@` → `%40`, `#` → `%23`, etc.).  
@@ -92,7 +92,7 @@ https://www.mongodb.com/docs/atlas/troubleshoot-connection/
 Edit `backend/.env` (not PowerShell `$env:` for long-term config):
 
 ```env
-MONGO_URL="mongodb+srv://myuser:YOUR_ENCODED_PASSWORD@cluster0.xxxxx.mongodb.net/chipsutra_db?retryWrites=true&w=majority"
+MONGO_URL="mongodb+srv://<db_user>:<url_encoded_db_password>@cluster0.xxxxx.mongodb.net/chipsutra_db?retryWrites=true&w=majority"
 DB_NAME="chipsutra_db"
 OLLAMA_URL=http://127.0.0.1:11434
 OLLAMA_MODEL=chipsutra-vlsi:3b

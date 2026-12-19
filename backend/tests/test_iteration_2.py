@@ -1,8 +1,8 @@
 """Iteration 2 tests: templates, collaboration, comments, verilator, google session.
 
-Extends iteration 1 (test_credentials.md accounts). Uses two users:
-- Owner:    engineer@test.com / Test@1234
-- Invitee:  admin@chipsutra.ai / Admin@ChipSutra2026
+Extends iteration 1. Uses two users on a running local server:
+- Owner:    engineer@test.com (throwaway account the tests register)
+- Invitee:  the admin account, from CHIPSUTRA_TEST_ADMIN_EMAIL / CHIPSUTRA_TEST_ADMIN_PASSWORD
 """
 import os
 import json
@@ -16,8 +16,10 @@ API = f"{BASE_URL}/api"
 
 OWNER_EMAIL = "engineer@test.com"
 OWNER_PASSWORD = "Test@1234"
-INVITEE_EMAIL = "admin@chipsutra.ai"
-INVITEE_PASSWORD = "Admin@ChipSutra2026"
+INVITEE_EMAIL = os.environ.get("CHIPSUTRA_TEST_ADMIN_EMAIL", "admin@chipsutra.ai")
+INVITEE_PASSWORD = os.environ.get("CHIPSUTRA_TEST_ADMIN_PASSWORD", "")
+if not INVITEE_PASSWORD:
+    pytest.skip("set CHIPSUTRA_TEST_ADMIN_PASSWORD to run live-server tests", allow_module_level=True)
 
 COUNTER_SV = (
     "module counter(input clk, input rst, output reg [7:0] q);\n"

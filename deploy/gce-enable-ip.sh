@@ -1,7 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 ROOT=/opt/chipsutra
-IP=34.47.145.101
+IP="${1:-${PUBLIC_IP:-}}"
+if [ -z "$IP" ]; then
+  echo "usage: $0 <server-public-ip>   (or set PUBLIC_IP)" >&2
+  exit 2
+fi
 ORIGIN="http://${IP}"
 
 cp "$ROOT/deploy/Caddyfile.ip" "$ROOT/deploy/Caddyfile"

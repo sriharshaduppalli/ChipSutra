@@ -37,9 +37,20 @@ dist
 backend/.env
 frontend/.env
 *.env
+.env.*
+!.env.example
+!.env.production.example
 
 *token.json*
 *credentials.json*
+*.key
+*.p12
+*.pfx
+*.jks
+id_rsa*
+id_ed25519*
+*.kubeconfig
+service-account*.json
 
 # Logs and debug files
 npm-debug.log*

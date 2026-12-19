@@ -11,7 +11,7 @@
 ## Test plan
 
 - [ ] `python scripts/run_offline_tests.py` (or the affected test files) passes
-- [ ] `python scripts/check_no_debris.py` and `python scripts/gen_rules_doc.py --check` pass
+- [ ] `python scripts/check_no_debris.py`, `python scripts/check_secrets.py` and `python scripts/gen_rules_doc.py --check` pass
 - [ ] UI change: screenshot attached
 - [ ] Docs updated (`docs/SUPPORTED_FEATURES.md`, `CHANGELOG.md`) where behaviour changed
 

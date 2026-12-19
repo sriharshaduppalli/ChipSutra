@@ -8,7 +8,7 @@
 #    only the API connects to Atlas. See docs/MONGODB_ATLAS_SETUP.md.
 # 4. Connect -> Drivers -> copy connection string
 # 5. Put in backend/.env:
-#      MONGO_URL="mongodb+srv://USER:PASS@cluster....mongodb.net/chipsutra_db?retryWrites=true&w=majority"
+#      MONGO_URL="mongodb+srv://<db_user>:<db_password>@cluster....mongodb.net/chipsutra_db?retryWrites=true&w=majority"
 #
 # 6. Run:
 #      docker compose -f docker-compose.atlas.yml up --build
