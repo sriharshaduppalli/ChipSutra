@@ -10,6 +10,8 @@ Generate for the same port signature skips the model and emits the saved TB
 """
 from __future__ import annotations
 
+import contextvars
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -17,6 +19,33 @@ from typing import Any, Dict, List, Optional
 from learning_loop import _now, iter_jsonl, learning_dir
 from rtl_ports import extract_modules
 from tb_skeleton import module_has_known_golden
+
+
+# Promoted benches embed a customer's testbench. They must only ever be replayed to the
+# tenant (org, else user) that promoted them; a global pool would hand one customer's
+# bench to anyone whose design happens to share a port list, and would let anyone poison
+# the library. The request handler sets the tenant; no tenant means no promoted bench.
+_TENANT: contextvars.ContextVar = contextvars.ContextVar("promote_tenant", default="")
+
+
+def set_tenant(tenant: Optional[str]) -> None:
+    _TENANT.set((tenant or "").strip())
+
+
+def current_tenant() -> str:
+    return _TENANT.get()
+
+
+def _public_mode() -> bool:
+    return os.environ.get("CHIPSUTRA_PUBLIC_MODE", "false").strip().lower() in ("1", "true", "yes")
+
+
+def _row_visible(row: Dict[str, Any], tenant: str) -> bool:
+    owner = str(row.get("tenant") or "")
+    if owner:
+        return bool(tenant) and owner == tenant
+    # Legacy rows from before tenancy have no owner: single-user lab installs only.
+    return not _public_mode()
 
 
 def promoted_path() -> Path:
@@ -43,8 +72,11 @@ def find_promoted(module: dict) -> Optional[Dict[str, Any]]:
     want = port_signature(module)
     want_names = _names(module)
     best = None
+    tenant = current_tenant()
     for row in iter_jsonl(promoted_path()):
         if not row.get("mutant_killed"):
+            continue
+        if not _row_visible(row, tenant):
             continue
         if list(row.get("port_sig") or []) == want:
             best = row
@@ -80,6 +112,7 @@ def try_promote(
     dut_name: str = "",
     protocol: str = "",
     note: str = "",
+    tenant: str = "",
 ) -> Dict[str, Any]:
     """Sim the bench, kill one mutant, then persist. Never invents a model."""
     from dv_mutation import generate_mutants
@@ -127,6 +160,7 @@ def try_promote(
         }
     row = {
         "kind": "promoted_golden",
+        "tenant": (tenant or current_tenant() or "").strip(),
         "generation_id": generation_id,
         "created_at": _now(),
         "dut": dut,

@@ -81,13 +81,30 @@ class SandboxUnavailable(RuntimeError):
 
 
 def require_sandbox() -> str:
+    """Resolve the sandbox mode, enforcing CHIPSUTRA_REQUIRE_SANDBOX.
+
+    "Required" means *working*, not just installed: a bwrap binary that cannot
+    set up a namespace is worse than none, because it fails later with an error
+    that names the tool instead of the sandbox.
+    """
     mode = sandbox_mode()
-    if mode == "none" and sandbox_required():
-        raise SandboxUnavailable(
-            "CHIPSUTRA_REQUIRE_SANDBOX is set but no sandbox is available. "
-            "Install bubblewrap (`apt install bubblewrap`) or set "
-            "CHIPSUTRA_SANDBOX=off to accept running untrusted RTL unprotected."
-        )
+    if mode == "none":
+        if sandbox_required():
+            raise SandboxUnavailable(
+                "CHIPSUTRA_REQUIRE_SANDBOX is set but no sandbox is available. "
+                "Install bubblewrap (`apt install bubblewrap`) or set "
+                "CHIPSUTRA_SANDBOX=off to accept running untrusted RTL unprotected."
+            )
+        return mode
+    if sandbox_required():
+        probe = sandbox_selftest(mode)
+        if not probe.get("ok"):
+            raise SandboxUnavailable(
+                f"CHIPSUTRA_REQUIRE_SANDBOX is set but the sandbox does not work "
+                f"in this environment: {probe.get('reason')}. "
+                "Unprivileged user namespaces are commonly disabled in containers "
+                "and on Ubuntu 24.04 runners; see docs/SECURITY.md."
+            )
     return mode
 
 
@@ -105,21 +122,106 @@ def limits() -> Dict[str, int]:
     }
 
 # System paths the toolchain needs. Missing ones are skipped, not fatal.
-_RO_PATHS = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt")
+# System paths are no longer allow-listed: the sandbox binds / read-only instead.
 
 
 def _bwrap_argv(workdir: str, command: List[str], *, writable: bool = True) -> List[str]:
-    """bwrap argv that keeps the toolchain usable and everything else locked down."""
+    """bwrap argv that keeps the toolchain usable and everything else locked down.
+
+    MOUNT ORDER MATTERS. bwrap applies mounts in the order given, and a later
+    mount shadows an earlier one. `tempfile.TemporaryDirectory()` puts the work
+    dir under /tmp on Linux, so mounting `--tmpfs /tmp` *after* binding the work
+    dir hid it completely:
+
+        bwrap: Can't chdir to /tmp/dbg.cmb4: No such file or directory
+
+    Both failures were recorded here because both surfaced as the misleading
+    `exec: <path>: not found`:
+
+    1. The shadowing above: every sandboxed build failed on Linux, while Windows
+       dev looked fine because its temp dir is /mnt/c/... and never shadowed.
+    2. `/usr/bin/verilator` is a **Perl script** (`#! /usr/bin/perl`), not an ELF
+       binary. With an allow-list of system paths, a missing interpreter or lib
+       path made execve return ENOENT and the error named verilator, not perl.
+
+    A read-only root bind removes that whole class of bug, so the path allow-list
+    is gone. Mount order still matters: /tmp must come before the work dir bind.
+    """
     argv = ["bwrap", "--die-with-parent", "--new-session", "--unshare-net", "--unshare-pid"]
-    for p in _RO_PATHS:
-        argv += ["--ro-bind-try", p, p]
+    # Everything read-only, including the Perl interpreter verilator needs.
+    argv += ["--ro-bind", "/", "/"]
+    # A private /tmp first, so it cannot shadow the work dir bound below.
+    argv += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
     # The work dir is the only writable thing; the sim binary lives inside it.
     argv += ["--bind" if writable else "--ro-bind", workdir, workdir]
-    argv += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
     # Drop privileges: a runaway TB cannot write outside the work dir.
     argv += ["--uid", "65534", "--gid", "65534"]
     argv += ["--chdir", workdir]
     return argv + command
+
+
+# One-time capability probe result. None = not yet attempted.
+_SELFTEST: Optional[Dict[str, Any]] = None
+
+
+def sandbox_selftest(mode: Optional[str] = None) -> Dict[str, Any]:
+    """Prove the sandbox can execute a command before we rely on it.
+
+    The presence of a `bwrap` binary does not mean it works: on containerised CI
+    runners unprivileged user namespaces are often disabled, and the failure
+    surfaces as an error naming the *tool* rather than the sandbox:
+
+        /usr/bin/sh: 1: exec: /usr/bin/verilator: not found
+
+    That message sent this code chasing the wrong fix repeatedly. A one-command
+    probe answers it directly, is cached, and lets the caller degrade explicitly
+    instead of failing in a way that misleads the next reader.
+    """
+    global _SELFTEST
+    m = mode or sandbox_mode()
+    if _SELFTEST is not None and _SELFTEST.get("mode") == m:
+        return _SELFTEST
+
+    if m not in ("native", "bwrap"):
+        _SELFTEST = {"ok": False, "mode": m, "reason": "no bwrap available"}
+        return _SELFTEST
+
+    import tempfile as _tf
+
+    try:
+        with _tf.TemporaryDirectory(prefix="chipsutra_sbx_probe_") as tmp:
+            # Use wrap_command, not _bwrap_argv directly: on Windows the work dir
+            # needs the /mnt/<drive> translation, and bypassing it makes the probe
+            # fail for a reason that has nothing to do with the sandbox.
+            wrapped = wrap_command(tmp, ["sh", "-c", "true"], mode=m)
+            probe = list(wrapped["argv"])  # type: ignore[arg-type]
+            proc = subprocess.run(
+                probe,
+                cwd=None if m == "bwrap" else tmp,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                encoding="utf-8",
+                errors="replace",
+            )
+            ok = proc.returncode == 0
+            err = "" if ok else (((proc.stderr or "") + (proc.stdout or "")).strip()[-400:])
+    except Exception as exc:
+        ok = False
+        err = f"{type(exc).__name__}: {exc}"[:400]
+
+    _SELFTEST = {
+        "ok": ok,
+        "mode": m,
+        "reason": "" if ok else f"sandbox unusable: {err}",
+    }
+    return _SELFTEST
+
+
+def reset_selftest() -> None:
+    """Clear the cached probe (tests, or after an environment change)."""
+    global _SELFTEST
+    _SELFTEST = None
 
 
 def _posix_shell() -> Optional[str]:
@@ -215,6 +317,18 @@ def run_sandboxed(
     wrapped = wrap_command(workdir, command, writable=writable, mode=mode)
     argv = list(wrapped["argv"])  # type: ignore[arg-type]
     used = str(wrapped["mode"])
+    if used == "native" and writable:
+        # The sandbox runs as uid 65534 and must create obj_dir here. A
+        # TemporaryDirectory is 0700 and owned by the API user, so whether that
+        # works depends on how the kernel maps uids inside the user namespace —
+        # it happened to work on WSL and could fail on a GitHub runner. Granting
+        # the directory itself is the one permission the build actually needs
+        # (not recursive), and the dir holds only generated RTL/TB and is removed
+        # by TemporaryDirectory immediately after.
+        try:
+            os.chmod(workdir, 0o777)
+        except OSError:
+            pass
     try:
         proc = subprocess.run(
             argv,

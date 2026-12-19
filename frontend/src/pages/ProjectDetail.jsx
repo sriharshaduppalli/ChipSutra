@@ -370,6 +370,10 @@ export default function ProjectDetail() {
       setSelectedFileIds(fileIdsToUse);
     }
 
+    let lastSeq = 0;
+    let activeGenId = null;
+    let sawTerminal = false;
+
     try {
       let dvConfig;
       if (moduleToUse === "testbench") {
@@ -433,111 +437,177 @@ export default function ProjectDetail() {
         throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
       }
       if (!res.body) throw new Error("Stream failed");
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
       let engineUsed = null;
       let methFromMeta = null;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split("\n\n");
-        buffer = parts.pop() || "";
-        for (const p of parts) {
-          const line = p.trim();
-          if (!line.startsWith("data:")) continue;
+
+      const handleEvent = (j) => {
+        if (typeof j.seq === "number" && j.seq > lastSeq) lastSeq = j.seq;
+        if (j.type === "meta") {
+          if (j.generation_id) {
+            activeGenId = j.generation_id;
+            setCurrentGenId(j.generation_id);
+          }
+          if (j.engine) engineUsed = j.engine;
+          if (j.tb_methodology) methFromMeta = j.tb_methodology;
+          if (j.claim) setTbClaim(j.claim);
+          if (j.engine === "skeleton" && j.tb_methodology && j.tb_methodology !== "sv") {
+            toast.error(
+              `Bug: asked for ${String(j.tb_methodology).toUpperCase()} but got Fast-random SV — restart API and retry.`,
+            );
+          }
+        } else if (j.type === "progress") {
+          if (j.message) setStreamStatus(j.message);
+        } else if (j.type === "replace") {
+          setOutput(j.content || "");
+          if (j.engine) engineUsed = j.engine;
+        } else if (j.type === "delta") {
+          setOutput((prev) => prev + j.content);
+        } else if (j.type === "cancelled") {
+          sawTerminal = true;
+          toast.info("Generation cancelled");
+        } else if (j.type === "error") {
+          sawTerminal = true;
+          toast.error(j.error);
+        } else if (j.type === "done") {
+          sawTerminal = true;
+          if (j.engine) engineUsed = j.engine;
+          if (j.learning) setLearningInfo(j.learning);
+          if (j.claim || j.learning?.claim) setTbClaim(j.claim || j.learning.claim);
+          setStreamStatus("");
+          const methNote =
+            methFromMeta && methFromMeta !== "sv"
+              ? ` · ${String(methFromMeta).toUpperCase()}`
+              : "";
+          const verifyNote =
+            j.learning?.verify_ok === true
+              ? " · Verilator OK"
+              : j.learning?.verify_skipped
+                ? ""
+                : j.learning?.verify_ok === false
+                  ? " · Verilator issues"
+                  : "";
+          const simNote =
+            j.learning?.sim_pass === true
+              ? " · sim PASS"
+              : j.learning?.sim_pass === false
+                ? " · sim FAIL"
+                : "";
+          const mutNote =
+            j.learning?.mutation?.kill_rate != null
+              ? ` · kill ${j.learning.mutation.kill_rate}`
+              : "";
+          if (j.review) setTbReview(j.review);
+          if (j.formal?.saved_file?.name) {
+            toast.success(
+              `Formal: ${j.formal.saved_file.name} (${(j.formal.properties || []).length} properties)`,
+            );
+            if (j.formal.saved_file.id) {
+              setSelectedFileIds((prev) =>
+                prev.includes(j.formal.saved_file.id) ? prev : [...prev, j.formal.saved_file.id],
+              );
+            }
+          }
+          if (j.saved_file?.name) {
+            toast.success(`Saved ${j.saved_file.name} to Files`);
+            if (j.saved_file.id) {
+              setSelectedFileIds((prev) =>
+                prev.includes(j.saved_file.id) ? prev : [...prev, j.saved_file.id],
+              );
+            }
+          }
+          const claimObj = j.claim || j.learning?.claim;
+          const claimNote = claimObj?.label ? ` · ${claimObj.label}` : "";
+          const engineNote =
+            engineUsed && engineUsed !== "llm" ? ` · ${engineUsed}` : "";
+          if (claimObj?.label === "unproven") {
+            toast.warning(
+              `Generation complete${engineNote}${methNote}${verifyNote}${simNote}${mutNote} · UNPROVEN: no independent model matched; a PASS is not functional proof.`,
+              { duration: 9000 },
+            );
+          } else {
+            toast.success(
+              `Generation complete${engineNote}${methNote}${verifyNote}${simNote}${mutNote}${claimNote}`,
+            );
+          }
+          // Refresh KG learning score after each TB generation
+          if (moduleToUse === "testbench") {
+            api.get(`/kg/learning-score`, { params: { project_id: pid, limit: 40 } })
+              .then(({ data }) => setKgScore(data))
+              .catch(() => {});
+          }
+        }
+      };
+
+      const pumpStream = async (streamRes) => {
+        const reader = streamRes.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop() || "";
+          for (const p of parts) {
+            const line = p.trim();
+            if (!line.startsWith("data:")) continue;
+            try {
+              handleEvent(JSON.parse(line.slice(5).trim()));
+            } catch {}
+          }
+        }
+      };
+
+      await pumpStream(res);
+
+      // Durable SSE auto-resume if stream dropped before terminal done/error/cancelled
+      for (let attempt = 1; attempt <= 3 && !sawTerminal && activeGenId; attempt += 1) {
+        setStreamStatus(`Reconnecting to durable stream (${attempt}/3, after seq ${lastSeq})...`);
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+        try {
+          const resumeRes = await fetch(`${API}/generations/${activeGenId}/stream?after=${lastSeq}`, {
+            headers: { Authorization: `Bearer ${getToken()}` },
+          });
+          if (!resumeRes.ok || !resumeRes.body) break;
+          await pumpStream(resumeRes);
+        } catch {}
+      }
+    } catch (e) {
+      if (activeGenId && !sawTerminal) {
+        for (let attempt = 1; attempt <= 3 && !sawTerminal; attempt += 1) {
+          setStreamStatus(`Connection interrupted — resuming stream (${attempt}/3)...`);
+          await new Promise((r) => setTimeout(r, 1500 * attempt));
           try {
-            const j = JSON.parse(line.slice(5).trim());
-            if (j.type === "meta") {
-              setCurrentGenId(j.generation_id);
-              if (j.engine) engineUsed = j.engine;
-              if (j.tb_methodology) methFromMeta = j.tb_methodology;
-              if (j.claim) setTbClaim(j.claim);
-              if (j.engine === "skeleton" && j.tb_methodology && j.tb_methodology !== "sv") {
-                toast.error(
-                  `Bug: asked for ${String(j.tb_methodology).toUpperCase()} but got Fast-random SV — restart API and retry.`,
-                );
-              }
-            } else if (j.type === "progress") {
-              if (j.message) setStreamStatus(j.message);
-            } else if (j.type === "replace") {
-              setOutput(j.content || "");
-              if (j.engine) engineUsed = j.engine;
-            } else if (j.type === "delta") setOutput((prev) => prev + j.content);
-            else if (j.type === "error") { toast.error(j.error); }
-            else if (j.type === "done") {
-              if (j.engine) engineUsed = j.engine;
-              if (j.learning) setLearningInfo(j.learning);
-              if (j.claim || j.learning?.claim) setTbClaim(j.claim || j.learning.claim);
-              setStreamStatus("");
-              const methNote =
-                methFromMeta && methFromMeta !== "sv"
-                  ? ` · ${String(methFromMeta).toUpperCase()}`
-                  : "";
-              const verifyNote =
-                j.learning?.verify_ok === true
-                  ? " · Verilator OK"
-                  : j.learning?.verify_skipped
-                    ? ""
-                    : j.learning?.verify_ok === false
-                      ? " · Verilator issues"
-                      : "";
-              const simNote =
-                j.learning?.sim_pass === true
-                  ? " · sim PASS"
-                  : j.learning?.sim_pass === false
-                    ? " · sim FAIL"
-                    : "";
-              const mutNote =
-                j.learning?.mutation?.kill_rate != null
-                  ? ` · kill ${j.learning.mutation.kill_rate}`
-                  : "";
-              if (j.review) setTbReview(j.review);
-              if (j.formal?.saved_file?.name) {
-                toast.success(
-                  `Formal: ${j.formal.saved_file.name} (${(j.formal.properties || []).length} properties)`,
-                );
-                if (j.formal.saved_file.id) {
-                  setSelectedFileIds((prev) =>
-                    prev.includes(j.formal.saved_file.id) ? prev : [...prev, j.formal.saved_file.id],
-                  );
+            const resumeRes = await fetch(`${API}/generations/${activeGenId}/stream?after=${lastSeq}`, {
+              headers: { Authorization: `Bearer ${getToken()}` },
+            });
+            if (resumeRes.ok && resumeRes.body) {
+              const reader = resumeRes.body.getReader();
+              const decoder = new TextDecoder();
+              let buffer = "";
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const parts = buffer.split("\n\n");
+                buffer = parts.pop() || "";
+                for (const p of parts) {
+                  const line = p.trim();
+                  if (!line.startsWith("data:")) continue;
+                  try {
+                    const j = JSON.parse(line.slice(5).trim());
+                    if (typeof j.seq === "number" && j.seq > lastSeq) lastSeq = j.seq;
+                    if (j.type === "delta") setOutput((prev) => prev + j.content);
+                    else if (j.type === "replace") setOutput(j.content || "");
+                    else if (j.type === "done" || j.type === "error" || j.type === "cancelled") sawTerminal = true;
+                  } catch {}
                 }
-              }
-              if (j.saved_file?.name) {
-                toast.success(`Saved ${j.saved_file.name} to Files`);
-                if (j.saved_file.id) {
-                  setSelectedFileIds((prev) =>
-                    prev.includes(j.saved_file.id) ? prev : [...prev, j.saved_file.id],
-                  );
-                }
-              }
-              const claimObj = j.claim || j.learning?.claim;
-              const claimNote = claimObj?.label ? ` · ${claimObj.label}` : "";
-              const engineNote =
-                engineUsed && engineUsed !== "llm" ? ` · ${engineUsed}` : "";
-              if (claimObj?.label === "unproven") {
-                toast.warning(
-                  `Generation complete${engineNote}${methNote}${verifyNote}${simNote}${mutNote} · UNPROVEN: no independent model matched; a PASS is not functional proof.`,
-                  { duration: 9000 },
-                );
-              } else {
-                toast.success(
-                  `Generation complete${engineNote}${methNote}${verifyNote}${simNote}${mutNote}${claimNote}`,
-                );
-              }
-              // Refresh KG learning score after each TB generation
-              if (moduleToUse === "testbench") {
-                api.get(`/kg/learning-score`, { params: { project_id: pid, limit: 40 } })
-                  .then(({ data }) => setKgScore(data))
-                  .catch(() => {});
               }
             }
           } catch {}
         }
       }
-    } catch (e) {
-      toast.error(e?.message || "Generation failed");
+      if (!sawTerminal) toast.error(e?.message || "Generation failed");
     } finally {
       setStreaming(false);
       setStreamStatus("");
@@ -741,7 +811,16 @@ export default function ProjectDetail() {
             <div className="font-mono text-xs uppercase tracking-widest text-slate-400 mb-3">History ({project.generations?.length || 0})</div>
             <div className="space-y-1 max-h-[300px] overflow-y-auto">
               {project.generations?.map((g) => (
-                <button key={g.id} onClick={() => { setModule(g.module); setOutput(g.output || ""); setEditedOutput(null); setCurrentGenId(g.id); setOutputTab(g.module === "testbench" ? "arch" : "code"); }} className="w-full text-left p-2 hover:bg-[#1A212D] font-mono text-[11px]" data-testid={`gen-${g.id}`}>
+                <button key={g.id} onClick={async () => {
+                  setModule(g.module); setOutput(g.output || ""); setEditedOutput(null); setCurrentGenId(g.id); setOutputTab(g.module === "testbench" ? "arch" : "code");
+                  // The project payload carries only a preview of long outputs; load the rest on demand.
+                  if (g.output_truncated) {
+                    try {
+                      const { data } = await api.get(`/generations/${g.id}`);
+                      if (data?.output) setOutput(data.output);
+                    } catch { toast.error("Could not load the full output for this run"); }
+                  }
+                }} className="w-full text-left p-2 hover:bg-[#1A212D] font-mono text-[11px]" data-testid={`gen-${g.id}`}>
                   <div className="text-emerald-400">{g.module}</div>
                   <div className="text-slate-500 truncate">{new Date(g.created_at).toLocaleString()} · {g.model}</div>
                 </button>

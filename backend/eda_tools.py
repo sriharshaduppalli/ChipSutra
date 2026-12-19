@@ -18,9 +18,32 @@ def _run_version(cmd: List[str]) -> Optional[str]:
         return None
 
 
+def _verilator_version() -> Optional[str]:
+    """Resolve Verilator the same way the verifier does.
+
+    A plain `which verilator` returns None on Windows, where the toolchain runs
+    through the WSL shim. That made the evidence record claim
+    `tool_versions.verilator = null` while the sim it describes had actually run
+    on Verilator 5.032 — a provenance hole in the one field an auditor checks
+    first.
+    """
+    v = _run_version(["verilator", "--version"])
+    if v:
+        return v
+    try:
+        from dv_verify import verilator_bin
+
+        bin_path = verilator_bin()
+        if bin_path:
+            return _run_version([bin_path, "--version"]) or "present"
+    except Exception:
+        pass
+    return None
+
+
 def tool_versions() -> Dict[str, Optional[str]]:
     return {
-        "verilator": _run_version(["verilator", "--version"]),
+        "verilator": _verilator_version(),
         "yosys": _run_version(["yosys", "-V"]),
         "sby": _run_version(["sby", "--help"]) or ("present" if shutil.which("sby") else None),
         "z3": _run_version(["z3", "--version"]),

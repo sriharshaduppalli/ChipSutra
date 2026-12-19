@@ -36,10 +36,16 @@ RUN pip3 install --break-system-packages --no-cache-dir -r /app/requirements-oss
 # App code
 COPY . /app/
 
-# Create storage dir (for local storage mode)
-RUN mkdir -p /app/storage
+# Non-root execution (`uid 10001`): keeps `g++`/`make` usable for Verilator C++ builds
+# in `/tmp` while ensuring container fallback (`sandbox: "none"`) never runs as uid 0.
+RUN groupadd --gid 10001 chipsutra \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin chipsutra \
+    && mkdir -p /app/storage \
+    && chown -R chipsutra:chipsutra /app/storage
+
 VOLUME /app/storage
 
+USER chipsutra:chipsutra
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8001
 CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8001"]

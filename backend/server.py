@@ -5,11 +5,13 @@ load_dotenv(ROOT_DIR / '.env')
 
 import os
 import re
+import secrets
 import sys
 import uuid
 import json
 import logging
 import asyncio
+import contextvars
 import io
 import shutil
 from datetime import datetime, timezone, timedelta
@@ -26,6 +28,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
+from eda_exec import sandboxed_exec
 from llm_provider import stream_chat as llm_stream_chat, available_providers as llm_available_providers, ollama_status as llm_ollama_status
 from rag import augment_generation_context, rag_status as llm_rag_status
 from rtl_ports import extract_port_context_from_texts, rtl_ports_status, extract_modules
@@ -104,6 +107,7 @@ from learning_loop import (
     record_experience,
     record_failfix_pair,
     record_feedback,
+    tenant_key,
 )
 from exemplar_memory import exemplar_prompt_block
 from evidence_pack import evidence_zip_bytes
@@ -114,13 +118,33 @@ from signoff_evidence import (
     record_markdown,
     restate_waivers,
     sign_record,
+    signoff_public_key_hex,
     verify_record,
     waiver_state,
 )
+from auth_security import (
+    VALID_API_SCOPES,
+    api_key_request_allowed,
+    create_oauth_state,
+    extract_client_ip,
+    hash_secret_token,
+    is_api_key_token,
+    mint_api_key,
+    mint_ephemeral_token,
+    send_transactional_email,
+    token_hash_valid,
+    validate_api_key_doc,
+    verify_billing_signature,
+    verify_oauth_state,
+)
+from audit_log import record_audit_event, verify_audit_chain
+from compute_guard import ComputeBusyError, acquire_compute_slot, compute_pool_status
+from rules.registry import default_registry as load_rule_registry, evaluate_rules as evaluate_lint_rules
 from tb_methodology import (
     normalize_methodology,
     is_class_methodology,
     methodology_prompt_block,
+    prefer_deterministic_tb,
     LABELS as TB_METH_LABELS,
 )
 
@@ -142,6 +166,10 @@ from lab_flow import (
 )
 from rate_limit import enforce_rate_limit, rate_limit_status
 from storage_provider import init_storage as storage_init, put_object as put_object_impl, get_object as get_object_impl, storage_mode
+from storage_provider import aput_object, aget_object, adelete_object
+from storage_policy import inline_text_for, waveform_too_large, max_waveform_bytes
+from db_indexes import ensure_indexes
+from retention import purge_file, purge_project, prune_runs, run_history_keep
 from google_auth import google_mode, resolve_emergent_session, build_google_auth_url, exchange_code as google_exchange_code
 
 # =========================
@@ -179,7 +207,11 @@ JWT_ALGORITHM = "HS256"
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 APP_NAME = os.environ.get("APP_NAME", "chipsutra")
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@chipsutra.ai")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@ChipSutra2026")
+# No built-in admin password: the old default was published in this repo's history.
+# Unset => a random one is generated at first seeding and logged once (lab), or the
+# admin account is not seeded at all (public mode).
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
+_LEGACY_ADMIN_PASSWORD = "Admin@ChipSutra2026"  # only used to detect and refuse it
 
 # Public / multi-user portal mode: tighter defaults for abuse + sim honesty
 PUBLIC_MODE = os.environ.get("CHIPSUTRA_PUBLIC_MODE", "false").lower() in (
@@ -301,14 +333,26 @@ app.add_middleware(
     allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+
+_REQ_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{4,64}$")
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    incoming = (request.headers.get("x-request-id") or "").strip()
+    req_id = incoming if _REQ_ID_RE.match(incoming) else str(uuid.uuid4())
+    request.state.request_id = req_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = req_id
+    return response
 
 
 def _client_ip(request: Request) -> str:
-    xff = (request.headers.get("x-forwarded-for") or "").strip()
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if (request and request.client) else "unknown"
+    xff = request.headers.get("x-forwarded-for") if request else None
+    return extract_client_ip(peer_host=peer, x_forwarded_for=xff)
 
 
 def _assert_jwt_safe_for_public() -> None:
@@ -339,6 +383,48 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
 def get_object(path: str) -> tuple[bytes, str]:
     return get_object_impl(path)
 
+
+# BSON documents max out at 16 MB; keep a wide margin when a waveform has to be inlined.
+_WAVEFORM_INLINE_HARD_LIMIT = 8 * 1024 * 1024
+
+
+async def _store_waveform(project_id: str, filename: str, data: bytes):
+    """Persist a waveform as a project file. Returns (file_id, None) or (None, reason).
+
+    Goes to object storage, off the event loop. It is only kept inside the Mongo document if
+    storage is unavailable AND it is small enough to be safe, otherwise it is dropped with a
+    reason instead of risking the document limit.
+    """
+    if waveform_too_large(len(data)):
+        return None, (
+            f"waveform is {len(data) // (1024 * 1024)} MB, over the "
+            f"{max_waveform_bytes() // (1024 * 1024)} MB limit (CHIPSUTRA_MAX_WAVEFORM_MB); not stored"
+        )
+    file_id = str(uuid.uuid4())
+    storage_path = None
+    try:
+        r = await aput_object(f"{APP_NAME}/projects/{project_id}/{file_id}.vcd", data, "text/plain")
+        storage_path = r["path"]
+    except Exception as exc:
+        logger.warning("waveform storage failed, falling back to inline: %s", exc)
+    if storage_path is None and len(data) > _WAVEFORM_INLINE_HARD_LIMIT:
+        return None, "object storage is unavailable and the waveform is too large to keep in the database"
+    text = None if storage_path is not None else data.decode("utf-8", errors="ignore")
+    await db.files.insert_one({
+        "id": file_id,
+        "project_id": project_id,
+        "original_filename": filename,
+        "ext": "vcd",
+        "kind": "vcd",
+        "size": len(data),
+        "content_type": "text/plain",
+        "storage_path": storage_path,
+        "inline_content": inline_text_for("vcd", text, stored=storage_path is not None),
+        "is_deleted": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return file_id, None
+
 # =========================
 # Auth helpers
 # =========================
@@ -351,19 +437,78 @@ def verify_password(plain: str, hashed: str) -> bool:
     except Exception:
         return False
 
-def create_access_token(user_id: str, email: str) -> str:
+def _signoff_signing_secret() -> str:
+    """Key that signs sign-off bundles. No hard-coded fallback: a literal in the repo would
+    let anyone forge a bundle that verifies."""
+    key = (os.environ.get("CHIPSUTRA_SIGNOFF_SIGNING_KEY") or JWT_SECRET or "").strip()
+    if not key:
+        raise RuntimeError("Set CHIPSUTRA_SIGNOFF_SIGNING_KEY (or JWT_SECRET) to sign sign-off bundles")
+    if PUBLIC_MODE and key.lower() in _WEAK_JWT:
+        raise RuntimeError("CHIPSUTRA_PUBLIC_MODE requires a strong sign-off signing key")
+    return key
+
+
+def create_access_token(user_id: str, email: str, token_version: int = 0) -> str:
     payload = {
         "sub": user_id,
         "email": email,
+        "tv": int(token_version or 0),
         "exp": datetime.now(timezone.utc) + timedelta(days=7),
         "type": "access",
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
-async def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
+
+# The scoped API key (if any) behind the current request. Set by `get_current_user`
+# and read by `find_accessible_project`, so the key's project pin and read-only scope
+# apply at every `require_project` call site without each route passing it along.
+_REQUEST_API_KEY: contextvars.ContextVar = contextvars.ContextVar("request_api_key", default=None)
+
+
+async def get_current_user(
+    authorization: Optional[str] = Header(None),
+    request: Request = None,
+) -> dict:
+    _REQUEST_API_KEY.set(None)
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Not authenticated")
-    token = authorization[7:]
+    token = authorization[7:].strip()
+
+    # Scoped CI / automation API key (`Bearer cs_key_...`)
+    if is_api_key_token(token):
+        api_keys_coll = getattr(db, "api_keys", None)
+        if api_keys_coll is None:
+            raise HTTPException(status_code=401, detail="Invalid API key")
+        key_doc = await api_keys_coll.find_one({"key_hash": hash_secret_token(token)}, {"_id": 0})
+        ok, reason = validate_api_key_doc(key_doc)
+        if not ok or not key_doc:
+            raise HTTPException(status_code=401, detail=reason or "Invalid API key")
+        user = await db.users.find_one({"id": key_doc["owner_id"]}, {"_id": 0, "password_hash": 0})
+        if not user:
+            raise HTTPException(status_code=401, detail="API key owner not found")
+        try:
+            await api_keys_coll.update_one(
+                {"id": key_doc["id"]},
+                {"$set": {"last_used_at": datetime.now(timezone.utc).isoformat()}},
+            )
+        except Exception:
+            pass
+        user = dict(user)
+        user["_api_key"] = {
+            "id": key_doc.get("id"),
+            "org_id": key_doc.get("org_id"),
+            "project_id": key_doc.get("project_id"),
+            "scopes": list(key_doc.get("scopes") or []),
+        }
+        if request is not None:
+            allowed, why = api_key_request_allowed(
+                user["_api_key"], request.method, request.url.path
+            )
+            if not allowed:
+                raise HTTPException(status_code=403, detail=why)
+        _REQUEST_API_KEY.set(user["_api_key"])
+        return user
+
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
     except jwt.ExpiredSignatureError:
@@ -373,10 +518,34 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
     user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    # Check token_version so logout / password reset immediately revokes old sessions.
+    user_tv = int(user.get("token_version") or 0)
+    tok_tv = int(payload.get("tv") or 0)
+    if tok_tv != user_tv:
+        raise HTTPException(status_code=401, detail="Session revoked — please sign in again")
     return user
 
-async def find_accessible_project(pid: str, user_id: str, min_role: str = "viewer") -> Optional[dict]:
-    """Return project if user is owner or collaborator with sufficient role. Roles: viewer < editor < owner."""
+
+async def find_accessible_project(
+    pid: str,
+    user_id: str,
+    min_role: str = "viewer",
+    *,
+    api_key: Optional[dict] = None,
+) -> Optional[dict]:
+    """Return project if user is owner, collaborator, or org member with sufficient role."""
+    api_key = api_key or _REQUEST_API_KEY.get()
+    if api_key:
+        pinned = api_key.get("project_id")
+        if pinned and pinned != pid:
+            return None
+        need_scope = "read" if min_role == "viewer" else "generate"
+        scopes = set(api_key.get("scopes") or [])
+        if need_scope == "generate" and not (scopes & {"generate", "simulate", "signoff", "ci"}):
+            return None
+        if need_scope == "read" and not (scopes & {"read", "generate", "simulate", "signoff", "ci"}):
+            return None
+
     doc = await db.projects.find_one({"id": pid}, {"_id": 0})
     if not doc:
         return None
@@ -388,10 +557,25 @@ async def find_accessible_project(pid: str, user_id: str, min_role: str = "viewe
                 return doc
             if min_role == "editor" and c.get("role") in ("editor",):
                 return doc
+    # Organisation-level project ownership (`doc["org_id"]`)
+    org_id = doc.get("org_id")
+    orgs_coll = getattr(db, "orgs", None)
+    if org_id and orgs_coll is not None:
+        if api_key and api_key.get("org_id") and api_key["org_id"] != org_id:
+            return None
+        org_doc = await orgs_coll.find_one({"id": org_id}, {"_id": 0})
+        if org_doc and str(org_doc.get("status") or "active").lower() in ("active", "trialing"):
+            member = org_model.find_member(org_doc, user_id)
+            if member:
+                if min_role == "viewer" and org_model.role_at_least(member.get("role"), "viewer"):
+                    return doc
+                if min_role == "editor" and org_model.role_at_least(member.get("role"), "member"):
+                    return doc
     return None
 
-async def require_project(pid: str, user_id: str, min_role: str = "viewer") -> dict:
-    doc = await find_accessible_project(pid, user_id, min_role)
+
+async def require_project(pid: str, user_id: str, min_role: str = "viewer", *, api_key: Optional[dict] = None) -> dict:
+    doc = await find_accessible_project(pid, user_id, min_role, api_key=api_key)
     if not doc:
         raise HTTPException(404, "Project not found or insufficient permission")
     return doc
@@ -426,6 +610,7 @@ class ProjectIn(BaseModel):
     design_type: str = "block"  # block, ip, subsystem, soc, chiplet, multi-chiplet
     language: str = "systemverilog"  # verilog, systemverilog, vhdl, uvm
     workspace_id: Optional[str] = None
+    org_id: Optional[str] = None
 
 class GenerateIn(BaseModel):
     project_id: str
@@ -519,10 +704,19 @@ async def startup():
 
     await db.users.create_index("email", unique=True)
     await db.projects.create_index("user_id")
+    await db.projects.create_index("org_id")
     await db.files.create_index("project_id")
     await db.generations.create_index("project_id")
-    # Durable job events: one row per SSE frame, tailed by seq.
+    # Durable job events: one row per SSE frame, tailed by seq + auto-purged via BSON TTL.
     await db.generation_events.create_index([("generation_id", 1), ("seq", 1)], unique=True)
+    await db.generation_events.create_index("expires_at", expireAfterSeconds=0)
+    # Scoped CI API keys & tamper-evident security audit log + short-lived OAuth codes.
+    await db.api_keys.create_index("key_hash", unique=True)
+    await db.api_keys.create_index("owner_id")
+    await db.audit_logs.create_index([("chain_scope", 1), ("seq", 1)], unique=True)
+    await db.audit_logs.create_index([("org_id", 1), ("created_at", -1)])
+    await db.oauth_codes.create_index("code_hash", unique=True)
+    await db.oauth_codes.create_index("expires_at", expireAfterSeconds=0)
     # Organisations: billing/seat unit. Indexed by member for the org switcher.
     await db.orgs.create_index("members.user_id")
     await db.orgs.create_index("slug")
@@ -539,18 +733,48 @@ async def startup():
     await db.synth_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.cocotb_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.sta_runs.create_index([("project_id", 1), ("created_at", -1)])
+    _idx = await ensure_indexes(db)
+    if _idx["failed"]:
+        logger.warning("%d optional index(es) not created: %s", len(_idx["failed"]), _idx["failed"])
+    if run_history_keep() > 0:
+        _t = asyncio.create_task(_retention_loop())
+        _JOB_TASKS.add(_t)
+        _t.add_done_callback(_JOB_TASKS.discard)
     # Seed admin
     existing = await db.users.find_one({"email": ADMIN_EMAIL})
+    if existing and PUBLIC_MODE and verify_password(
+        _LEGACY_ADMIN_PASSWORD, existing.get("password_hash") or ""
+    ):
+        raise RuntimeError(
+            f"The admin account {ADMIN_EMAIL} still uses the published default password. "
+            "Reset it (forgot-password flow or a direct DB update) before running in public mode."
+        )
     if not existing:
-        await db.users.insert_one({
-            "id": str(uuid.uuid4()),
-            "email": ADMIN_EMAIL,
-            "password_hash": hash_password(ADMIN_PASSWORD),
-            "name": "ChipSutra Admin",
-            "role": "admin",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
-        logger.info(f"Admin user seeded: {ADMIN_EMAIL}")
+        _admin_pw = ADMIN_PASSWORD
+        _generated = False
+        if not _admin_pw and PUBLIC_MODE:
+            logger.warning(
+                "ADMIN_PASSWORD is not set and CHIPSUTRA_PUBLIC_MODE is on: "
+                "no admin account was seeded. Set ADMIN_PASSWORD to create one."
+            )
+        else:
+            if not _admin_pw:
+                _admin_pw = secrets.token_urlsafe(16)
+                _generated = True
+            await db.users.insert_one({
+                "id": str(uuid.uuid4()),
+                "email": ADMIN_EMAIL,
+                "password_hash": hash_password(_admin_pw),
+                "name": "ChipSutra Admin",
+                "role": "admin",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+            logger.info(f"Admin user seeded: {ADMIN_EMAIL}")
+            if _generated:
+                logger.warning(
+                    "ADMIN_PASSWORD was not set; generated one-time admin password: %s "
+                    "(change it after first login, or set ADMIN_PASSWORD).", _admin_pw
+                )
     init_storage()  # storage_provider abstraction — auto Emergent or local
     # Optional anonymous telemetry (opt-in, privacy-safe)
     if os.environ.get("TELEMETRY_ENABLED", "false").lower() == "true":
@@ -590,13 +814,19 @@ async def _send_telemetry_ping():
 @api.post("/telemetry/hello")
 async def telemetry_hello(request: Request):
     """Receive anonymous install ping from self-hosted installations."""
+    _rate_limit(f"telemetry:{_client_ip(request)}", max_calls=20, window_s=3600)
+    raw = await request.body()
+    if len(raw) > 2048:
+        raise HTTPException(413, "Telemetry payload too large")
     try:
-        body = await request.json()
+        body = json.loads(raw.decode("utf-8"))
     except Exception:
         return {"ok": False}
+    if not isinstance(body, dict):
+        return {"ok": False}
     await db.telemetry.insert_one({
-        "install_id": body.get("install_id"),
-        "version": body.get("version"),
+        "install_id": str(body.get("install_id") or "")[:64],
+        "version": str(body.get("version") or "")[:32],
         "user_agent": request.headers.get("user-agent", "")[:200],
         "received_at": datetime.now(timezone.utc).isoformat(),
     })
@@ -663,11 +893,30 @@ async def health():
         "public_mode": PUBLIC_MODE,
         "free_daily_quota": FREE_DAILY_QUOTA,
         "refuse_mock_sim": REFUSE_MOCK_SIM,
+        "compute_pools": compute_pool_status(),
+        "signoff_public_key": signoff_public_key_hex(_signoff_signing_secret()),
     }
 
 # =========================
 # Auth endpoints
 # =========================
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(min_length=8)
+    new_password: str = Field(min_length=8)
+
+
+class ApiKeyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    org_id: Optional[str] = None
+    project_id: Optional[str] = None
+    scopes: Optional[List[str]] = None
+    expires_days: Optional[int] = 90
+
+
 @api.post("/auth/register")
 async def register(inp: RegisterIn, request: Request):
     _rate_limit(f"register:{_client_ip(request)}", max_calls=10, window_s=600)
@@ -681,67 +930,307 @@ async def register(inp: RegisterIn, request: Request):
         "password_hash": hash_password(inp.password),
         "name": inp.name,
         "role": "user",
+        "token_version": 0,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(doc)
-    token = create_access_token(user_id, email)
+    await record_audit_event(
+        db,
+        action="auth.register",
+        actor_id=user_id,
+        actor_email=email,
+        target_type="user",
+        target_id=user_id,
+        ip=_client_ip(request),
+    )
+    token = create_access_token(user_id, email, token_version=0)
     return {"access_token": token, "user": {"id": user_id, "email": email, "name": inp.name, "role": "user"}}
+
 
 @api.post("/auth/login")
 async def login(inp: LoginIn, request: Request):
     _rate_limit(f"login:{_client_ip(request)}", max_calls=30, window_s=300)
     email = inp.email.lower()
     user = await db.users.find_one({"email": email})
-    if not user or not verify_password(inp.password, user["password_hash"]):
+    if not user or not user.get("password_hash") or not verify_password(inp.password, user["password_hash"]):
         raise HTTPException(401, "Invalid email or password")
-    token = create_access_token(user["id"], user["email"])
+    tv = int(user.get("token_version") or 0)
+    token = create_access_token(user["id"], user["email"], token_version=tv)
+    await record_audit_event(
+        db,
+        action="auth.login",
+        actor_id=user["id"],
+        actor_email=user["email"],
+        target_type="user",
+        target_id=user["id"],
+        ip=_client_ip(request),
+    )
     return {
         "access_token": token,
-        "user": {"id": user["id"], "email": user["email"], "name": user["name"], "role": user.get("role", "user")}
+        "user": {"id": user["id"], "email": user["email"], "name": user["name"], "role": user.get("role", "user")},
     }
+
 
 @api.get("/auth/me")
 async def me(user=Depends(get_current_user)):
     # Attach usage info
     today = datetime.now(timezone.utc).date().isoformat()
     u = await db.users.find_one({"id": user["id"]}, {"_id": 0, "daily_generations": 1, "daily_reset": 1})
-    used_today = (u.get("daily_generations", 0) if u.get("daily_reset") == today else 0)
-    user["usage"] = {
+    used_today = ((u or {}).get("daily_generations", 0) if (u or {}).get("daily_reset") == today else 0)
+    out = {k: v for k, v in user.items() if k != "_api_key"}
+    out["usage"] = {
         "generations_today": used_today,
         "free_daily_quota": FREE_DAILY_QUOTA,
         "unlimited": user.get("tier") == "pro" or user.get("role") == "admin",
     }
-    return user
+    return out
+
 
 @api.post("/auth/send-verify")
-async def send_verify(user=Depends(get_current_user)):
-    """Generate an email verification token. If SMTP is configured, would send email;
-    for now the token is logged for manual delivery / opt-in email providers."""
+async def send_verify(request: Request, user=Depends(get_current_user)):
+    """Generate a hashed email verification token and deliver via SMTP when configured.
+
+    Never returns the raw verification link in `PUBLIC_MODE`, preventing inbox bypass.
+    """
+    _rate_limit(f"send_verify:{user['id']}", max_calls=5, window_s=900)
     if user.get("email_verified"):
         return {"ok": True, "already_verified": True}
-    token = str(uuid.uuid4()) + "-" + str(uuid.uuid4())
-    await db.users.update_one({"id": user["id"]}, {"$set": {
-        "email_verify_token": token,
-        "email_verify_sent_at": datetime.now(timezone.utc).isoformat(),
-    }})
-    verify_link = f"/api/auth/verify?token={token}"
-    logger.info(f"[email-verify] user={user['email']} link={verify_link}")
-    # TODO: integrate SMTP / Resend / SendGrid here
-    return {"ok": True, "verify_link_hint": verify_link, "note": "In self-host mode this link is logged. Wire an email provider (Resend/SMTP) to auto-send."}
+    tok = mint_ephemeral_token(ttl_minutes=24 * 60)
+    await db.users.update_one(
+        {"id": user["id"]},
+        {
+            "$set": {
+                "email_verify_hash": tok["token_hash"],
+                "email_verify_expires_at": tok["expires_at"],
+                "email_verify_sent_at": datetime.now(timezone.utc).isoformat(),
+            },
+            "$unset": {"email_verify_token": ""},
+        },
+    )
+    base_url = (os.environ.get("PUBLIC_API_URL") or os.environ.get("FRONTEND_URL") or "").rstrip("/")
+    verify_path = f"/api/auth/verify?token={tok['raw']}"
+    full_link = f"{base_url}{verify_path}" if base_url else verify_path
+    mail = send_transactional_email(
+        to_email=user["email"],
+        subject="Verify your ChipSutra email",
+        body_text=(
+            f"Hello {user.get('name') or user['email']},\n\n"
+            f"Verify your ChipSutra email within 24 hours:\n{full_link}\n"
+        ),
+    )
+    if PUBLIC_MODE:
+        return {"ok": True, "email_sent": mail["sent"]}
+    if not mail["sent"]:
+        logger.info("[email-verify:local-dev] user=%s link=%s", user["email"], verify_path)
+        return {
+            "ok": True,
+            "email_sent": False,
+            "verify_link_hint": verify_path,
+            "note": "Local self-host mode only (hidden in PUBLIC_MODE). Configure SMTP_HOST for email delivery.",
+        }
+    return {"ok": True, "email_sent": True}
+
 
 @api.get("/auth/verify")
 async def verify_email(token: str = Query(...)):
-    u = await db.users.find_one({"email_verify_token": token}, {"_id": 0})
+    token_clean = (token or "").strip()
+    if not token_clean:
+        raise HTTPException(400, "Invalid or expired verification token")
+    th = hash_secret_token(token_clean)
+    u = await db.users.find_one(
+        {"$or": [{"email_verify_hash": th}, {"email_verify_token": token_clean}]},
+        {"_id": 0},
+    )
     if not u:
         raise HTTPException(400, "Invalid or expired verification token")
-    await db.users.update_one({"id": u["id"]}, {
-        "$set": {"email_verified": True, "email_verified_at": datetime.now(timezone.utc).isoformat()},
-        "$unset": {"email_verify_token": ""}
-    })
+    if u.get("email_verify_hash") and not token_hash_valid(
+        stored_hash=u.get("email_verify_hash"),
+        stored_expires_at=u.get("email_verify_expires_at"),
+        provided_raw=token_clean,
+    ):
+        raise HTTPException(400, "Invalid or expired verification token")
+    await db.users.update_one(
+        {"id": u["id"]},
+        {
+            "$set": {"email_verified": True, "email_verified_at": datetime.now(timezone.utc).isoformat()},
+            "$unset": {"email_verify_token": "", "email_verify_hash": "", "email_verify_expires_at": ""},
+        },
+    )
     return {"ok": True, "email": u["email"], "message": "Email verified. You can now generate."}
 
+
+@api.post("/auth/forgot-password")
+async def forgot_password(inp: ForgotPasswordIn, request: Request):
+    """Enumeration-safe password reset request (30-min SHA-256 hashed token)."""
+    _rate_limit(f"forgot_pw:{_client_ip(request)}", max_calls=8, window_s=900)
+    email = inp.email.lower()
+    generic_msg = "If an account exists for that email, password reset instructions have been sent."
+    u = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "name": 1})
+    if not u:
+        return {"ok": True, "message": generic_msg}
+
+    tok = mint_ephemeral_token(ttl_minutes=30)
+    await db.users.update_one(
+        {"id": u["id"]},
+        {
+            "$set": {
+                "password_reset_hash": tok["token_hash"],
+                "password_reset_expires_at": tok["expires_at"],
+            }
+        },
+    )
+    frontend_root = (os.environ.get("FRONTEND_URL") or "").rstrip("/")
+    reset_url = f"{frontend_root}/login?reset_token={tok['raw']}" if frontend_root else f"/login?reset_token={tok['raw']}"
+    mail = send_transactional_email(
+        to_email=u["email"],
+        subject="Reset your ChipSutra password",
+        body_text=(
+            f"Hello {u.get('name') or u['email']},\n\n"
+            f"Use this one-time link within 30 minutes to reset your password:\n{reset_url}\n\n"
+            "If you did not request a reset, you can safely ignore this message.\n"
+        ),
+    )
+    await record_audit_event(
+        db,
+        action="auth.password_reset_requested",
+        actor_id=u["id"],
+        actor_email=u["email"],
+        target_type="user",
+        target_id=u["id"],
+        ip=_client_ip(request),
+        meta={"email_sent": mail["sent"]},
+    )
+    if not PUBLIC_MODE and not mail["sent"]:
+        logger.info("[password-reset:local-dev] user=%s reset_token=%s", u["email"], tok["raw"])
+    return {"ok": True, "message": generic_msg}
+
+
+@api.post("/auth/reset-password")
+async def reset_password(inp: ResetPasswordIn, request: Request):
+    """Verify one-time reset token, set new bcrypt hash, and revoke all existing JWTs."""
+    _rate_limit(f"reset_pw:{_client_ip(request)}", max_calls=10, window_s=900)
+    raw_tok = inp.token.strip()
+    th = hash_secret_token(raw_tok)
+    u = await db.users.find_one({"password_reset_hash": th}, {"_id": 0})
+    if not u or not token_hash_valid(
+        stored_hash=u.get("password_reset_hash"),
+        stored_expires_at=u.get("password_reset_expires_at"),
+        provided_raw=raw_tok,
+    ):
+        raise HTTPException(400, "Invalid or expired password reset token")
+
+    next_tv = int(u.get("token_version") or 0) + 1
+    await db.users.update_one(
+        {"id": u["id"]},
+        {
+            "$set": {
+                "password_hash": hash_password(inp.new_password),
+                "token_version": next_tv,
+                "password_updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            "$unset": {"password_reset_hash": "", "password_reset_expires_at": ""},
+        },
+    )
+    await record_audit_event(
+        db,
+        action="auth.password_reset_completed",
+        actor_id=u["id"],
+        actor_email=u["email"],
+        target_type="user",
+        target_id=u["id"],
+        ip=_client_ip(request),
+    )
+    return {"ok": True, "message": "Password updated. Please sign in with your new password."}
+
+
 @api.post("/auth/logout")
-async def logout(user=Depends(get_current_user)):
+async def logout(request: Request, user=Depends(get_current_user)):
+    """Increment `token_version` to revoke active JWT sessions immediately."""
+    if not user.get("_api_key"):
+        await db.users.update_one({"id": user["id"]}, {"$inc": {"token_version": 1}})
+        await record_audit_event(
+            db,
+            action="auth.logout",
+            actor_id=user["id"],
+            actor_email=user.get("email") or "",
+            target_type="user",
+            target_id=user["id"],
+            ip=_client_ip(request),
+        )
+    return {"ok": True, "revoked": True}
+
+
+# =========================
+# Scoped CI / Automation API Keys (`cs_key_...`)
+# =========================
+@api.post("/api-keys")
+async def create_api_key(inp: ApiKeyIn, request: Request, user=Depends(get_current_user)):
+    """Create a scoped CI/CD API key (`cs_key_...`). Raw secret is returned once only."""
+    if user.get("_api_key"):
+        raise HTTPException(403, "API keys cannot mint secondary API keys; use an interactive user session.")
+    _rate_limit(f"api_keys:{user['id']}", max_calls=15, window_s=3600)
+    if inp.org_id:
+        await _require_org(inp.org_id, user["id"], "admin")
+    if inp.project_id:
+        await require_project(inp.project_id, user["id"], "editor")
+    try:
+        raw_key, doc = mint_api_key(
+            name=inp.name,
+            owner_id=user["id"],
+            org_id=inp.org_id,
+            project_id=inp.project_id,
+            scopes=inp.scopes,
+            expires_days=inp.expires_days,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    await db.api_keys.insert_one(dict(doc))
+    await record_audit_event(
+        db,
+        action="api_key.created",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        org_id=inp.org_id,
+        project_id=inp.project_id,
+        target_type="api_key",
+        target_id=doc["id"],
+        ip=_client_ip(request),
+        meta={"name": doc["name"], "scopes": doc["scopes"], "prefix": doc["key_prefix"]},
+    )
+    safe = {k: v for k, v in doc.items() if k != "key_hash"}
+    return {"api_key": raw_key, "key": safe, "available_scopes": sorted(VALID_API_SCOPES)}
+
+
+@api.get("/api-keys")
+async def list_api_keys(user=Depends(get_current_user)):
+    docs = (
+        await db.api_keys.find({"owner_id": user["id"], "revoked": {"$ne": True}}, {"_id": 0, "key_hash": 0})
+        .sort("created_at", -1)
+        .to_list(100)
+    )
+    return {"items": docs}
+
+
+@api.delete("/api-keys/{key_id}")
+async def revoke_api_key(key_id: str, request: Request, user=Depends(get_current_user)):
+    doc = await db.api_keys.find_one({"id": key_id, "owner_id": user["id"]}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "API key not found")
+    await db.api_keys.update_one(
+        {"id": key_id},
+        {"$set": {"revoked": True, "revoked_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    await record_audit_event(
+        db,
+        action="api_key.revoked",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        org_id=doc.get("org_id"),
+        project_id=doc.get("project_id"),
+        target_type="api_key",
+        target_id=key_id,
+        ip=_client_ip(request),
+    )
     return {"ok": True}
 
 # =========================
@@ -784,10 +1273,23 @@ async def create_project(inp: ProjectIn, user=Depends(get_current_user)):
         role = await get_workspace_role(inp.workspace_id, user["id"])
         if not role:
             raise HTTPException(403, "You are not a member of that workspace")
+    clean_org_id = (inp.org_id or "").strip() or None
+    if clean_org_id:
+        org_doc = await _require_org(clean_org_id, user["id"], "member")
+        proj_ent = org_model.entitlement(org_doc, "projects")
+        if proj_ent["value"] is not None:
+            existing_count = await db.projects.count_documents({"org_id": clean_org_id})
+            if existing_count >= int(proj_ent["value"]):
+                raise HTTPException(
+                    402,
+                    f"Organisation project limit reached ({proj_ent['value']} projects on the "
+                    f"{org_doc.get('plan')} plan). Upgrade the plan to create more.",
+                )
     doc = {
         "id": pid,
         "user_id": user["id"],
         "workspace_id": inp.workspace_id,
+        "org_id": clean_org_id,
         "name": inp.name,
         "description": inp.description,
         "design_type": inp.design_type,
@@ -843,19 +1345,62 @@ async def quickstart_counter(user=Depends(get_current_user)):
 
 @api.get("/projects")
 async def list_projects(user=Depends(get_current_user)):
-    docs = await db.projects.find(
-        {"$or": [{"user_id": user["id"]}, {"collaborators.user_id": user["id"]}]},
-        {"_id": 0}
-    ).sort("created_at", -1).to_list(500)
+    org_ids: List[str] = []
+    orgs_coll = getattr(db, "orgs", None)
+    if orgs_coll is not None:
+        user_orgs = await orgs_coll.find(
+            {"members.user_id": user["id"], "status": {"$in": ["active", "trialing"]}},
+            {"_id": 0, "id": 1},
+        ).to_list(100)
+        org_ids = [o["id"] for o in user_orgs if o.get("id")]
+
+    clauses: List[dict] = [{"user_id": user["id"]}, {"collaborators.user_id": user["id"]}]
+    if org_ids:
+        clauses.append({"org_id": {"$in": org_ids}})
+
+    docs = await db.projects.find({"$or": clauses}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    api_key = user.get("_api_key")
+    if api_key and api_key.get("project_id"):
+        docs = [d for d in docs if d.get("id") == api_key["project_id"]]
     for d in docs:
         d["is_owner"] = d.get("user_id") == user["id"]
     return docs
 
+async def _retention_loop() -> None:
+    """Optional: prune old run rows every few hours when CHIPSUTRA_RUN_HISTORY_KEEP > 0."""
+    while True:
+        try:
+            removed = await prune_runs(db)
+            if removed:
+                logger.info("retention pruned run history: %s", removed)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("retention pass failed: %s", exc)
+        await asyncio.sleep(6 * 3600)
+
+
+GEN_PREVIEW_CHARS = 6000
+
+
 @api.get("/projects/{pid}")
-async def get_project(pid: str, user=Depends(get_current_user)):
+async def get_project(pid: str, gen_limit: int = Query(200, ge=1, le=500), user=Depends(get_current_user)):
     doc = await require_project(pid, user["id"], "viewer")
-    files = await db.files.find({"project_id": pid, "is_deleted": {"$ne": True}}, {"_id": 0}).to_list(500)
-    generations = await db.generations.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    # File bodies are fetched on demand (/files/{id}/content); the project payload only
+    # needs metadata. Generations keep a preview of their output so opening a project does
+    # not ship every full testbench; the history list loads the rest from /generations/{id}.
+    files = await db.files.find(
+        {"project_id": pid, "is_deleted": {"$ne": True}}, {"_id": 0, "inline_content": 0}
+    ).to_list(500)
+    generations = await db.generations.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(
+        max(1, min(gen_limit, 500))
+    )
+    for g in generations:
+        out = g.get("output")
+        if isinstance(out, str) and len(out) > GEN_PREVIEW_CHARS:
+            g["output"] = out[:GEN_PREVIEW_CHARS]
+            g["output_truncated"] = True
+            g["output_chars"] = len(out)
     doc["files"] = files
     doc["generations"] = generations
     doc["is_owner"] = doc.get("user_id") == user["id"]
@@ -866,8 +1411,15 @@ async def delete_project(pid: str, user=Depends(get_current_user)):
     res = await db.projects.delete_one({"id": pid, "user_id": user["id"]})
     if res.deleted_count == 0:
         raise HTTPException(404, "Project not found or you are not the owner")
-    await db.files.update_many({"project_id": pid}, {"$set": {"is_deleted": True}})
-    return {"ok": True}
+    # Reclaim everything the project owned (runs, events, blobs). Without this the rows and
+    # stored files were orphaned and never freed.
+    try:
+        purged = await purge_project(db, pid, adelete_object)
+    except Exception as exc:
+        logger.warning("project purge incomplete for %s: %s", pid, exc)
+        await db.files.update_many({"project_id": pid}, {"$set": {"is_deleted": True}})
+        purged = {"error": str(exc)[:120]}
+    return {"ok": True, "purged": purged}
 
 # =========================
 # Collaboration
@@ -990,11 +1542,18 @@ async def upload_file(pid: str, file: UploadFile = File(...), kind: str = Form("
     file_id = str(uuid.uuid4())
     path = f"{APP_NAME}/projects/{pid}/{file_id}.{ext}"
     try:
-        result = put_object(path, data, file.content_type or "application/octet-stream")
+        result = await aput_object(path, data, file.content_type or "application/octet-stream")
         storage_path = result["path"]
     except Exception as e:
         logger.warning(f"Storage upload failed, storing inline: {e}")
         storage_path = None
+    if ext in _INLINE_TEXT_EXTS:
+        _text = data.decode("utf-8", errors="ignore")
+    elif ext in ("pdf", "docx"):
+        # PDF/DOCX specs are text-extracted so a port list inside them can drive a bench.
+        _text = extract_spec_file_text(data, ext) or None
+    else:
+        _text = None
     doc = {
         "id": file_id,
         "project_id": pid,
@@ -1004,16 +1563,10 @@ async def upload_file(pid: str, file: UploadFile = File(...), kind: str = Form("
         "size": len(data),
         "content_type": file.content_type or "application/octet-stream",
         "storage_path": storage_path,
-        # Always keep text RTL/spec inline so Generate works even if local storage
-        # paths differ between Docker and native hosts. PDF/DOCX specs are
-        # text-extracted here so a port list inside them can drive a bench.
-        "inline_content": (
-            data.decode("utf-8", errors="ignore")
-            if ext in (_INLINE_TEXT_EXTS | {"vcd"})
-            else (extract_spec_file_text(data, ext) or None)
-            if ext in ("pdf", "docx")
-            else None
-        ),
+        # Small RTL/spec text stays inline so Generate works even if local storage paths
+        # differ between Docker and native hosts. Large text and every waveform live only in
+        # object storage (see storage_policy). If storage failed, keep it inline: no data loss.
+        "inline_content": inline_text_for(ext, _text, stored=storage_path is not None),
         "is_deleted": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -1031,7 +1584,7 @@ async def get_file_content(pid: str, file_id: str, user=Depends(get_current_user
         return {"content": doc["inline_content"], "filename": doc["original_filename"], "ext": doc["ext"]}
     if doc.get("storage_path"):
         try:
-            data, ct = get_object(doc["storage_path"])
+            data, ct = await aget_object(doc["storage_path"])
             text = data.decode("utf-8", errors="ignore")
             return {"content": text, "filename": doc["original_filename"], "ext": doc["ext"]}
         except Exception as e:
@@ -1042,6 +1595,12 @@ async def get_file_content(pid: str, file_id: str, user=Depends(get_current_user
 async def delete_file(pid: str, file_id: str, user=Depends(get_current_user)):
     await require_project(pid, user["id"], "editor")
     await db.files.update_one({"id": file_id, "project_id": pid}, {"$set": {"is_deleted": True}})
+    fdoc = await db.files.find_one({"id": file_id, "project_id": pid}, {"_id": 0})
+    if fdoc:
+        try:
+            await purge_file(db, fdoc, adelete_object)
+        except Exception as exc:
+            logger.warning("file purge failed for %s: %s", file_id, exc)
     return {"ok": True}
 
 # =========================
@@ -1095,6 +1654,9 @@ async def generate_stream(
     _durable = (os.environ.get("CHIPSUTRA_DURABLE_JOBS", "true").strip().lower()
                 not in ("0", "false", "no"))
     proj = await require_project(inp.project_id, user["id"], "editor")
+    # Promoted goldens are tenant-private: scope this request's lookups to the project's org/user.
+    from tb_promote import set_tenant as _set_promote_tenant
+    _set_promote_tenant(proj.get("org_id") or proj.get("user_id") or user["id"])
     if inp.module not in MODULE_PROMPTS:
         raise HTTPException(400, "Unknown module")
 
@@ -1120,6 +1682,7 @@ async def generate_stream(
     # is owned by an org, the org's plan is the authority: it carries the seat
     # cap, the daily generation cap, and the feature flags. Checked here so a
     # downgrade takes effect immediately rather than at the next billing cycle.
+    _org: Optional[dict] = None
     if proj.get("org_id"):
         _org = await db.orgs.find_one({"id": proj["org_id"]}, {"_id": 0})
         if not _org:
@@ -1162,6 +1725,9 @@ async def generate_stream(
         if _need and not org_model.feature_enabled(_org, _need):
             _fe = org_model.entitlement(_org, _need)
             raise HTTPException(402, _fe["reason"] or f"{_need} is not in this plan")
+
+    _tenant = tenant_key(org_id=proj.get("org_id"), user_id=user["id"])
+    _tenant_learn_ok = _learning_loops_enabled() and org_model.org_allows_learning(_org)
 
     # Gather file contexts
     file_context = ""
@@ -1404,12 +1970,13 @@ async def generate_stream(
     # Exemplar memory: proven benches from this workspace (sim PASS / mutant kills /
     # engineer thumbs-up) + recurring failure categories for this protocol.
     exemplar_used: Optional[dict] = None
-    if inp.module == "testbench" and parsed_modules and _learning_loops_enabled():
+    if inp.module == "testbench" and parsed_modules and _tenant_learn_ok:
         try:
             _ex = exemplar_prompt_block(
                 protocol=_proto,
                 ports=list(parsed_modules[0].get("ports") or []),
                 methodology=tb_meth,
+                tenant_id=_tenant,
             )
             if _ex.get("text"):
                 system_msg += "\n\n" + _ex["text"]
@@ -1524,6 +2091,15 @@ async def generate_stream(
             hint_tb = render_uvm_smoke_tb(parsed_modules[0], cycles=cycles)
             skeleton_sv = hint_tb  # DUT-correct fallback for choose_testbench_output
             style = "uvm"
+        elif tb_meth in ("ovm", "vmm"):
+            # Honest legacy path: Pure SV layered equivalent (no invented ovm_*/vmm_* VIP).
+            hint_tb = render_class_sv_tb(parsed_modules[0], cycles=cycles, seed=seed)
+            banner = (
+                f"// ChipSutra methodology={tb_meth} (legacy) — "
+                f"Pure SV equivalent; no invented {tb_meth.upper()} library APIs.\n"
+            )
+            skeleton_sv = banner + hint_tb.lstrip()
+            style = f"{tb_meth}_sv_equiv"
         else:
             style = tb_meth
 
@@ -1684,6 +2260,10 @@ async def generate_stream(
                 "message": debug_analysis.get("summary"),
                 "top_category": debug_analysis.get("top_category"),
             }) + "\n\n"
+        # Created up front: routing, spec-fill and model-fill write to it long before the
+        # final record is assembled. It used to be created at the end, which made every one
+        # of those writes an UnboundLocalError.
+        learning: dict = {}
         accumulated = []
         try:
             raw_chunks: List[str] = []
@@ -1708,60 +2288,73 @@ async def generate_stream(
                 except Exception:
                     skip_llm = False
 
-            # Scaffold-fill strategy: for an unknown/unproven DUT, asking a small
-            # local model for a whole layered TB truncates mid-file (measured:
-            # 2,118 chars at 700 tok, 3,439 at 1500, inside an overfull 4096
-            # window). Emit the structure and let the model write only the
-            # scoreboard: ~256 chars, 12.7s, and 4/4 mutants killed in testing.
-            scaffold_fill = False
-            if (
-                inp.module == "testbench"
-                and tb_meth == "sv"
-                and parsed_modules
-                and skeleton_sv
-                and not skip_llm
-                and gen_mode_l in ("auto", "class", "oop", "llm", "model")
-                and ((tb_claim or {}).get("label") == "unproven")
-                and file_bodies
-            ):
-                scaffold_fill = True
+            # Syntax-clean routing for any design: prefer Python structure over
+            # whole-file LLM (truncation/syntax risk). Fine-tune is gated elsewhere
+            # (FINETUNE_MIN_PAIRS); this is the zero-cost path that works today.
+            _has_spec_reqs = bool(
+                dut_source == "spec" and (spec_ir or {}).get("requirements")
+            )
+            _tb_route = prefer_deterministic_tb(
+                methodology=tb_meth,
+                claim_label=(tb_claim or {}).get("label") or "",
+                gen_mode=gen_mode_l,
+                has_rtl_bodies=bool(file_bodies),
+                has_spec_requirements=_has_spec_reqs,
+            )
+            learning["tb_route"] = _tb_route
 
-            # Spec-derived checker: a spec with a port list and numbered
-            # requirements produces a functional checker written from the
-            # REQUIREMENTS, never from RTL. That makes it independent of the
-            # implementation, so it can catch a spec deviation — which a checker
-            # read off the RTL never can. No RTL is shown to the model, on
-            # purpose: showing it would let the model copy the bug.
+            scaffold_fill = False
             spec_fill = False
             if (
                 inp.module == "testbench"
-                and tb_meth == "sv"
                 and parsed_modules
                 and skeleton_sv
                 and not skip_llm
-                and dut_source == "spec"
-                and gen_mode_l in ("auto", "class", "oop", "llm", "model")
-                and (spec_ir or {}).get("requirements")
             ):
-                from tb_spec_fill import function_is_opaque
+                if _tb_route == "scaffold_fill":
+                    # Structure from emitter; model writes only scoreboard bodies.
+                    scaffold_fill = True
+                elif _tb_route == "spec_fill":
+                    from tb_spec_fill import function_is_opaque
 
-                # Do not even ask: if the spec withholds the function, a model
-                # will invent one. Measured — a 3B wrote `expected = key ^ salt`
-                # for a spec stating the mixing function is proprietary.
-                if function_is_opaque(
-                    list((spec_ir or {}).get("requirements") or []), spec_blob or ""
-                ):
-                    learning["spec_checker_skipped"] = "function_not_specified"
+                    # Do not even ask: if the spec withholds the function, a model
+                    # will invent one. Measured — a 3B wrote `expected = key ^ salt`
+                    # for a spec stating the mixing function is proprietary.
+                    if function_is_opaque(
+                        list((spec_ir or {}).get("requirements") or []), spec_blob or ""
+                    ):
+                        learning["spec_checker_skipped"] = "function_not_specified"
+                        skip_llm = True
+                        final = skeleton_sv
+                        engine_tag = "skeleton"
+                        yield "data: " + json.dumps({
+                            "type": "progress",
+                            "stage": "skeleton",
+                            "message": (
+                                "Spec withholds the functional mapping (proprietary/unstated) — "
+                                "emitting X-check bench instead of an invented model."
+                            ),
+                        }) + "\n\n"
+                    else:
+                        spec_fill = True
+                elif _tb_route == "skeleton":
+                    skip_llm = True
+                    final = skeleton_sv
+                    engine_tag = (
+                        "skeleton_legacy_equiv"
+                        if tb_meth in ("ovm", "vmm")
+                        else "skeleton"
+                    )
                     yield "data: " + json.dumps({
                         "type": "progress",
                         "stage": "skeleton",
                         "message": (
-                            "Spec withholds the functional mapping (proprietary/unstated) — "
-                            "emitting X-check bench instead of an invented model."
+                            f"Deterministic {tb_meth.upper()} path "
+                            f"({(tb_claim or {}).get('label') or 'generic'}): "
+                            "DUT-correct structure without whole-file LLM "
+                            "(syntax-clean for any design)."
                         ),
                     }) + "\n\n"
-                else:
-                    spec_fill = True
 
             if inp.module == "spec2rtl" and spec_analysis is not None and spec_gate_blocks(spec_analysis):
                 skip_llm = True
@@ -1785,7 +2378,8 @@ async def generate_stream(
             _client_gone = _disconnected
 
             if skip_llm:
-                if engine_tag == "spec_gate":                    yield "data: " + json.dumps({
+                if engine_tag == "spec_gate":
+                    yield "data: " + json.dumps({
                         "type": "progress",
                         "stage": "spec_gate",
                         "message": (
@@ -1794,6 +2388,9 @@ async def generate_stream(
                         ),
                         "grade": (spec_analysis or {}).get("grade"),
                     }) + "\n\n"
+                elif engine_tag in ("skeleton", "skeleton_legacy_equiv") and final:
+                    # prefer_deterministic_tb / opaque-spec already filled final + progress.
+                    pass
                 else:
                     yield "data: " + json.dumps({
                         "type": "progress",
@@ -2063,7 +2660,11 @@ async def generate_stream(
                     n = p.get("name")
                     if n and d in ("output", "out", "inout"):
                         dut_outs.append(n)
-            if inp.module == "testbench" and engine_tag not in ("skeleton", "skeleton_fallback"):
+            if inp.module == "testbench" and engine_tag not in (
+                "skeleton",
+                "skeleton_fallback",
+                "skeleton_legacy_equiv",
+            ):
                 ports = [
                     p.get("name")
                     for p in (parsed_modules[0].get("ports") or [])
@@ -2083,7 +2684,7 @@ async def generate_stream(
                     dut_name=(parsed_modules[0].get("name") if parsed_modules else None),
                     required_ports=ports if tb_meth == "sv" else None,
                     dut_outputs=dut_outs or None,
-                    force_uvm=is_class_methodology(tb_meth),
+                    force_uvm=(tb_meth == "uvm"),
                     protocol=protocol_name,
                     port_specs=port_specs or None,
                 )
@@ -2097,7 +2698,7 @@ async def generate_stream(
                     should_llm_repair = None  # type: ignore
                     llm_repair_class_sv = None  # type: ignore
                 if (
-                    engine_tag not in ("skeleton", "skeleton_fallback")
+                    engine_tag not in ("skeleton", "skeleton_fallback", "skeleton_legacy_equiv")
                     and score_class_sv_competitive
                     and should_llm_repair
                     and llm_repair_class_sv
@@ -2141,7 +2742,7 @@ async def generate_stream(
                                 dut_name=(parsed_modules[0].get("name") if parsed_modules else None),
                                 required_ports=ports if tb_meth == "sv" else None,
                                 dut_outputs=dut_outs or None,
-                                force_uvm=is_class_methodology(tb_meth),
+                                force_uvm=(tb_meth == "uvm"),
                                 protocol=protocol_name,
                                 port_specs=port_specs or None,
                             )
@@ -2341,14 +2942,15 @@ async def generate_stream(
                     protocol=f"{protocol_pack}/{tb_meth}",
                 )
                 accumulated = [full]
-            learning: dict = {
+            learning.update({
                 "engine": stamp_engine,
                 **plan_to_learning(dv_plan),
                 "router_reason": route.get("reason"),
                 "resolved_model": resolved_model,
-            }
+            })
             if claim_public:
-                learning["claim"] = dict(claim_public)
+                # Keep a claim the spec-fill path already refined; otherwise start from the admitted one.
+                learning.setdefault("claim", dict(claim_public))
                 learning["dut_source"] = dut_source
             if sva_learning is not None:
                 learning["sva"] = sva_learning
@@ -2526,9 +3128,10 @@ async def generate_stream(
                                     tb_name=f"{(dut_name or 'dut')}_tb.sv", mode="lint",
                                 )
                                 if vres_fix.get("ok") or _okf or len(_issf) < len(lint_issues or []):
-                                    if _learning_loops_enabled():
+                                    if _tenant_learn_ok:
                                         record_failfix_pair(
                                             generation_id=gen_id,
+                                            tenant_id=_tenant,
                                             dut_name=dut_name or "",
                                             protocol=protocol_name,
                                             methodology=tb_meth,
@@ -2601,9 +3204,10 @@ async def generate_stream(
                                         tb_name=f"{(dut_name or 'dut')}_tb.sv", mode="lint",
                                     )
                                     if vres2.get("ok"):
-                                        if _learning_loops_enabled():
+                                        if _tenant_learn_ok:
                                             record_failfix_pair(
                                                 generation_id=gen_id,
+                                                tenant_id=_tenant,
                                                 dut_name=dut_name or "",
                                                 protocol=protocol_name,
                                                 methodology=tb_meth,
@@ -2704,10 +3308,11 @@ async def generate_stream(
                             if loop.engine:
                                 done_engine = loop.engine
                             learning.update(loop.learning or {})
-                            if _learning_loops_enabled():
+                            if _tenant_learn_ok:
                                 for _pr in getattr(loop, "repair_pairs", None) or []:
                                     record_failfix_pair(
                                         generation_id=gen_id,
+                                        tenant_id=_tenant,
                                         dut_name=dut_name or "",
                                         protocol=protocol_name,
                                         methodology=tb_meth,
@@ -2718,7 +3323,13 @@ async def generate_stream(
 
             if claim_public and inp.module == "testbench":
                 _stub_keep = (learning.get("claim") or {}).get("dut_stub_sv")
+                _src_keep = (learning.get("claim") or {}).get("checker_source")
                 learning["claim"] = public_claim(tb_claim, sim_pass=learning.get("sim_pass"))
+                if _src_keep:
+                    # Provenance of the checker (spec-derived vs model-from-RTL vs X-only) must
+                    # survive the final claim rebuild. The label itself still comes from
+                    # public_claim, so this cannot raise a claim.
+                    learning["claim"]["checker_source"] = _src_keep
                 if _stub_keep:
                     learning["claim"]["dut_stub_sv"] = _stub_keep
                 if learning.get("skeleton_fallback"):
@@ -2780,7 +3391,7 @@ async def generate_stream(
                         }
             except Exception:
                 logger.exception("auto-save generated artifact failed")
-            if inp.module == "testbench" and _learning_loops_enabled():
+            if inp.module == "testbench" and _tenant_learn_ok:
                 # Loop 1: durable experience row (what was asked, what was produced, what the tools said)
                 try:
                     if exemplar_used:
@@ -2789,6 +3400,7 @@ async def generate_stream(
                     record_experience(
                         generation_id=gen_id,
                         project_id=inp.project_id or "",
+                        tenant_id=_tenant,
                         dut_name=(parsed_modules[0].get("name") if parsed_modules else "") or "",
                         ports=list(parsed_modules[0].get("ports") or []) if parsed_modules else [],
                         protocol=(dv_plan.get("protocol_pack") or protocol_pack or "generic"),
@@ -2856,6 +3468,19 @@ async def generate_stream(
             await db.generations.update_one({"id": gen_id}, {"$set": {"status": "error", "error": err}})
             yield f"data: {json.dumps({'type': 'error', 'error': err})}\n\n"
 
+    async def _guarded_event_gen():
+        try:
+            async with acquire_compute_slot("llm", user_id=user["id"]):
+                async for frame in event_gen():
+                    yield frame
+        except ComputeBusyError as busy:
+            await db.generations.update_one(
+                {"id": gen_id}, {"$set": {"status": "error", "error": str(busy)}}
+            )
+            yield "data: " + json.dumps(
+                {"type": "error", "error": str(busy), "retry_after_s": busy.retry_after_s}
+            ) + "\n\n"
+
     async def _producer() -> None:
         """Drive event_gen to completion, persisting every event.
 
@@ -2867,7 +3492,7 @@ async def generate_stream(
 
         rec = JobRecorder(db, gen_id)
         try:
-            async for frame in event_gen():
+            async for frame in _guarded_event_gen():
                 await rec.record(frame)
         except Exception as exc:  # never lose the terminal status
             logger.exception("durable producer failed")
@@ -2882,10 +3507,13 @@ async def generate_stream(
                 )
             except Exception:
                 pass
+        finally:
+            # Token text is coalesced; make sure none is stranded in the buffer.
+            await rec.flush()
 
     if not _durable:
         return StreamingResponse(
-            event_gen(),
+            _guarded_event_gen(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
@@ -3159,9 +3787,10 @@ async def generation_signoff_record(gen_id: str, user=Depends(get_current_user))
         "record": rec,
         "integrity": {
             "record_id_matches": checks.get("record_id") == checks.get("recomputed_id"),
+            "crypto_verified": checks.get("crypto_verified"),
             "problems": [p for p in (checks.get("problems") or []) if p != "PASS record is unsigned — no human has accepted it"],
         },
-        "signature_ok": bool((rec.get("signature") or {}).get("signed_by")),
+        "signature_ok": bool((rec.get("signature") or {}).get("signed_by")) and (checks.get("crypto_verified") is not False),
         "decision": (rec.get("decision") or {}).get("status"),
         "tool_of_record": (rec.get("simulator") or {}).get("is_tool_of_record"),
     }
@@ -3171,7 +3800,16 @@ async def _load_gen_for_edit(gen_id: str, user: dict) -> dict:
     gen = await db.generations.find_one({"id": gen_id}, {"_id": 0})
     if not gen:
         raise HTTPException(404, "Generation not found")
-    await require_project(gen["project_id"], user["id"], "editor")
+    proj = await require_project(gen["project_id"], user["id"], "editor", api_key=user.get("_api_key"))
+    orgs_coll = getattr(db, "orgs", None)
+    if isinstance(proj, dict) and proj.get("org_id") and orgs_coll is not None:
+        org_doc = await orgs_coll.find_one({"id": proj["org_id"]}, {"_id": 0})
+        member = org_model.find_member(org_doc or {}, user["id"])
+        if not member or not org_model.role_at_least(member.get("role"), "signoff_lead"):
+            raise HTTPException(
+                403,
+                "Sign-off waivers and human acceptance in an organisation require at least the 'signoff_lead' role.",
+            )
     return gen
 
 
@@ -3194,12 +3832,23 @@ async def restate_generation_waivers(
                 "A waiver needs an owner, a reason and a future expiry.",
             )
         waived.append(w.model_dump())
-    from datetime import date as _date
 
     learn = dict(gen.get("learning") or {})
-    learn["signoff_record"] = restate_waivers(rec, waivers=waived, today=_date.today())
+    learn["signoff_record"] = restate_waivers(
+        rec, waivers=waived, today=datetime.now(timezone.utc).date()
+    )
     await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
     out = learn["signoff_record"]
+    await record_audit_event(
+        db,
+        action="signoff.waivers_restated",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        project_id=gen.get("project_id"),
+        target_type="generation",
+        target_id=gen_id,
+        meta={"record_id": out.get("record_id"), "waiver_count": len(waived), "decision": (out.get("decision") or {}).get("status")},
+    )
     return {
         "ok": True,
         "record_id": out.get("record_id"),
@@ -3211,7 +3860,7 @@ async def restate_generation_waivers(
 
 @api.post("/generations/{gen_id}/signoff-record/sign")
 async def sign_generation_record(gen_id: str, inp: SignoffSignIn, user=Depends(get_current_user)):
-    """Human acceptance. Does not upgrade an OSS run into vendor sign-off."""
+    """Human acceptance + Ed25519 attestation. Does not upgrade an OSS run into vendor sign-off."""
     gen = await _load_gen_for_edit(gen_id, user)
     rec = await _generation_signoff_record(gen)
     if not rec:
@@ -3227,12 +3876,36 @@ async def sign_generation_record(gen_id: str, inp: SignoffSignIn, user=Depends(g
         )
     sim = rec.get("simulator") or {}
     learn = dict(gen.get("learning") or {})
-    learn["signoff_record"] = sign_record(rec, signed_by=who, note=inp.note or "")
+    learn["signoff_record"] = sign_record(
+        rec,
+        signed_by=who,
+        note=inp.note or "",
+        signer_user_id=user.get("id"),
+        signer_email=user.get("email"),
+        signing_secret=_signoff_signing_secret(),
+    )
     await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
+    await record_audit_event(
+        db,
+        action="signoff.record_signed",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        project_id=gen.get("project_id"),
+        target_type="generation",
+        target_id=gen_id,
+        meta={
+            "record_id": learn["signoff_record"].get("record_id"),
+            "signed_by": who,
+            "decision": decision,
+            "tool_of_record": sim.get("is_tool_of_record"),
+        },
+    )
     return {
         "ok": True,
         "record_id": learn["signoff_record"].get("record_id"),
         "signed_by": who,
+        "signer_email": user.get("email"),
+        "crypto_scheme": (learn["signoff_record"].get("signature") or {}).get("scheme"),
         "decision": decision,
         "tool_of_record": sim.get("is_tool_of_record"),
         "warning": None
@@ -3282,7 +3955,7 @@ async def generation_feedback(gen_id: str, inp: GenerationFeedbackIn, user=Depen
     gen = await db.generations.find_one({"id": gen_id}, {"_id": 0})
     if not gen:
         raise HTTPException(404, "Generation not found")
-    await require_project(gen["project_id"], user["id"], "editor")
+    proj_doc = await require_project(gen["project_id"], user["id"], "editor")
     learn = dict(gen.get("learning") or {})
     auto = float(learn.get("auto_score") or 50.0)
     final = combine_with_feedback(auto, inp.rating)
@@ -3298,7 +3971,10 @@ async def generation_feedback(gen_id: str, inp: GenerationFeedbackIn, user=Depen
     corrected = (inp.corrected_output or "").strip()
     if corrected and len(corrected) > 200_000:
         raise HTTPException(400, "corrected_output too large")
-    if _learning_loops_enabled():
+    fb_org = None
+    if isinstance(proj_doc, dict) and proj_doc.get("org_id") and getattr(db, "orgs", None) is not None:
+        fb_org = await db.orgs.find_one({"id": proj_doc["org_id"]}, {"_id": 0})
+    if _learning_loops_enabled() and org_model.org_allows_learning(fb_org):
         try:
             record_feedback(
                 generation_id=gen_id,
@@ -3309,8 +3985,13 @@ async def generation_feedback(gen_id: str, inp: GenerationFeedbackIn, user=Depen
             )
             if corrected and gen.get("module") == "testbench":
                 _proto = learn.get("protocol_pack") or learn.get("protocol") or "generic"
+                _fb_tenant = tenant_key(
+                    org_id=proj_doc.get("org_id") if isinstance(proj_doc, dict) else None,
+                    user_id=user["id"],
+                )
                 saved = record_failfix_pair(
                     generation_id=gen_id,
+                    tenant_id=_fb_tenant,
                     dut_name=((learn.get("claim") or {}).get("benched_module") or ""),
                     protocol=str(_proto),
                     methodology=str(learn.get("tb_methodology") or learn.get("methodology") or "sv"),
@@ -3355,7 +4036,7 @@ async def promote_generation(gen_id: str, inp: PromoteIn, user=Depends(get_curre
     gen = await db.generations.find_one({"id": gen_id}, {"_id": 0})
     if not gen:
         raise HTTPException(404, "Generation not found")
-    await require_project(gen["project_id"], user["id"], "editor")
+    _proj = await require_project(gen["project_id"], user["id"], "editor")
     if gen.get("module") != "testbench":
         raise HTTPException(400, "Only a testbench generation can be promoted")
     tb = (inp.corrected_output or gen.get("output") or "").strip()
@@ -3393,6 +4074,7 @@ async def promote_generation(gen_id: str, inp: PromoteIn, user=Depends(get_curre
         dut_name=((learn.get("claim") or {}).get("benched_module") or ""),
         protocol=str(learn.get("protocol_pack") or learn.get("protocol") or "generic"),
         note=inp.note or "",
+        tenant=str(_proj.get("org_id") or _proj.get("user_id") or user["id"]),
     )
     learn["promote"] = {k: v for k, v in result.items() if k != "path"}
     await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
@@ -4235,7 +4917,7 @@ int main(int argc, char** argv) {{
                                 yield log(f"$ {' '.join(cmd)}")
                                 yield log(f"[manifest] tools: {manifest.get('tool_versions', {})}")
                                 try:
-                                    proc = await asyncio.create_subprocess_exec(
+                                    proc = await sandboxed_exec(
                                         *cmd, cwd=tmp,
                                         stdout=asyncio.subprocess.PIPE,
                                         stderr=asyncio.subprocess.STDOUT,
@@ -4259,7 +4941,7 @@ int main(int argc, char** argv) {{
                                             exe_path += ".exe"
                                         if os.path.exists(exe_path):
                                             yield log(f"$ ./obj_dir/{exe_name}")
-                                            rp = await asyncio.create_subprocess_exec(exe_path, cwd=tmp,
+                                            rp = await sandboxed_exec(exe_path, cwd=tmp,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
                                             assert rp.stdout is not None
                                             async for raw, is_timeout in _stream_with_timeout(rp, 30.0):
@@ -4272,32 +4954,25 @@ int main(int argc, char** argv) {{
                                             _ = await rp.wait()
                                             vcd_file = os.path.join(tmp, "dump.vcd")
                                             if os.path.exists(vcd_file) and os.path.getsize(vcd_file) > 0:
-                                                # Store VCD as a file in the project
-                                                with open(vcd_file, "rb") as fh:
-                                                    vcd_bytes = fh.read()
-                                                new_fid = str(uuid.uuid4())
+                                                # Store the waveform as a project file. Size is checked BEFORE reading it so a
+                                                # runaway dump cannot exhaust API memory; the read itself runs off the event loop.
                                                 vcd_name = f"sim_{top}_{sim_id[:8]}.vcd"
-                                                storage_path = None
-                                                try:
-                                                    r = put_object(f"{APP_NAME}/projects/{inp.project_id}/{new_fid}.vcd", vcd_bytes, "text/plain")
-                                                    storage_path = r["path"]
-                                                except Exception:
-                                                    pass
-                                                await db.files.insert_one({
-                                                    "id": new_fid,
-                                                    "project_id": inp.project_id,
-                                                    "original_filename": vcd_name,
-                                                    "ext": "vcd",
-                                                    "kind": "vcd",
-                                                    "size": len(vcd_bytes),
-                                                    "content_type": "text/plain",
-                                                    "storage_path": storage_path,
-                                                    "inline_content": vcd_bytes.decode("utf-8", errors="ignore") if storage_path is None else None,
-                                                    "is_deleted": False,
-                                                    "created_at": datetime.now(timezone.utc).isoformat(),
-                                                })
-                                                vcd_path = new_fid
-                                                yield log(f"[verilator] ✓ simulation complete. VCD saved as {vcd_name}", "success")
+                                                _vcd_size = os.path.getsize(vcd_file)
+                                                if waveform_too_large(_vcd_size):
+                                                    yield log(
+                                                        f"[verilator] waveform is {_vcd_size // (1024 * 1024)} MB, over the "
+                                                        f"{max_waveform_bytes() // (1024 * 1024)} MB limit (CHIPSUTRA_MAX_WAVEFORM_MB); not stored. "
+                                                        "Dump fewer signals or shorten the run.",
+                                                        "warn",
+                                                    )
+                                                else:
+                                                    vcd_bytes = await asyncio.to_thread(Path(vcd_file).read_bytes)
+                                                    new_fid, _wf_warn = await _store_waveform(inp.project_id, vcd_name, vcd_bytes)
+                                                    if new_fid:
+                                                        vcd_path = new_fid
+                                                        yield log(f"[verilator] ✓ simulation complete. VCD saved as {vcd_name}", "success")
+                                                    else:
+                                                        yield log(f"[verilator] {_wf_warn}", "warn")
                                             else:
                                                 yield log("[verilator] simulation ran but no VCD was produced (add $dumpfile/$dumpvars in TB)", "warn")
                                             if inp.coverage:
@@ -4353,7 +5028,7 @@ int main(int argc, char** argv) {{
                                 await db.simulations.update_one({"id": sim_id}, {"$set": {"manifest": manifest}})
                                 yield log(f"$ {' '.join(cmd)}")
                                 try:
-                                    proc = await asyncio.create_subprocess_exec(
+                                    proc = await sandboxed_exec(
                                         *cmd, cwd=tmp,
                                         stdout=asyncio.subprocess.PIPE,
                                         stderr=asyncio.subprocess.STDOUT,
@@ -4395,7 +5070,17 @@ int main(int argc, char** argv) {{
         await db.simulations.update_one({"id": sim_id}, {"$set": {"status": status, "log": "\n".join(log_lines), "vcd_file_id": (locals().get('vcd_path')), "mode": inp.mode, "completed_at": datetime.now(timezone.utc).isoformat()}})
         yield f"data: {json.dumps({'type': 'done', 'status': status, 'simulation_id': sim_id, 'vcd_file_id': locals().get('vcd_path')})}\n\n"
 
-    return StreamingResponse(evgen(), media_type="text/event-stream",
+    async def _guarded_sim():
+        try:
+            async with acquire_compute_slot("eda", user_id=user["id"]):
+                async for frame in evgen():
+                    yield frame
+        except ComputeBusyError as busy:
+            await db.simulations.update_one({"id": sim_id}, {"$set": {"status": "error", "log": str(busy)}})
+            yield f"data: {json.dumps({'type': 'log', 'level': 'error', 'line': str(busy)})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'status': 'error', 'simulation_id': sim_id})}\n\n"
+
+    return StreamingResponse(_guarded_sim(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 @api.get("/projects/{pid}/simulations")
@@ -4554,7 +5239,7 @@ int main(int argc, char** argv) {{
                     file_hashes=sha256_paths(written),
                     extra={"seed": seed, "regression_id": regression_id},
                 )
-                proc = await asyncio.create_subprocess_exec(
+                proc = await sandboxed_exec(
                     *cmd,
                     cwd=tmp,
                     stdout=asyncio.subprocess.PIPE,
@@ -4575,7 +5260,7 @@ int main(int argc, char** argv) {{
                         exe_win = exe + ".exe"
                         if os.path.exists(exe_win):
                             exe = exe_win
-                    rp = await asyncio.create_subprocess_exec(
+                    rp = await sandboxed_exec(
                         exe,
                         cwd=tmp,
                         stdout=asyncio.subprocess.PIPE,
@@ -4933,14 +5618,17 @@ async def import_golden_duts(pid: str, inp: ImportGoldenIn, user=Depends(get_cur
 class GoogleSessionIn(BaseModel):
     session_id: str
 
+
+class GoogleCodeExchangeIn(BaseModel):
+    code: str
+
+
 @api.post("/auth/google/session")
 async def google_session(inp: GoogleSessionIn, request: Request):
     """Emergent-managed Google auth: exchange session_id from hash callback for JWT."""
     if google_mode() != "emergent":
         raise HTTPException(400, "Emergent Google Auth is not enabled on this deployment. Use /auth/google/url instead.")
-    # Rate limit: 20 attempts per IP per 5 minutes (honor X-Forwarded-For behind ingress)
-    xff = request.headers.get("x-forwarded-for", "")
-    client_ip = xff.split(",")[0].strip() if xff else (request.client.host if request.client else "unknown")
+    client_ip = _client_ip(request)
     _rate_limit(f"gauth:{client_ip}", max_calls=20, window_s=300)
     try:
         userinfo = resolve_emergent_session(inp.session_id)
@@ -4950,32 +5638,60 @@ async def google_session(inp: GoogleSessionIn, request: Request):
         raise HTTPException(401, f"Google auth failed: {e}")
     return await _issue_google_user_token(userinfo)
 
+
 @api.get("/auth/google/url")
 async def google_auth_url(request: Request):
-    """Standalone Google OAuth: returns the URL the frontend should redirect to."""
+    """Standalone Google OAuth: returns the URL with an HMAC-signed CSRF `state`."""
     if google_mode() != "standalone":
         raise HTTPException(400, "Standalone Google OAuth is not configured. Set GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI.")
-    return {"url": build_google_auth_url()}
+    signed_state = create_oauth_state(JWT_SECRET, ttl_seconds=600)
+    return {"url": build_google_auth_url(state=signed_state)}
+
 
 @api.get("/auth/google/callback")
 async def google_auth_callback(code: str = Query(...), state: Optional[str] = Query(None), request: Request = None):
-    """Standalone Google OAuth: Google redirects here with ?code=... — we exchange, issue JWT, redirect to app."""
+    """Standalone Google OAuth: validates HMAC `state`, issues a 60s one-time `#gcode` instead of raw URL JWT."""
     if google_mode() != "standalone":
         raise HTTPException(400, "Standalone Google OAuth is not configured.")
-    xff = request.headers.get("x-forwarded-for", "") if request else ""
-    client_ip = xff.split(",")[0].strip() if xff else "unknown"
+    client_ip = _client_ip(request) if request else "unknown"
     _rate_limit(f"gauth:{client_ip}", max_calls=20, window_s=300)
+    if not verify_oauth_state(state, JWT_SECRET):
+        raise HTTPException(400, "Invalid or expired OAuth state parameter (CSRF check failed)")
     try:
         userinfo = google_exchange_code(code)
     except Exception as e:
         raise HTTPException(401, f"Google exchange failed: {e}")
     result = await _issue_google_user_token(userinfo)
-    # Redirect back to frontend with token in hash
     frontend_root = os.environ.get("FRONTEND_URL", "").rstrip("/")
     if frontend_root:
-        return RedirectResponse(url=f"{frontend_root}/#gtoken={result['access_token']}")
-    # Fallback: return JSON if FRONTEND_URL is not set
+        ephem = mint_ephemeral_token(ttl_minutes=2)
+        await db.oauth_codes.insert_one(
+            {
+                "code_hash": ephem["token_hash"],
+                "access_token": result["access_token"],
+                "user": result["user"],
+                "expires_at": datetime.now(timezone.utc) + timedelta(seconds=90),
+            }
+        )
+        return RedirectResponse(url=f"{frontend_root}/#gcode={ephem['raw']}")
     return result
+
+
+@api.post("/auth/google/exchange")
+async def google_exchange_short_code(inp: GoogleCodeExchangeIn, request: Request):
+    """Consume one-time `#gcode` issued by `/auth/google/callback` and return JWT in JSON body."""
+    _rate_limit(f"gauth_ex:{_client_ip(request)}", max_calls=20, window_s=300)
+    ch = hash_secret_token(inp.code.strip())
+    doc = await db.oauth_codes.find_one_and_delete({"code_hash": ch})
+    if not doc:
+        raise HTTPException(401, "Invalid or already-used Google sign-in code")
+    exp = doc.get("expires_at")
+    if isinstance(exp, datetime):
+        exp_utc = exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) > exp_utc:
+            raise HTTPException(401, "Google sign-in code expired")
+    return {"access_token": doc["access_token"], "user": doc["user"]}
+
 
 async def _issue_google_user_token(userinfo: dict) -> dict:
     email = (userinfo.get("email") or "").lower()
@@ -4984,26 +5700,30 @@ async def _issue_google_user_token(userinfo: dict) -> dict:
     if not email:
         raise HTTPException(400, "Google returned no email")
     user = await db.users.find_one({"email": email})
+    tv = 0
     if not user:
         user_id = str(uuid.uuid4())
         await db.users.insert_one({
             "id": user_id, "email": email, "name": name, "role": "user",
-            "picture": picture, "auth_provider": "google",
+            "picture": picture, "auth_provider": "google", "email_verified": True,
+            "token_version": 0,
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
     else:
         user_id = user["id"]
+        tv = int(user.get("token_version") or 0)
         if picture and user.get("picture") != picture:
             await db.users.update_one({"id": user_id}, {"$set": {"picture": picture, "name": name}})
-    token = create_access_token(user_id, email)
-    return {"access_token": token, "user": {"id": user_id, "email": email, "name": name, "role": "user", "picture": picture}}
+    token = create_access_token(user_id, email, token_version=tv)
+    return {"access_token": token, "user": {"id": user_id, "email": email, "name": name, "role": (user or {}).get("role", "user"), "picture": picture}}
 
 # =========================
 # Users search (for invites)
 # =========================
 @api.get("/users/lookup")
 async def lookup_user(email: str = Query(...), user=Depends(get_current_user)):
-    doc = await db.users.find_one({"email": email.lower()}, {"_id": 0, "password_hash": 0})
+    _rate_limit(f"user_lookup:{user['id']}", max_calls=20, window_s=300)
+    doc = await db.users.find_one({"email": email.lower()}, {"_id": 0, "id": 1, "email": 1, "name": 1})
     if not doc:
         return {"found": False}
     return {"found": True, "id": doc["id"], "email": doc["email"], "name": doc.get("name")}
@@ -5211,6 +5931,16 @@ class OrgMemberIn(BaseModel):
 
 class OrgPlanIn(BaseModel):
     plan: str
+    billing_ref: Optional[str] = None
+
+
+class OrgPolicyIn(BaseModel):
+    allow_model_learning: bool
+
+
+class RuleEvalIn(BaseModel):
+    code: str
+    target: str = "any"  # any | rtl | tb | sva
 
 
 async def _require_org(oid: str, user_id: str, minimum: str = "member") -> dict:
@@ -5232,7 +5962,14 @@ async def org_plans():
 
 
 @api.post("/orgs")
-async def create_org(inp: OrgIn, user=Depends(get_current_user)):
+async def create_org(inp: OrgIn, request: Request = None, user=Depends(get_current_user)):
+    is_admin = user.get("role") == "admin"
+    if not org_model.can_self_assign_plan(inp.plan, is_platform_admin=is_admin):
+        raise HTTPException(
+            403,
+            f"Self-service organisations start on the '{org_model.DEFAULT_PLAN}' plan. "
+            "Paid plans ('team', 'enterprise') require billing activation or a platform administrator.",
+        )
     try:
         doc = org_model.new_org(
             name=inp.name,
@@ -5245,6 +5982,17 @@ async def create_org(inp: OrgIn, user=Depends(get_current_user)):
     await db.orgs.insert_one(dict(doc))
     await log_activity(None, user["id"], user.get("name") or user["email"],
                        "org_created", "org", doc["id"], doc["name"])
+    await record_audit_event(
+        db,
+        action="org.created",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        org_id=doc["id"],
+        target_type="org",
+        target_id=doc["id"],
+        ip=_client_ip(request) if request else "",
+        meta={"plan": doc["plan"]},
+    )
     return doc
 
 
@@ -5261,19 +6009,67 @@ async def list_orgs(user=Depends(get_current_user)):
 
 @api.get("/orgs/{oid}")
 async def get_org(oid: str, user=Depends(get_current_user)):
-    doc = await _require_org(oid, user["id"])
+    doc = await _require_org(oid, user["id"], "viewer")
     doc["seats"] = org_model.seat_status(doc)
+    doc["current_role"] = (org_model.find_member(doc, user["id"]) or {}).get("role")
     doc["entitlements"] = {
         k: org_model.entitlement(doc, k)
-        for k in ("generations_per_day", "seats", "projects", "commercial_sim", "sso")
+        for k in ("generations_per_day", "seats", "projects", "commercial_sim", "sso", "audit_log")
     }
     return doc
 
 
+@api.get("/orgs/{oid}/projects")
+async def list_org_projects(oid: str, user=Depends(get_current_user)):
+    await _require_org(oid, user["id"], "viewer")
+    return await db.projects.find({"org_id": oid}, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+
+@api.patch("/orgs/{oid}/policy")
+async def update_org_policy(oid: str, inp: OrgPolicyIn, request: Request = None, user=Depends(get_current_user)):
+    """Toggle intra-org model exemplar capture (`allow_model_learning`)."""
+    await _require_org(oid, user["id"], "admin")
+    now_s = datetime.now(timezone.utc).isoformat()
+    await db.orgs.update_one(
+        {"id": oid},
+        {"$set": {"allow_model_learning": bool(inp.allow_model_learning), "updated_at": now_s}},
+    )
+    await record_audit_event(
+        db,
+        action="org.policy_updated",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        org_id=oid,
+        target_type="org",
+        target_id=oid,
+        ip=_client_ip(request) if request else "",
+        meta={"allow_model_learning": bool(inp.allow_model_learning)},
+    )
+    return {"ok": True, "allow_model_learning": bool(inp.allow_model_learning)}
+
+
+@api.get("/orgs/{oid}/audit-logs")
+async def list_org_audit_logs(oid: str, limit: int = Query(100, ge=1, le=500), user=Depends(get_current_user)):
+    """Tamper-evident hash-chained security audit trail for an organisation."""
+    doc = await _require_org(oid, user["id"], "admin")
+    if user.get("role") != "admin" and not org_model.feature_enabled(doc, "audit_log"):
+        ent = org_model.entitlement(doc, "audit_log")
+        raise HTTPException(402, ent["reason"] or "Security audit logs require the Enterprise plan")
+    entries = (
+        await db.audit_logs.find({"chain_scope": f"org:{oid}"}, {"_id": 0})
+        .sort("seq", 1)
+        .to_list(limit)
+    )
+    verification = verify_audit_chain(entries)
+    return {"items": list(reversed(entries)), "integrity": verification}
+
+
 @api.post("/orgs/{oid}/members")
-async def add_org_member(oid: str, inp: OrgMemberIn, user=Depends(get_current_user)):
+async def add_org_member(oid: str, inp: OrgMemberIn, request: Request = None, user=Depends(get_current_user)):
     """Invite a seat. Rejected when the plan's seat limit is reached."""
     doc = await _require_org(oid, user["id"], "admin")
+    if not org_model.can_assign_role(doc.get("current_role"), inp.role):
+        raise HTTPException(403, "You can only add members with a role below your own")
     invitee = await db.users.find_one({"email": str(inp.email).lower()}, {"_id": 0, "id": 1})
     if not invitee:
         raise HTTPException(400, "No ChipSutra user with that email yet")
@@ -5291,12 +6087,28 @@ async def add_org_member(oid: str, inp: OrgMemberIn, user=Depends(get_current_us
     await create_notification(invitee["id"], "org_invite",
                               f"Added to organisation '{doc['name']}'",
                               f"{user.get('name') or user['email']} added you as {inp.role}.")
+    await record_audit_event(
+        db,
+        action="org.member_added",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        org_id=oid,
+        target_type="user",
+        target_id=invitee["id"],
+        ip=_client_ip(request) if request else "",
+        meta={"email": str(inp.email).lower(), "role": inp.role},
+    )
     return {"ok": True, "seats": org_model.seat_status(updated)}
 
 
 @api.delete("/orgs/{oid}/members/{uid}")
-async def remove_org_member(oid: str, uid: str, user=Depends(get_current_user)):
+async def remove_org_member(oid: str, uid: str, request: Request = None, user=Depends(get_current_user)):
     doc = await _require_org(oid, user["id"], "admin")
+    _target = org_model.find_member(doc, uid)
+    if _target and uid != user["id"] and not org_model.can_assign_role(
+        doc.get("current_role"), _target.get("role")
+    ):
+        raise HTTPException(403, "You can only remove members with a role below your own")
     try:
         updated = org_model.remove_member(doc, uid)
     except org_model.OrgError as exc:
@@ -5306,19 +6118,55 @@ async def remove_org_member(oid: str, uid: str, user=Depends(get_current_user)):
         {"$set": {"members": updated["members"], "seats_used": updated["seats_used"],
                   "updated_at": updated["updated_at"]}},
     )
+    await record_audit_event(
+        db,
+        action="org.member_removed",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        org_id=oid,
+        target_type="user",
+        target_id=uid,
+        ip=_client_ip(request) if request else "",
+    )
     return {"ok": True, "seats": org_model.seat_status(updated)}
 
 
 @api.put("/orgs/{oid}/plan")
-async def set_org_plan(oid: str, inp: OrgPlanIn, user=Depends(get_current_user)):
-    """Change plan. Never deletes data; may leave the org over its seat cap."""
+async def set_org_plan(
+    oid: str,
+    inp: OrgPlanIn,
+    request: Request = None,
+    x_billing_signature: Optional[str] = Header(None),
+    user=Depends(get_current_user),
+):
+    """Change plan. Paid upgrades require platform admin or verified billing webhook HMAC."""
     doc = await _require_org(oid, user["id"], "owner")
+    raw_body = await request.body() if request else b""
+    billing_ok = verify_billing_signature(raw_body, x_billing_signature)
+    is_admin = user.get("role") == "admin"
+    if not org_model.can_self_assign_plan(inp.plan, is_platform_admin=is_admin, billing_verified=billing_ok):
+        raise HTTPException(
+            403,
+            f"Upgrading to '{inp.plan}' requires a verified billing subscription or platform administrator.",
+        )
     try:
         updated = org_model.change_plan(doc, inp.plan)
     except org_model.OrgError as exc:
         raise HTTPException(400, str(exc))
-    await db.orgs.update_one(
-        {"id": oid}, {"$set": {"plan": updated["plan"], "updated_at": updated["updated_at"]}}
+    patch_fields: dict = {"plan": updated["plan"], "updated_at": updated["updated_at"]}
+    if inp.billing_ref is not None:
+        patch_fields["billing_ref"] = inp.billing_ref
+    await db.orgs.update_one({"id": oid}, {"$set": patch_fields})
+    await record_audit_event(
+        db,
+        action="org.plan_changed",
+        actor_id=user["id"],
+        actor_email=user.get("email") or "",
+        org_id=oid,
+        target_type="org",
+        target_id=oid,
+        ip=_client_ip(request) if request else "",
+        meta={"from_plan": doc.get("plan"), "to_plan": updated["plan"], "billing_verified": billing_ok},
     )
     return {
         "ok": True,
@@ -5327,6 +6175,26 @@ async def set_org_plan(oid: str, inp: OrgPlanIn, user=Depends(get_current_user))
         "note": "Existing members are kept even if the new plan has fewer seats; "
                 "new invites are blocked until under the cap.",
     }
+
+
+# =========================
+# Pluggable Lint Rule Registry (Built-in + BYOL Packs)
+# =========================
+@api.get("/rules")
+async def list_lint_rules():
+    """Published lint rule catalogue (built-in + configured BYOL customer packs)."""
+    reg = load_rule_registry()
+    rules = reg.list_rules()
+    return {"count": len(rules), "rules": rules}
+
+
+@api.post("/rules/evaluate")
+async def evaluate_code_rules(inp: RuleEvalIn, user=Depends(get_current_user)):
+    """Evaluate SV/SVA/TB source against the active rule registry."""
+    if len(inp.code or "") > 500_000:
+        raise HTTPException(413, "Code payload too large (max 500 KB)")
+    findings = evaluate_lint_rules(inp.code or "", target=inp.target or "any")
+    return {"count": len(findings), "findings": findings}
 
 
 # =========================
@@ -5440,7 +6308,7 @@ prep -top {top}
                         cmd = [SBY_BIN, "-f", "chipsutra.sby"]
                         yield log(f"$ {' '.join(cmd)}")
                         try:
-                            proc = await asyncio.create_subprocess_exec(*cmd, cwd=tmp,
+                            proc = await sandboxed_exec(*cmd, cwd=tmp,
                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
                             assert proc.stdout is not None
                             saw_prep_error = False
@@ -5458,29 +6326,16 @@ prep -top {top}
                             cex_fid = None
                             for vcdp in find_cex_vcds(tmp)[:1]:
                                 try:
-                                    vcd_bytes = vcdp.read_bytes()
-                                    cex_fid = str(uuid.uuid4())
                                     vcd_name = f"formal_cex_{top}_{formal_id[:8]}.vcd"
-                                    storage_path = None
-                                    try:
-                                        r = put_object(f"{APP_NAME}/projects/{inp.project_id}/{cex_fid}.vcd", vcd_bytes, "text/plain")
-                                        storage_path = r["path"]
-                                    except Exception:
-                                        pass
-                                    await db.files.insert_one({
-                                        "id": cex_fid,
-                                        "project_id": inp.project_id,
-                                        "original_filename": vcd_name,
-                                        "ext": "vcd",
-                                        "kind": "vcd",
-                                        "size": len(vcd_bytes),
-                                        "content_type": "text/plain",
-                                        "storage_path": storage_path,
-                                        "inline_content": vcd_bytes.decode("utf-8", errors="ignore") if storage_path is None else None,
-                                        "is_deleted": False,
-                                        "created_at": datetime.now(timezone.utc).isoformat(),
-                                    })
-                                    yield log(f"[sby] counterexample VCD saved as {vcd_name}", "warn")
+                                    if waveform_too_large(vcdp.stat().st_size):
+                                        yield log("[sby] counterexample waveform exceeds CHIPSUTRA_MAX_WAVEFORM_MB; not stored", "warn")
+                                        continue
+                                    vcd_bytes = await asyncio.to_thread(vcdp.read_bytes)
+                                    cex_fid, _wf_warn = await _store_waveform(inp.project_id, vcd_name, vcd_bytes)
+                                    if cex_fid:
+                                        yield log(f"[sby] counterexample VCD saved as {vcd_name}", "warn")
+                                    else:
+                                        yield log(f"[sby] {_wf_warn}", "warn")
                                 except Exception as e:
                                     yield log(f"[sby] could not save CEX VCD: {e}", "warn")
                             manifest = build_manifest(
@@ -5768,7 +6623,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                             synth_cmd = [YOSYS_BIN, "-s", os.path.basename(ys)]
                             logs.append("$ " + " ".join(synth_cmd))
                             yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                            proc = await asyncio.create_subprocess_exec(
+                            proc = await sandboxed_exec(
                                 *synth_cmd,
                                 cwd=tmp,
                                 stdout=asyncio.subprocess.PIPE,
@@ -5806,7 +6661,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         )
                         logs.append("$ " + " ".join(eqy_cmd))
                         yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                        proc = await asyncio.create_subprocess_exec(
+                        proc = await sandboxed_exec(
                             *eqy_cmd,
                             cwd=tmp,
                             stdout=asyncio.subprocess.PIPE,
@@ -5874,7 +6729,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         )
                         logs.append("$ " + " ".join(cmd))
                         yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                        proc = await asyncio.create_subprocess_exec(
+                        proc = await sandboxed_exec(
                             *cmd,
                             cwd=tmp,
                             stdout=asyncio.subprocess.PIPE,
@@ -6073,7 +6928,7 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                     )
                     logs.append("$ " + " ".join(cmd))
                     yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                    proc = await asyncio.create_subprocess_exec(
+                    proc = await sandboxed_exec(
                         *cmd,
                         cwd=tmp,
                         stdout=asyncio.subprocess.PIPE,
@@ -6356,7 +7211,7 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                     )
                     logs.append("$ " + " ".join(cmd))
                     yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                    proc = await asyncio.create_subprocess_exec(
+                    proc = await sandboxed_exec(
                         *cmd,
                         cwd=tmp,
                         stdout=asyncio.subprocess.PIPE,
@@ -6713,7 +7568,7 @@ async def cdc_analyze(inp: CdcIn, user=Depends(get_current_user)):
                 ys = os.path.join(tmp, "cdc.ys")
                 with open(ys, "w", encoding="utf-8") as fh:
                     fh.write(script)
-                proc = await asyncio.create_subprocess_exec(
+                proc = await sandboxed_exec(
                     YOSYS_BIN, "-s", "cdc.ys",
                     cwd=tmp,
                     stdout=asyncio.subprocess.PIPE,

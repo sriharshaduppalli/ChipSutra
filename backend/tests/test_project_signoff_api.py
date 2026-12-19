@@ -91,7 +91,7 @@ def wire(monkeypatch):
     def _wire(gens):
         monkeypatch.setattr(server, "db", _DB(gens))
 
-        async def _require(pid, uid, role="viewer"):
+        async def _require(pid, uid, role="viewer", *, api_key=None):
             return PROJECT
 
         monkeypatch.setattr(server, "require_project", _require)

@@ -1,0 +1,27 @@
+# Review ownership. Later rules win; keep the catch-all first.
+# Add team handles (e.g. @chipsutra/dv-core) here as the team grows.
+
+*                                   @sriharshaduppalli
+
+# Verification engine: anything that decides what a bench claims or proves
+/backend/bench_claim.py             @sriharshaduppalli
+/backend/signoff_evidence.py        @sriharshaduppalli
+/backend/dv_*.py                    @sriharshaduppalli
+/backend/tb_*.py                    @sriharshaduppalli
+/backend/closed_loop.py             @sriharshaduppalli
+/backend/knowledge/golden/          @sriharshaduppalli
+
+# Model and prompts
+/models/                            @sriharshaduppalli
+/backend/generation_rules.py        @sriharshaduppalli
+
+# Security-sensitive surface
+/SECURITY.md                        @sriharshaduppalli
+/backend/auth*.py                   @sriharshaduppalli
+/backend/orgs.py                    @sriharshaduppalli
+/deploy/                            @sriharshaduppalli
+/.github/workflows/                 @sriharshaduppalli
+/docker-compose*.yml                @sriharshaduppalli
+
+# Frontend
+/frontend/                          @sriharshaduppalli
