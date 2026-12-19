@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChipSutra — AI verification copilot for VLSI design verification</title>
+  <meta name="description" content="ChipSutra turns RTL or a block spec into Pure SystemVerilog testbenches, SVA assertions, coverage plans and debug hints — compiled and run on Verilator, and labelled for what they actually prove. Open source, runs locally, no API keys.">
+  <meta name="theme-color" content="#0a0f0d">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ChipSutra — AI verification copilot for VLSI">
+  <meta property="og:description" content="RTL or spec in. Testbench, SVA and coverage out — compiled, simulated and honestly labelled. Open source, local-first, made in India.">
+  <meta property="og:image" content="og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "ChipSutra",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Linux, macOS, Windows (Docker)",
+    "description": "AI verification copilot for VLSI: testbench, SVA, coverage and debug generation with Verilator-backed proof labels.",
+    "url": "https://chipsutra.org/",
+    "license": "https://github.com/sriharshaduppalli/ChipSutra/blob/main/LICENSE",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "INR" },
+    "author": { "@type": "Person", "name": "Sri Harsha Duppalli" }
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0a0f0d;
+      --bg-2: #0e1613;
+      --surface: #111a17;
+      --surface-2: #16221e;
+      --border: #1f2e29;
+      --text: #e6efeb;
+      --muted: #93aaa1;
+      --accent: #2ee59d;
+      --accent-dim: #1a8f62;
+      --warn: #f2c14e;
+      --bad: #ff7a7a;
+      --radius: 14px;
+      --max: 1120px;
+      --mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font-family: var(--sans); line-height: 1.6; -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, button:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px;
+    }
+    img, svg { max-width: 100%; }
+    code, .mono { font-family: var(--mono); }
+    code {
+      background: var(--surface-2); border: 1px solid var(--border);
+      padding: .05em .4em; border-radius: 6px; font-size: .9em;
+    }
+    .wrap { width: 100%; max-width: var(--max); margin: 0 auto; padding: 0 20px; }
+    .skip {
+      position: absolute; left: -999px; top: 8px; background: var(--accent); color: #04130c;
+      padding: 8px 12px; border-radius: 8px; z-index: 100; font-weight: 600;
+    }
+    .skip:focus { left: 8px; }
+
+    /* ---------- header ---------- */
+    header.site {
+      position: sticky; top: 0; z-index: 50;
+      background: rgba(10, 15, 13, .85); backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav { display: flex; align-items: center; gap: 24px; height: 64px; }
+    .brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; font-size: 1.1rem; }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 30px; height: 30px; }
+    .brand sup { font-size: .55em; color: var(--muted); font-weight: 500; }
+    .nav ul { display: flex; gap: 22px; list-style: none; margin: 0 0 0 auto; padding: 0; }
+    .nav ul a { color: var(--muted); font-size: .93rem; }
+    .nav ul a:hover { color: var(--text); text-decoration: none; }
+    .menu-btn {
+      display: none; margin-left: auto; background: none; border: 1px solid var(--border);
+      color: var(--text); border-radius: 8px; padding: 6px 10px; font-size: 1rem; cursor: pointer;
+    }
+
+    /* ---------- buttons ---------- */
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px; padding: 11px 20px;
+      border-radius: 10px; font-weight: 600; font-size: .96rem; border: 1px solid var(--border);
+      color: var(--text); background: var(--surface); cursor: pointer;
+    }
+    .btn:hover { text-decoration: none; border-color: var(--accent-dim); }
+    .btn.primary { background: var(--accent); color: #04130c; border-color: var(--accent); }
+    .btn.primary:hover { background: #5af0b4; }
+    .btn.sm { padding: 8px 14px; font-size: .88rem; }
+
+    /* ---------- hero ---------- */
+    .hero {
+      position: relative; overflow: hidden; padding: 84px 0 72px;
+      background:
+        radial-gradient(900px 420px at 80% -10%, rgba(46, 229, 157, .14), transparent 60%),
+        linear-gradient(var(--bg), var(--bg-2));
+    }
+    .hero::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .5;
+      background-image:
+        linear-gradient(var(--border) 1px, transparent 1px),
+        linear-gradient(90deg, var(--border) 1px, transparent 1px);
+      background-size: 44px 44px;
+      -webkit-mask-image: radial-gradient(ellipse at 70% 30%, #000 0%, transparent 70%);
+              mask-image: radial-gradient(ellipse at 70% 30%, #000 0%, transparent 70%);
+    }
+    .hero .wrap { position: relative; display: grid; grid-template-columns: 1.05fr .95fr; gap: 44px; align-items: center; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px; font-size: .8rem; letter-spacing: .08em;
+      text-transform: uppercase; color: var(--accent); font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface); padding: 5px 12px; border-radius: 99px;
+    }
+    .eyebrow i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+    h1 { font-size: clamp(2.1rem, 4.6vw, 3.4rem); line-height: 1.1; margin: 18px 0 16px; letter-spacing: -.02em; }
+    h1 em { font-style: normal; color: var(--accent); }
+    .lede { font-size: 1.12rem; color: var(--muted); max-width: 56ch; margin: 0 0 28px; }
+    .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 26px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; margin: 0; list-style: none; }
+    .chips li {
+      font-size: .82rem; color: var(--muted); border: 1px solid var(--border);
+      padding: 4px 11px; border-radius: 99px; background: rgba(17, 26, 23, .6);
+    }
+
+    .scope {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, .45); overflow: hidden;
+    }
+    .scope-bar {
+      display: flex; align-items: center; gap: 8px; padding: 10px 14px;
+      border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: .78rem; color: var(--muted);
+    }
+    .scope-bar .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--border); }
+    .scope-bar .title { margin-left: 6px; }
+    .scope svg { display: block; width: 100%; height: auto; background: #08100d; }
+    .scope .sig-label { fill: var(--muted); font: 12px var(--mono); }
+    .scope .sig { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+    .scope .bus { fill: rgba(46, 229, 157, .08); stroke: var(--accent); stroke-width: 1.6; }
+    .scope .bus-t { fill: var(--text); font: 12px var(--mono); text-anchor: middle; }
+    .scope .grid-l { stroke: #14231e; stroke-width: 1; }
+    .scope .scan { stroke: var(--accent); stroke-width: 1.5; opacity: .55; animation: scan 6s linear infinite; }
+    @keyframes scan { from { transform: translateX(0); } to { transform: translateX(480px); } }
+    .scope-foot {
+      display: flex; flex-wrap: wrap; gap: 10px 16px; padding: 12px 14px; border-top: 1px solid var(--border);
+      font-family: var(--mono); font-size: .78rem; color: var(--muted);
+    }
+    .ok { color: var(--accent); }
+    .illus { padding: 0 14px 12px; font-size: .74rem; color: var(--muted); }
+
+    /* ---------- sections ---------- */
+    section { padding: 76px 0; }
+    section.alt { background: var(--bg-2); border-block: 1px solid var(--border); }
+    .kicker { color: var(--accent); font-size: .8rem; letter-spacing: .1em; text-transform: uppercase; font-weight: 600; }
+    h2 { font-size: clamp(1.6rem, 3vw, 2.25rem); margin: 8px 0 14px; letter-spacing: -.015em; line-height: 1.2; }
+    .sub { color: var(--muted); max-width: 68ch; margin: 0 0 36px; }
+    h3 { margin: 0 0 8px; font-size: 1.08rem; }
+    p { margin: 0 0 12px; }
+
+    .grid { display: grid; gap: 18px; }
+    .g2 { grid-template-columns: repeat(2, 1fr); }
+    .g3 { grid-template-columns: repeat(3, 1fr); }
+    .g4 { grid-template-columns: repeat(4, 1fr); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px;
+    }
+    .card p { color: var(--muted); font-size: .95rem; margin: 0; }
+    .card .ico {
+      width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center;
+      background: rgba(46, 229, 157, .1); border: 1px solid rgba(46, 229, 157, .25);
+      margin-bottom: 14px; font-size: 1.1rem;
+    }
+
+    /* stats */
+    .stats { padding: 0; border-block: 1px solid var(--border); background: var(--surface); }
+    .stats .wrap { display: grid; grid-template-columns: repeat(4, 1fr); }
+    .stat { padding: 26px 18px; border-right: 1px solid var(--border); }
+    .stat:last-child { border-right: 0; }
+    .stat b { display: block; font-size: 1.9rem; color: var(--accent); line-height: 1.1; font-family: var(--mono); }
+    .stat span { color: var(--muted); font-size: .88rem; }
+
+    /* io table */
+    .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { width: 100%; border-collapse: collapse; font-size: .95rem; min-width: 560px; }
+    th, td { text-align: left; padding: 13px 18px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--surface-2); font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+    tr:last-child td { border-bottom: 0; }
+    td:first-child { color: var(--muted); white-space: nowrap; }
+
+    /* steps */
+    .steps { counter-reset: s; }
+    .step { position: relative; padding-top: 58px; }
+    .step::before {
+      counter-increment: s; content: counter(s, decimal-leading-zero);
+      position: absolute; top: 18px; left: 22px; font-family: var(--mono); color: var(--accent); font-size: 1.15rem;
+    }
+
+    /* labels */
+    .badge {
+      display: inline-block; font-family: var(--mono); font-size: .76rem; font-weight: 700; letter-spacing: .06em;
+      padding: 3px 10px; border-radius: 99px; text-transform: uppercase; margin-bottom: 12px; border: 1px solid;
+    }
+    .badge.golden { color: var(--accent); border-color: var(--accent-dim); background: rgba(46, 229, 157, .08); }
+    .badge.unproven { color: var(--warn); border-color: #7a6226; background: rgba(242, 193, 78, .08); }
+    .badge.refuse { color: var(--bad); border-color: #7a3434; background: rgba(255, 122, 122, .08); }
+    .callout {
+      margin-top: 26px; padding: 18px 22px; border-radius: var(--radius);
+      border: 1px solid var(--border); border-left: 3px solid var(--accent); background: var(--surface);
+      color: var(--muted); font-size: .96rem;
+    }
+    .callout b { color: var(--text); }
+
+    /* feature list */
+    ul.tick { list-style: none; padding: 0; margin: 14px 0 0; }
+    ul.tick li { position: relative; padding-left: 22px; color: var(--muted); font-size: .93rem; margin-bottom: 6px; }
+    ul.tick li::before { content: "✓"; position: absolute; left: 0; color: var(--accent); font-weight: 700; }
+
+    /* roadmap */
+    .tag {
+      display: inline-block; font-size: .72rem; font-family: var(--mono); padding: 2px 8px; border-radius: 6px;
+      border: 1px solid var(--border); color: var(--muted); margin-left: 6px; vertical-align: middle;
+    }
+    .tag.done { color: var(--accent); border-color: var(--accent-dim); }
+    .tag.plan { color: var(--warn); border-color: #7a6226; }
+
+    /* faq */
+    details {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px 20px; margin-bottom: 10px;
+    }
+    summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: "+"; color: var(--accent); font-family: var(--mono); font-size: 1.2rem; line-height: 1; }
+    details[open] summary::after { content: "–"; }
+    details p { margin: 12px 0 0; color: var(--muted); font-size: .95rem; }
+
+    /* cta band */
+    .band {
+      text-align: center; padding: 70px 20px; border-radius: 22px;
+      background: radial-gradient(600px 240px at 50% 0%, rgba(46, 229, 157, .16), transparent 70%), var(--surface);
+      border: 1px solid var(--border);
+    }
+    .band .cta { justify-content: center; margin: 22px 0 0; }
+
+    /* footer */
+    footer { border-top: 1px solid var(--border); padding: 44px 0 56px; color: var(--muted); font-size: .9rem; }
+    footer .cols { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; gap: 28px; }
+    footer h4 { color: var(--text); margin: 0 0 10px; font-size: .9rem; }
+    footer ul { list-style: none; padding: 0; margin: 0; }
+    footer li { margin-bottom: 6px; }
+    footer .legal { margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--border); font-size: .82rem; }
+
+    /* ---------- responsive ---------- */
+    @media (max-width: 920px) {
+      .hero .wrap { grid-template-columns: 1fr; }
+      .g3, .g4 { grid-template-columns: repeat(2, 1fr); }
+      .stats .wrap { grid-template-columns: repeat(2, 1fr); }
+      .stat:nth-child(2) { border-right: 0; }
+      .stat:nth-child(-n+2) { border-bottom: 1px solid var(--border); }
+      footer .cols { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 720px) {
+      .menu-btn { display: inline-block; }
+      .nav ul {
+        display: none; position: absolute; top: 64px; left: 0; right: 0; flex-direction: column; gap: 0;
+        background: var(--bg); border-bottom: 1px solid var(--border); padding: 8px 20px 16px; margin: 0;
+      }
+      .nav ul.open { display: flex; }
+      .nav ul li a { display: block; padding: 11px 0; }
+      .nav > .btn { display: none; }
+      .g2, .g3, .g4 { grid-template-columns: 1fr; }
+      section { padding: 56px 0; }
+      .hero { padding: 56px 0 48px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .scope .scan { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site">
+    <div class="wrap nav">
+      <a class="brand" href="#top" aria-label="ChipSutra home">
+        <img src="assets/logo.svg" alt="" width="30" height="30">
+        <span>ChipSutra<sup>™</sup></span>
+      </a>
+      <button class="menu-btn" id="menuBtn" aria-expanded="false" aria-controls="navlinks">Menu</button>
+      <ul id="navlinks">
+        <li><a href="#product">Product</a></li>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#trust">Trust</a></li>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#company">Company</a></li>
+        <li><a href="#roadmap">Roadmap</a></li>
+        <li><a href="#partner">Partner</a></li>
+      </ul>
+      <a class="btn primary sm" href="https://chipsutra.org/">Launch app</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ================= HERO ================= -->
+    <div class="hero" id="top">
+      <div class="wrap">
+        <div>
+          <span class="eyebrow"><i></i> Open source · Made in India</span>
+          <h1>The verification copilot that tells you <em>what it actually proved</em>.</h1>
+          <p class="lede">
+            Give ChipSutra your RTL or a block spec. Get Pure SystemVerilog testbenches, SVA assertions,
+            coverage plans and debug hints — compiled and run on Verilator, and labelled
+            <b>golden</b>, <b>unproven</b> or <b>refused</b>, so a green run is never over-sold.
+          </p>
+          <div class="cta">
+            <a class="btn primary" href="https://chipsutra.org/">Try the live app →</a>
+            <a class="btn" href="https://github.com/sriharshaduppalli/ChipSutra">Self-host from GitHub</a>
+          </div>
+          <ul class="chips">
+            <li>No API keys</li>
+            <li>Runs on your machine</li>
+            <li>Verilator-backed</li>
+            <li>MIT + attribution</li>
+          </ul>
+        </div>
+
+        <div class="scope" aria-label="Illustrative waveform and bench result">
+          <div class="scope-bar">
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            <span class="title">counter_en · bench run</span>
+          </div>
+          <svg viewBox="0 0 540 270" role="img" aria-label="Illustrative waveform: clock, active-low reset, enable and a counting bus">
+            <g class="grid-l">
+              <path d="M60 0V270M140 0V270M220 0V270M300 0V270M380 0V270M460 0V270"/>
+            </g>
+            <text class="sig-label" x="8" y="52">clk</text>
+            <text class="sig-label" x="8" y="112">rst_n</text>
+            <text class="sig-label" x="8" y="172">enable</text>
+            <text class="sig-label" x="8" y="232">count</text>
+            <path class="sig" d="M60 60V36h20V60h20V36h20V60h20V36h20V60h20V36h20V60h20V36h20V60h20V36h20V60h20V36h20V60h20V36h20V60h20V36h20V60h20V36h20V60h20V36h20"/>
+            <path class="sig" d="M60 120H140V96H520"/>
+            <path class="sig" d="M60 180H200V156H520"/>
+            <g>
+              <path class="bus" d="M144 216L140 228L144 240H216L220 228L216 216Z"/>
+              <path class="bus" d="M224 216L220 228L224 240H296L300 228L296 216Z"/>
+              <path class="bus" d="M304 216L300 228L304 240H376L380 228L376 216Z"/>
+              <path class="bus" d="M384 216L380 228L384 240H456L460 228L456 216Z"/>
+              <path class="bus" d="M464 216L460 228L464 240H516L520 228L516 216Z"/>
+              <text class="bus-t" x="180" y="233">0x0</text>
+              <text class="bus-t" x="260" y="233">0x1</text>
+              <text class="bus-t" x="340" y="233">0x2</text>
+              <text class="bus-t" x="420" y="233">0x3</text>
+              <text class="bus-t" x="490" y="233">0x4</text>
+            </g>
+            <path class="scan" d="M60 14V262"/>
+          </svg>
+          <div class="scope-foot">
+            <span><span class="ok">✓</span> compile</span>
+            <span><span class="ok">✓</span> sim PASS</span>
+            <span><span class="ok">✓</span> mutant killed</span>
+            <span class="ok">claim: golden</span>
+          </div>
+          <div class="illus">Illustrative flow for a counter-class block — not a customer result.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= STATS (all verifiable in the public docs) ================= -->
+    <div class="stats">
+      <div class="wrap">
+        <div class="stat"><b>10</b><span>AI generation modules</span></div>
+        <div class="stat"><b>21</b><span>golden reference DUTs in the proof ladder</span></div>
+        <div class="stat"><b>0</b><span>API keys required to run</span></div>
+        <div class="stat"><b>MIT</b><span>open source, with attribution</span></div>
+      </div>
+    </div>
+
+    <!-- ================= PRODUCT ================= -->
+    <section id="product">
+      <div class="wrap">
+        <div class="kicker">Product</div>
+        <h2>From RTL or spec to verification artifacts</h2>
+        <p class="sub">
+          Verification is where chip schedules go to die. ChipSutra drafts the repetitive,
+          error-prone part — testbench structure, assertions, coverage and triage — and then
+          checks its own work with real tools before you spend review time on it.
+        </p>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>You provide</th><th>ChipSutra produces</th></tr></thead>
+            <tbody>
+              <tr><td>RTL (Verilog / SystemVerilog)</td><td>Layered <b>Pure SV testbench</b> with interface, generator, driver, monitor, scoreboard, env and test</td></tr>
+              <tr><td>A block spec (.md / .txt / .docx / .pdf)</td><td>Spec-derived bench from the port list and numbered requirements — <b>independent of the RTL</b> — plus RTL drafts</td></tr>
+              <tr><td>Existing RTL</td><td><b>SVA assertions</b>, covergroups, checkers / reference models, testplan</td></tr>
+              <tr><td>Coverage report</td><td>Ranked <b>coverage holes</b> and closure-test suggestions</td></tr>
+              <tr><td>Simulation or tool log</td><td><b>Debug analysis</b> with ranked root-cause hypotheses</td></tr>
+              <tr><td>RTL + testbench</td><td>Real <b>Verilator compile + run + VCD</b> you can inspect in the browser</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= HOW IT WORKS ================= -->
+    <section id="how" class="alt">
+      <div class="wrap">
+        <div class="kicker">How it works</div>
+        <h2>Structure from code. Judgement from the model. Proof from the simulator.</h2>
+        <p class="sub">
+          A small local model asked to write a whole testbench in one go will truncate or slip on syntax.
+          ChipSutra doesn’t ask it to. The scaffold is emitted deterministically for <em>any</em> parsed design;
+          the model fills only the narrow parts where it adds value, and lint plus a real simulator decide the rest.
+        </p>
+        <div class="grid g4 steps">
+          <div class="card step"><h3>Intake</h3><p>RTL or a spec port list is parsed. Parameterised widths, typedef ports, multi-clock and inout are admitted; unsupported shapes are refused with a reason.</p></div>
+          <div class="card step"><h3>Classify</h3><p>The design is matched against built-in reference models. The result decides what the bench is allowed to claim — before any text is generated.</p></div>
+          <div class="card step"><h3>Generate</h3><p>Deterministic scaffold, then a narrow model fill for the checker, then lint and mechanical repair (UVM preamble, port names, TLM wiring, SVA clocking).</p></div>
+          <div class="card step"><h3>Prove</h3><p>Verilator compile and run, plus an injected mutant that the bench must catch. The outcome is stamped into a hash-pinned evidence record.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= TRUST ================= -->
+    <section id="trust">
+      <div class="wrap">
+        <div class="kicker">Trust model</div>
+        <h2>Every testbench carries a claim label</h2>
+        <p class="sub">
+          A passing simulation only means something if you know what it was compared against.
+          ChipSutra states that up front, in the UI and on the stored record.
+        </p>
+        <div class="grid g3">
+          <div class="card">
+            <span class="badge golden">Golden</span>
+            <h3>Scored against a reference model</h3>
+            <p>The ports matched a built-in model (counter, FIFO, mux, ALU, AXI-Lite, APB, AXI-Stream, UART/SPI/I²C basics and more). A sim PASS is a functional check, and one injected mutant must fail.</p>
+          </div>
+          <div class="card">
+            <span class="badge unproven">Unproven</span>
+            <h3>Runs, but is not proof</h3>
+            <p>No independent model matched. You get stimulus, X-checks and observed reset values. Bus fabrics like AXI4 bursts, CHI, PCIe, CXL or UCIe are marked “bring your VIP” — no pin-level golden is invented.</p>
+          </div>
+          <div class="card">
+            <span class="badge refuse">Refuse</span>
+            <h3>No bench, with a reason</h3>
+            <p>No port list, VHDL entity, interface/modport ports or unpacked-array ports. ChipSutra returns the reason instead of guessing a testbench.</p>
+          </div>
+        </div>
+        <div class="callout">
+          <b>Not vendor sign-off.</b> A Verilator run is OSS evidence, and the evidence record says so.
+          Sign-off still needs a commercial simulator of record, coverage data and an engineer in the loop.
+          UVM / OVM / VMM output is for a vendor simulator and is never run on Verilator.
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= FEATURES ================= -->
+    <section id="features" class="alt">
+      <div class="wrap">
+        <div class="kicker">Features</div>
+        <h2>One workspace for the verification loop</h2>
+        <p class="sub">Generation is the start. The rest of the loop — simulate, cover, debug, review — lives in the same place.</p>
+        <div class="grid g3">
+          <div class="card"><div class="ico">🧪</div><h3>Testbench generation</h3><p>Layered Pure SV by default, with UVM, OVM and VMM requests handled honestly — real UVM structure for a vendor simulator, and no invented legacy-library VIP.</p></div>
+          <div class="card"><div class="ico">🛡️</div><h3>SVA &amp; formal hints</h3><p>Clocked, labelled properties with reset-aware <code>disable iff</code>, checked against the real DUT ports. SymbiYosys formal flow included (best-effort).</p></div>
+          <div class="card"><div class="ico">📊</div><h3>Coverage closure</h3><p>Parse coverage reports, rank holes, generate closure tests, apply seeds and re-run from the same page. UCIS, IMC, URG and CSV adapters.</p></div>
+          <div class="card"><div class="ico">🔬</div><h3>Real toolchain</h3><p>Verilator lint / compile / run / VCD, seeded regression matrix, Yosys synthesis and equivalence, and an OpenSTA scaffold (experimental).</p></div>
+          <div class="card"><div class="ico">🌊</div><h3>Waveform viewer</h3><p>In-browser VCD viewer with hierarchy, search, zoom and cursors, so a failure is one click from the trace.</p></div>
+          <div class="card"><div class="ico">🧾</div><h3>Evidence record</h3><p>SHA-256 pinned artifacts, simulator provenance, gate results, owned and expiring waivers, and a named human signature.</p></div>
+          <div class="card"><div class="ico">👥</div><h3>Team workflow</h3><p>Workspaces with roles, threaded comments, activity log, notifications and a downloadable GitHub Actions template.</p></div>
+          <div class="card"><div class="ico">🧩</div><h3>Chiplet-era templates</h3><p>Starting points for UCIe, BoW die-to-die links, chiplet power sequencing and root-of-trust — as templates, not full-system benches.</p></div>
+          <div class="card"><div class="ico">🔒</div><h3>Local-first</h3><p>Every model call, simulation and waveform stays on your infrastructure unless you choose to configure a cloud provider.</p></div>
+        </div>
+
+        <div class="grid g2" style="margin-top:22px">
+          <div class="card">
+            <h3>ChipSutra-VLSI, the default local model</h3>
+            <p>Built from open Qwen2.5-Coder weights via Ollama with a verification-specific prompt and few-shots. Pick the size for your hardware:</p>
+            <ul class="tick">
+              <li><code>chipsutra-vlsi:1.5b</code> — about 4 GB RAM, fast drafts</li>
+              <li><code>chipsutra-vlsi:3b</code> — default, about 6 GB RAM</li>
+              <li><code>chipsutra-vlsi:7b</code> — about 10 GB RAM, heavier SVA / UVM</li>
+              <li>Optional Claude or GPT when you supply your own key</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>It learns from your fixes</h3>
+            <p>Failures that get fixed become fail→fix pairs; benches that pass and kill a mutant become exemplars for the next prompt in that workspace. Fine-tuning is gated on real evidence — it is not claimed before the data exists.</p>
+            <ul class="tick">
+              <li>Exemplar memory is live today</li>
+              <li>Engineer feedback and promotion require a mutant kill</li>
+              <li>Training stays on-premises</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= COMPANY ================= -->
+    <section id="company">
+      <div class="wrap">
+        <div class="kicker">Company overview</div>
+        <h2>An Indian design-verification software effort</h2>
+        <p class="sub">
+          ChipSutra is built to make design verification — the largest share of chip-project effort —
+          faster and more accessible for Indian design teams, startups and academic labs,
+          starting from tools anyone can run on a laptop.
+        </p>
+        <div class="grid g2">
+          <div class="card">
+            <h3>What we are</h3>
+            <ul class="tick">
+              <li>An AI verification copilot that sits <b>on top of</b> your simulators and EDA flow</li>
+              <li>Open-source Community Edition, self-hostable with Docker</li>
+              <li>A live hosted app at <a href="https://chipsutra.org/">chipsutra.org</a></li>
+              <li>A custom open-weights model, <a href="https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM">ChipSutra-VLSI</a>, tuned for verification prompts</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>What we are not</h3>
+            <ul class="tick">
+              <li>Not a fab, OSAT or chip manufacturer</li>
+              <li>Not a replacement for licensed Questa, VCS, Xcelium or Jasper</li>
+              <li>Not a “zero-review” generator — engineers stay in the loop</li>
+              <li>Not claiming vendor sign-off from open-source simulation</li>
+            </ul>
+          </div>
+        </div>
+        <div class="grid g3" style="margin-top:18px">
+          <div class="card"><h3>Founder</h3><p>Sri Harsha Duppalli — creator and maintainer of ChipSutra and ChipSutra-VLSI.</p></div>
+          <div class="card"><h3>Stage</h3><p>Community Edition shipped and public. Enterprise edition (vendor-simulator adapters, SSO, on-prem) is on the roadmap, not released.</p></div>
+          <div class="card"><h3>Licence &amp; brand</h3><p>MIT with attribution. “ChipSutra™” is a trademark of Sri Harsha Duppalli; derivative UIs keep “Powered by ChipSutra”.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= ROADMAP ================= -->
+    <section id="roadmap" class="alt">
+      <div class="wrap">
+        <div class="kicker">Roadmap &amp; vision</div>
+        <h2>Prove any block smoke today. Grow toward sign-off-grade evidence.</h2>
+        <p class="sub">The vision: an engineer opens a design, and the first hour of verification setup is already done — with evidence they can audit rather than prose they must trust.</p>
+        <div class="grid g3">
+          <div class="card">
+            <h3>Shipped <span class="tag done">Community</span></h3>
+            <ul class="tick">
+              <li>10 AI modules and zero-key local model</li>
+              <li>Verilator lint, run, VCD and waveform viewer</li>
+              <li>Claim labels, mutation check, evidence record</li>
+              <li>Regression matrix, coverage adapters, CI template</li>
+              <li>Formal (SymbiYosys) and Yosys equivalence</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Next <span class="tag">In progress</span></h3>
+            <ul class="tick">
+              <li>Broader protocol packs and golden DUT coverage</li>
+              <li>Pre-built images so setup skips the build step</li>
+              <li>Stronger CDC / RDC analysis (currently heuristic)</li>
+              <li>Collect fail→fix data toward a justified fine-tune</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Enterprise <span class="tag plan">Planned</span></h3>
+            <ul class="tick">
+              <li>Questa / VCS / Xcelium simulator adapters</li>
+              <li>LSF / SLURM simulator-farm integration</li>
+              <li>SAML / OIDC, audit logs, air-gapped bundles</li>
+              <li>On-prem fine-tuned weights per customer</li>
+            </ul>
+          </div>
+        </div>
+        <p style="margin-top:20px"><a href="https://github.com/sriharshaduppalli/ChipSutra/blob/main/ROADMAP.md">Read the full public roadmap →</a></p>
+      </div>
+    </section>
+
+    <!-- ================= PARTNER ================= -->
+    <section id="partner">
+      <div class="wrap">
+        <div class="kicker">Partner with us</div>
+        <h2>Pilots, partnerships and programme conversations</h2>
+        <p class="sub">
+          We want ChipSutra tested on real designs and in real labs. This page makes no claim of
+          any government scheme approval, grant or endorsement; the product, its documentation and its
+          limits are public so reviewers can check them directly.
+        </p>
+        <div class="grid g4">
+          <div class="card"><h3>Academia &amp; labs</h3><p>Run ChipSutra alongside your EDA lab for coursework and research verification projects.</p></div>
+          <div class="card"><h3>Design startups &amp; MSMEs</h3><p>Pilot the copilot on block-level IP and tell us where the labels or checks fall short.</p></div>
+          <div class="card"><h3>EDA &amp; IP partners</h3><p>Help us build vendor-simulator adapters and validated protocol packs.</p></div>
+          <div class="card"><h3>Programmes &amp; investors</h3><p>Review the public docs, feature matrix and gap analysis, then talk to us about fit.</p></div>
+        </div>
+        <div class="callout">
+          <b>For reviewers:</b>
+          <a href="https://github.com/sriharshaduppalli/ChipSutra/blob/main/docs/SUPPORTED_FEATURES.md">supported vs experimental features</a> ·
+          <a href="https://github.com/sriharshaduppalli/ChipSutra/blob/main/docs/INDUSTRY_EDA_GAPS.md">industry EDA gap analysis</a> ·
+          <a href="https://github.com/sriharshaduppalli/ChipSutra/blob/main/docs/SIGNOFF_EVIDENCE.md">sign-off evidence model</a> ·
+          <a href="https://github.com/sriharshaduppalli/ChipSutra/blob/main/SECURITY.md">security policy</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= DOCS / FAQ ================= -->
+    <section id="docs" class="alt">
+      <div class="wrap">
+        <div class="kicker">Docs &amp; updates</div>
+        <h2>Everything is documented in the open</h2>
+        <div class="grid g4" style="margin:26px 0 36px">
+          <a class="card" href="https://github.com/sriharshaduppalli/ChipSutra#-quick-start"><h3>Quick start</h3><p>Docker Compose or native Windows in minutes.</p></a>
+          <a class="card" href="https://github.com/sriharshaduppalli/ChipSutra/blob/main/SELF_HOST.md"><h3>Self-hosting</h3><p>Production deploy and troubleshooting.</p></a>
+          <a class="card" href="https://github.com/sriharshaduppalli/ChipSutra/blob/main/docs/SUPPORTED_FEATURES.md"><h3>Feature matrix</h3><p>What is supported, experimental or planned.</p></a>
+          <a class="card" href="https://github.com/sriharshaduppalli/ChipSutra/releases"><h3>Releases</h3><p>Changelog and tagged versions.</p></a>
+        </div>
+
+        <h2 style="font-size:1.4rem">Frequently asked questions</h2>
+        <details>
+          <summary>Do I need an API key?</summary>
+          <p>No. The default model runs locally through Ollama. Claude or GPT are optional, if you bring your own key.</p>
+        </details>
+        <details>
+          <summary>Does my RTL leave my machine?</summary>
+          <p>Not in a self-hosted setup. Prompts, simulations and waveforms stay on your infrastructure unless you configure an external model provider.</p>
+        </details>
+        <details>
+          <summary>Does a green simulation mean my design is correct?</summary>
+          <p>Only as far as the claim label says. “Golden” means it was scored against a reference model and caught an injected mutant. “Unproven” means the bench ran but nothing independent checked the function.</p>
+        </details>
+        <details>
+          <summary>Does it replace Questa, VCS or Xcelium?</summary>
+          <p>No. It drafts and checks artifacts on open-source tools and is designed to feed your commercial flow. Vendor-simulator adapters are an Enterprise-roadmap item.</p>
+        </details>
+        <details>
+          <summary>Can I use it commercially?</summary>
+          <p>Yes, under MIT with attribution — keep “Powered by ChipSutra” visible in derivative UIs. For white-label or commercial rebranding, get in touch.</p>
+        </details>
+      </div>
+    </section>
+
+    <!-- ================= CTA ================= -->
+    <section>
+      <div class="wrap">
+        <div class="band">
+          <h2 style="margin-top:0">See what your design actually proves</h2>
+          <p class="sub" style="margin:0 auto">Upload a counter, a FIFO or your own block and read the claim label on the result.</p>
+          <div class="cta">
+            <a class="btn primary" href="https://chipsutra.org/">Launch chipsutra.org →</a>
+            <a class="btn" href="mailto:verification@chipsutra.ai">Contact us</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer id="contact">
+    <div class="wrap">
+      <div class="cols">
+        <div>
+          <a class="brand" href="#top"><img src="assets/logo.svg" alt="" width="26" height="26"><span>ChipSutra<sup>™</sup></span></a>
+          <p style="margin-top:12px;max-width:34ch">AI verification copilot for VLSI. Open source, local-first, made in India.</p>
+        </div>
+        <div>
+          <h4>Product</h4>
+          <ul>
+            <li><a href="https://chipsutra.org/">Live app</a></li>
+            <li><a href="#how">How it works</a></li>
+            <li><a href="#trust">Claim labels</a></li>
+            <li><a href="#roadmap">Roadmap</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Open source</h4>
+          <ul>
+            <li><a href="https://github.com/sriharshaduppalli/ChipSutra">ChipSutra</a></li>
+            <li><a href="https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM">ChipSutra-VLSI model</a></li>
+            <li><a href="https://github.com/sriharshaduppalli/ChipSutra/issues">Issues</a></li>
+            <li><a href="https://github.com/sriharshaduppalli/ChipSutra/blob/main/LICENSE">Licence</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Contact</h4>
+          <ul>
+            <li><a href="mailto:verification@chipsutra.ai">verification@chipsutra.ai</a></li>
+            <li><a href="https://chipsutra.org/">chipsutra.org</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="legal">
+        © <span id="yr">2026</span> Sri Harsha Duppalli. ChipSutra™ is a trademark of Sri Harsha Duppalli.
+        Software released under MIT with attribution — derivative UIs must keep “Powered by ChipSutra”.
+        Other product names are trademarks of their respective owners; no affiliation or endorsement is implied.
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var btn = document.getElementById("menuBtn");
+      var list = document.getElementById("navlinks");
+      btn.addEventListener("click", function () {
+        var open = list.classList.toggle("open");
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+      list.addEventListener("click", function (e) {
+        if (e.target.tagName === "A") {
+          list.classList.remove("open");
+          btn.setAttribute("aria-expanded", "false");
+        }
+      });
+      document.getElementById("yr").textContent = new Date().getFullYear();
+    })();
+  </script>
+</body>
+</html>
