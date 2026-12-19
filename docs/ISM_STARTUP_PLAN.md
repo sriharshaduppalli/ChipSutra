@@ -26,6 +26,32 @@ Pillars 1–4 on the ISM portal ([PIB 2351746](https://www.pib.gov.in/PressRelea
 Source: [Semicon 2.0 gazette, 31 Aug 2026](https://portal.ism.gov.in/documents/Gazette_Notification_Semicon_2.0.pdf), §3.1–3.3.
 Pillar 5 (R&D) and Pillar 6 (Talent) guidelines are listed on the portal as "updating soon".
 
+**Cross-checked on ISM's own site** ([ism.gov.in/schemes/semicon2.0](https://www.ism.gov.in/schemes/semicon2.0/),
+last updated 18 Dec 2026; homepage banner: "Applications are invited under Pillar 1, 2, 3 & 4"). It confirms the
+table above and adds these details:
+
+- **Fee:** ₹10,000 + GST per Pillar 1 application. For Cat 2 and Cat 3 the registration fee is the same ₹10,000
+  and is adjusted against the first application. The page lists no separate registration fee for Cat 1. Application steps are
+  Registration → Proposal with a Detailed Project Report → Fee → Appraisal, with support released over six years.
+- **Design Infrastructure Support (Cat 2):** the EDA-tools grid and multi-project wafer access go to Indian
+  academic institutions and *eligible startups and MSMEs*; IP cores, Compute Sub-System and post-silicon
+  validation go to *all* eligible applicants.
+- **Companies that are not startups or MSMEs** get **royalty financing** (5% of net revenue until 1.5× the support
+  is recovered) or equity co-investment instead of seed.
+- **Exit terms:** seed or equity route, the higher of seed plus market value of government equity, or 1.5× total
+  support. Royalty route, 1.5× if you exit within four years of the last disbursement, 2× after that.
+- **Cat 3** is open only to applicants already eligible under Cat 1 or Cat 2, so the Cat 2 application comes first.
+- **Cat 2 conditions:** IP rights and all associated design and development files stay in India; the applicant
+  may also use the separate Research, Development and Innovation (RDI) Scheme.
+- **Pillars 5 and 6:** fee "will be notified soon"; separate guidelines to follow. Pillar 6 applicants are Indian
+  academic institutions, R&D organisations, scientific societies and training institutions, not companies.
+- **Help desk:** helpdesk@ism.gov.in.
+
+The guideline PDFs are hosted on a CDN that blocked scripted downloads, so the full Pillar 1 guidelines were
+**not** read for this update. Download them in a browser from the
+[ISM guidelines page](https://www.ism.gov.in/notifications/guidelines/semicon2) and have the CA read eligible
+costs and milestone rules.
+
 Three changes from the old DLI matter most for ChipSutra:
 
 1. **Advance, not reimbursement.** Seed money is released against milestones up front, so a small team can
@@ -204,7 +230,7 @@ compute and IPR should be costed under the published heads once the Design guide
 
 1. Register the company on [portal.ism.gov.in](https://portal.ism.gov.in/submit-application) (registration only; do not submit).
 2. Download the **Pillar 1 Design guidelines (15 Dec 2026)** and have the CA read eligible-cost heads and milestone rules.
-3. Email ISM and C-DAC the §2 eligibility question, using the templates in
+3. Email ISM (helpdesk@ism.gov.in) and C-DAC the §2 eligibility question, using the templates in
    [INDIA_SEMICONDUCTOR_FUNDING.md §7](./INDIA_SEMICONDUCTOR_FUNDING.md#7-email-templates-short).
 4. Start incorporation and the IP assignment deed.
 5. Merge the open repository PRs and tag the first release, so the public repo looks like what it is: a
@@ -220,4 +246,7 @@ compute and IPR should be costed under the published heads once the Design guide
 | Pillar 1 launch, applications live (PIB, 18 Dec 2026) | https://www.pib.gov.in/PressReleasePage.aspx?PRID=2351746 |
 | Design pillar provisions (PIB, 19 Dec 2026) | https://www.pib.gov.in/PressReleasePage.aspx?PRID=2351749 |
 | ISM application portal | https://portal.ism.gov.in/submit-application |
+| ISM Semicon 2.0 scheme page (pillars, categories, fees; last updated 18 Dec 2026) | https://www.ism.gov.in/schemes/semicon2.0/ |
+| ISM Semicon 2.0 guidelines and gazette downloads | https://www.ism.gov.in/notifications/guidelines/semicon2 , https://www.ism.gov.in/notifications/gazette-notification/semicon2 |
+| ISM help desk | helpdesk@ism.gov.in |
 | Guidelines for Pillars 2–4 (16 Sep 2026) — for format only; ChipSutra does not apply there | https://portal.ism.gov.in/documents/Guideline-document_Semicon_2.0.pdf |
