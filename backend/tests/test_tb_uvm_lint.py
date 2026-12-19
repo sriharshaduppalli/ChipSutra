@@ -1,7 +1,12 @@
 """UVM TB lint — fake APIs and missing boilerplate."""
 from rtl_ports import extract_modules
 from tb_lint import choose_testbench_output
-from tb_uvm_lint import lint_uvm_tb, repair_uvm_hints, repair_uvm_tb
+from tb_uvm_lint import (
+    ensure_uvm_preamble,
+    lint_uvm_tb,
+    repair_uvm_hints,
+    repair_uvm_tb,
+)
 from tb_uvm_skeleton import render_uvm_smoke_tb
 
 FAKE_UVM = """
@@ -604,5 +609,72 @@ def test_uvm_if_width_mismatch_falls_back_to_skeleton():
     )
     assert engine in ("llm_repaired", "skeleton_fallback")
     assert "logic [7:0] a" in out
+
+
+def test_ensure_uvm_preamble_always_adds_import_and_macros():
+    bare = """
+class my_driver extends uvm_driver #(txn);
+  `uvm_component_utils(my_driver)
+  function new(string name, uvm_component parent);
+    super.new(name, parent);
+  endfunction
+endclass
+module tb;
+  initial run_test();
+endmodule
+"""
+    out = ensure_uvm_preamble(bare)
+    assert out.index("import uvm_pkg") < out.index("class my_driver")
+    assert 'include "uvm_macros.svh"' in out
+    # Idempotent
+    assert ensure_uvm_preamble(out).count("import uvm_pkg") == 1
+    ok, issues = lint_uvm_tb(out)
+    assert "uvm_missing_import" not in issues
+    assert "uvm_missing_macros" not in issues
+
+
+def test_choose_testbench_restores_preamble_when_llm_omits_it():
+    rtl = """
+module counter_en (
+  input wire clk, input wire rst_n, input wire enable, output reg [3:0] count
+);
+endmodule
+"""
+    mods = extract_modules(rtl)
+    no_preamble = """
+class counter_en_item extends uvm_sequence_item;
+  `uvm_object_utils(counter_en_item)
+  function new(string name="counter_en_item"); super.new(name); endfunction
+endclass
+class counter_en_test extends uvm_test;
+  `uvm_component_utils(counter_en_test)
+  function new(string name, uvm_component parent); super.new(name, parent); endfunction
+endclass
+interface counter_en_if(input logic clk);
+  logic rst_n, enable; logic [3:0] count;
+endinterface
+module counter_en_tb;
+  logic clk; counter_en_if vif(clk);
+  counter_en dut(.clk(clk), .rst_n(vif.rst_n), .enable(vif.enable), .count(vif.count));
+  initial begin
+    uvm_config_db#(virtual counter_en_if)::set(null, "*", "vif", vif);
+    run_test("counter_en_test");
+  end
+endmodule
+"""
+    out, engine, issues = choose_testbench_output(
+        no_preamble,
+        skeleton=render_uvm_smoke_tb(mods[0]),
+        dut_name="counter_en",
+        force_uvm=True,
+        port_specs=mods[0]["ports"],
+    )
+    assert "import uvm_pkg" in out
+    assert 'include "uvm_macros.svh"' in out
+    assert "uvm_missing_import" not in (issues or []) or engine in (
+        "llm",
+        "llm_repaired",
+        "skeleton_fallback",
+    )
 
 

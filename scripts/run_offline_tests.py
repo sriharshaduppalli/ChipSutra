@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Run the offline backend suite (no live Mongo/Ollama/EDA tools required).
+"""Run the backend suite the way CI should run it: everything, minus services.
 
-Shared by CI and scripts/validate-community.*. Suites that do not exist yet are
-reported and skipped rather than failing the run, so adding a planned test file
-is never a breaking change for the pipeline.
+Previously this script carried a hardcoded list of 24 test files out of 82. CI
+therefore reported green while ~460 tests never ran — including the sandbox, the
+durable job layer, the coverage parser, the org/billing model, and the sign-off
+evidence record. A green build said nothing about the code that matters most.
+
+Now it discovers the whole `tests/` directory. Files that need a running API are
+excluded by `tests/conftest.py` via LIVE_SERVER_FILES, which is the single place
+that policy lives.
+
+Anything that cannot run on a clean machine goes in EXCLUDE with a reason, so the
+list stays short and auditable rather than becoming another silent filter.
 """
 from __future__ import annotations
 
@@ -13,68 +21,58 @@ import sys
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
+TESTS = BACKEND / "tests"
 
-# Fully offline suites.
-SUITES = [
-    "tests/test_credibility_targets.py",
-    "tests/test_eda_industry.py",
-    "tests/test_coverage_industry.py",
-    "tests/test_fst_cdc.py",
-    "tests/test_rag_vector_golden.py",
-    "tests/test_rag_and_golden.py",
-    "tests/test_rtl_ports_and_feedback.py",
-    "tests/test_wiring.py",
-    "tests/test_closed_loop.py",
-    "tests/test_evidence_pack.py",
-    "tests/test_spec_debug.py",
-    "tests/test_dv_mutation.py",
-    "tests/test_ollama_runtime.py",
-    "tests/test_ci_review.py",
-    "tests/test_formal_pack.py",
-    "tests/test_sim_adapter.py",
-    "tests/test_opensta_demo.py",
-    "tests/test_scale_emit.py",
-    "tests/test_signoff.py",
-    "tests/test_sva_lint.py",
-    "tests/test_fcov_lint.py",
-    "tests/test_asfigo_bridge.py",
-    "tests/test_asfigo_packs.py",
-    "tests/test_fpga_lint.py",
-]
-
-# Mixed suite: only the checks that need no services. `fresh_clone` is excluded
-# because it clones the public remote, so it tests GitHub rather than this tree.
-LEGACY_SUITE = "tests/test_iteration_5.py"
-LEGACY_FILTER = (
-    "(docker_compose or env_example or requirements or readme "
-    "or available_providers or stream_chat) and not fresh_clone"
-)
+# Excluded with a reason. Keep this list short; a growing list means CI is
+# quietly not testing the product.
+#
+# Live-server files (backend_test.py, test_iteration_2..5) are NOT listed here:
+# tests/conftest.py already skips them when REACT_APP_BACKEND_URL is unset, and
+# that is the single place that policy should live. Duplicating it here would
+# create two sources of truth that drift.
+EXCLUDE: set[str] = set()
 
 
 def run(args: list[str]) -> int:
     print(f"\n$ pytest {' '.join(args)}", flush=True)
     env = dict(os.environ)
-    env.setdefault("MONGO_URL", "mongodb://localhost:27017")
-    env.setdefault("DB_NAME", "chipsutra_ci")
-    return subprocess.run([sys.executable, "-m", "pytest", *args], cwd=BACKEND, env=env).returncode
+    # Force a local URI so a developer Atlas `MONGO_URL` in the shell / .env cannot
+    # block collection on DNS SRV lookups or bill a remote cluster during unit CI.
+    env["MONGO_URL"] = "mongodb://localhost:27017"
+    env["DB_NAME"] = "chipsutra_ci"
+    # A unit run must not require a live model or API. Tests that need them skip
+    # themselves; clearing these here makes that explicit rather than accidental.
+    env.pop("REACT_APP_BACKEND_URL", None)
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", *args], cwd=BACKEND, env=env
+    ).returncode
+
+
+def discover() -> list[str]:
+    """Every test module under tests/, as paths relative to backend/."""
+    if not TESTS.is_dir():
+        return []
+    out = []
+    for p in sorted(TESTS.glob("test_*.py")):
+        out.append(f"tests/{p.name}")
+    return out
 
 
 def main() -> int:
-    present = [s for s in SUITES if (BACKEND / s).exists()]
-    missing = [s for s in SUITES if s not in present]
-    if missing:
-        print("Skipping absent suites: " + ", ".join(missing))
-    if not present:
-        print("No offline suites found — nothing to run.")
+    files = discover()
+    if not files:
+        print("No test modules found under backend/tests — nothing to run.")
         return 1
 
-    rc = run(["-n", "0", "-q", *present])
-    if rc != 0:
-        return rc
+    print(f"Discovered {len(files)} test modules under backend/tests")
 
-    if (BACKEND / LEGACY_SUITE).exists():
-        rc = run(["-n", "0", "-q", LEGACY_SUITE, "-k", LEGACY_FILTER])
-    return rc
+    args = ["-n", "0", "-q"]
+    for item in sorted(EXCLUDE):
+        print(f"  deselected: {item}")
+        args += ["--deselect", item]
+    args += files
+
+    return run(args)
 
 
 if __name__ == "__main__":

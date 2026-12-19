@@ -71,6 +71,45 @@ def test_require_sandbox_raises_when_required_and_absent(monkeypatch):
         require_sandbox()
 
 
+def test_require_sandbox_raises_when_sandbox_does_not_work(monkeypatch):
+    """"Required" must mean working, not merely installed.
+
+    A bwrap binary that cannot set up a namespace is worse than none: it fails
+    later with an error naming the tool rather than the sandbox.
+    """
+    import dv_sandbox
+
+    monkeypatch.setenv("CHIPSUTRA_SANDBOX", "native")
+    monkeypatch.setenv("CHIPSUTRA_REQUIRE_SANDBOX", "1")
+    monkeypatch.setattr(
+        dv_sandbox, "sandbox_selftest",
+        lambda mode=None: {"ok": False, "mode": "native", "reason": "probe failed: EPERM"},
+    )
+    with pytest.raises(SandboxUnavailable) as exc:
+        dv_sandbox.require_sandbox()
+    assert "does not work" in str(exc.value) or "EPERM" in str(exc.value)
+
+
+def test_selftest_is_cached_between_calls(monkeypatch):
+    """The probe runs once; a build loop must not pay for it per call."""
+    import dv_sandbox
+
+    dv_sandbox.reset_selftest()
+    calls = {"n": 0}
+    real = dv_sandbox.subprocess.run
+
+    def counting(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+
+    monkeypatch.setattr(dv_sandbox.subprocess, "run", counting)
+    first = dv_sandbox.sandbox_selftest("native")
+    second = dv_sandbox.sandbox_selftest("native")
+    assert first == second
+    assert calls["n"] <= 1, "probe ran more than once"
+    dv_sandbox.reset_selftest()
+
+
 def test_require_sandbox_allows_opt_out(monkeypatch):
     monkeypatch.setenv("CHIPSUTRA_SANDBOX", "off")
     monkeypatch.delenv("CHIPSUTRA_REQUIRE_SANDBOX", raising=False)
@@ -78,6 +117,46 @@ def test_require_sandbox_allows_opt_out(monkeypatch):
 
 
 # ---------------- command wrapping ----------------
+def test_tmpfs_is_mounted_before_the_workdir(monkeypatch):
+    """Mount order is load-bearing, not cosmetic.
+
+    bwrap applies mounts in order and a later mount shadows an earlier one.
+    `tempfile.TemporaryDirectory()` lives under /tmp on Linux, so mounting
+    `--tmpfs /tmp` after binding the work dir hid it and every sandboxed build
+    failed with:
+
+        bwrap: Can't chdir to /tmp/...: No such file or directory
+
+    Windows dev never caught it because its temp dir is /mnt/c/... .
+    """
+    monkeypatch.delenv("CHIPSUTRA_SANDBOX", raising=False)
+    w = wrap_command("/tmp/work", ["true"], mode="native")
+    argv = [str(c) for c in w["argv"]]  # type: ignore[arg-type]
+    tmpfs_at = argv.index("--tmpfs")
+    bind_at = argv.index("--bind")
+    assert tmpfs_at < bind_at, (
+        "--tmpfs /tmp must come before --bind <workdir>, otherwise it shadows "
+        f"the work dir: {' '.join(argv)}"
+    )
+
+
+def test_workdir_is_bound_and_chdir_target(monkeypatch):
+    monkeypatch.delenv("CHIPSUTRA_SANDBOX", raising=False)
+    w = wrap_command("/tmp/work", ["true"], mode="native")
+    argv = [str(c) for c in w["argv"]]  # type: ignore[arg-type]
+    assert "--chdir" in argv
+    assert argv[argv.index("--chdir") + 1] == "/tmp/work"
+    # The same path is bound, so the chdir target exists inside the namespace.
+    assert "/tmp/work" in argv[argv.index("--bind") : argv.index("--bind") + 3]
+
+
+def test_unprivileged_uid_is_applied(monkeypatch):
+    monkeypatch.delenv("CHIPSUTRA_SANDBOX", raising=False)
+    w = wrap_command("/tmp/work", ["true"], mode="native")
+    argv = [str(c) for c in w["argv"]]  # type: ignore[arg-type]
+    assert argv[argv.index("--uid") + 1] == "65534"
+
+
 def test_wrap_without_sandbox_still_applies_rlimits(monkeypatch):
     """No isolation must not mean no resource limits — where a POSIX shell exists."""
     monkeypatch.setenv("CHIPSUTRA_SANDBOX", "off")

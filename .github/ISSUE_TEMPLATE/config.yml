@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/sriharshaduppalli/ChipSutra/security/policy
+    about: Please report vulnerabilities privately, not as a public issue.
+  - name: Enterprise, pilots and partnerships
+    url: mailto:verification@chipsutra.ai
+    about: On-prem deployment, support contracts, academic labs and programme enquiries.

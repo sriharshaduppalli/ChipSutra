@@ -1,7 +1,7 @@
 # ChipSutra — India semiconductor schemes: where money and access actually come from
 
 **Audience:** founders / CA / counsel. Not a grant application.  
-**As of:** 26 September 2026. Re-read live guidelines before paying any fee or filing a DPR.  
+**As of:** 26 September 2026, with a status update on **19 December 2026**: Semicon 2.0 Pillar 1 (Design) guidelines are published and applications are live (see §3.3). Operating plan: [ISM_STARTUP_PLAN.md](./ISM_STARTUP_PLAN.md). Re-read live guidelines before paying any fee or filing a DPR.  
 **Product fact:** ChipSutra is an **AI verification copilot and Indian design-IP stack** (ChipSutra-VLSI + protocol packs + OSS DV loop). It is **not** a fab, OSAT, SPECS component factory, or a replacement for licensed Questa/VCS/Jasper.
 
 **The honest filter:** most ISM money is for **chips, IP cores, and manufacturing**. ChipSutra gets cash only if MeitY / ISM / C-DAC accept the product as **semiconductor design IP or semiconductor-linked design**. Until that is confirmed in writing, treat **ChipIN / C2S (access + talent)** as the path you can execute now, and **P-DLI / Semicon 2.0 Design** as a prepared application, not a cheque.
@@ -102,7 +102,17 @@ PIB context (do not treat as your eligibility): [DLI / ChipIN usage note, Jan 20
 
 ---
 
-### 3.3 Semicon 2.0 / ISM 2.0 — the live fiscal umbrella (guidelines still dropping)
+### 3.3 Semicon 2.0 / ISM 2.0 — the live fiscal umbrella
+
+> **Update, 19 Dec 2026.** Pillar 1 (Design) guidelines (dated 15 Dec) were launched on **18 Dec 2026** and
+> applications for Pillars 1–4 are **live** on [portal.ism.gov.in](https://portal.ism.gov.in/submit-application)
+> ([PIB 2351746](https://www.pib.gov.in/PressReleasePage.aspx?PRID=2351746)). Confirmed terms from the gazette:
+> Cat 2 seed = milestone-linked **advance** of 50% of project cost or ₹15 Cr (lower), plus equity co-investment
+> alongside VC/PE; Cat 3 DLI = **9% of net sales** for 5 years, ₹30 Cr per application / ₹120 Cr per company,
+> for products first launched after 31 Aug 2026. Pillar 5 (R&D) and Pillar 6 (Talent) guidelines are still
+> "updating soon". The ₹15 Cr figure below is now gazetted, but it is still a **ceiling, not an approval**,
+> and ChipSutra's fit as "semiconductor IP" must be confirmed in writing — see
+> [ISM_STARTUP_PLAN.md §2](./ISM_STARTUP_PLAN.md#2-the-honest-fit-chipsutra-is-not-semiconductor-ip-today).
 
 **What was notified:** MeitY **Semicon 2.0** — Scheme for Development of Semiconductor Design and Manufacturing Ecosystem in India, **31 August 2026**. Six pillars, ten categories. Application window **initially three years**. Project duration **up to six years**. **ISM is the nodal agency**; design/deployment may be implemented **with C-DAC**. Category-wise **detailed guidelines** (and C-DAC RFPs for strategic design, plus separate R&D/talent guidelines) were described as **to be issued separately**.
 
@@ -250,9 +260,9 @@ Product work that **helps appraisal** (already on the Community roadmap): publis
 ## 9. Bottom line
 
 1. **You cannot “draw down ISM investment” from this repo today.** You can **apply for ChipIN EDA**, **run C2S pilots**, and **prepare a Design-IP DPR**.  
-2. **Confirm with C-DAC** whether legacy DLI is still open; assume **Semicon 2.0 ISM portal + guidelines** are the 2026–29 cash path.  
+2. **Semicon 2.0 is now the cash path**: the ISM portal and Pillar 1 guidelines are live (18 Dec 2026). Confirm with ISM / C-DAC in writing whether ChipSutra's product qualifies as semiconductor IP before drafting a DPR.  
 3. **Improve the company** (Indian Pvt Ltd, DPIIT, Udyam, IP assignment, live honest demo, two institutional letters) **before** the product wishlist.  
 4. Frame ChipSutra as **Indian verification IP on top of ChipIN**, never as a national EDA replacement or a fab applicant.  
 5. Have a **CA** sign eligible-spend and domestic-ownership memos. A wrong P-DLI filing wastes the ₹10,000 fee and the appraisal queue.
 
-When ISM publishes Semicon 2.0 category guidelines, update this file with the portal URL and the exact Design / Talent forms — do not keep using press-reported ₹15 crore figures as if they were an approval.
+Design guidelines and the portal are now live (portal URL above). When the **Talent (Pillar 6)** and **R&D (Pillar 5)** guidelines publish, update this file with their forms. Never present the ₹15 crore ceiling as an approval.

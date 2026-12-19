@@ -153,6 +153,14 @@ STA liberty (demo `.lib` vs Sky130): **[docs/STA_LIBERTY.md](./docs/STA_LIBERTY.
 - Use MongoDB with authentication + backups.
 - Rotate `JWT_SECRET` and `ADMIN_PASSWORD` on first run.
 - Behind a proxy, X-Forwarded-For is auto-honored for rate limits.
+- **Storage and database size.** MongoDB keeps small metadata; waveforms, logs and large uploads go to
+  object storage (`storage_policy.py`). On one host the default local disk is fine. With a second API or
+  worker host, set `STORAGE_MODE=s3` and point it at MinIO, AWS S3 (Mumbai) or R2; see
+  `backend/.env.production.example`. Back up the bucket and MongoDB together.
+- Simulation waveforms over `CHIPSUTRA_MAX_WAVEFORM_MB` (default 64) are not stored, with a warning in the run log.
+- Deleting a file or project now removes its stored blobs, except files that a generation or simulation
+  still references (sign-off evidence must stay re-verifiable). Old run rows are only pruned if you set
+  `CHIPSUTRA_RUN_HISTORY_KEEP`.
 - For real formal proofs, build Yosys ≥ 0.35 from source (Debian 12's 0.23 is version-mismatched with latest SBY).
 
 ## 9. Troubleshooting

@@ -41,6 +41,12 @@ jobs:
       - name: Guard against line-number corruption in sources
         run: python scripts/check_source_sanity.py
 
+      - name: Guard against tracked scratch logs or secrets
+        run: python scripts/check_no_debris.py
+
+      - name: Guard against stale docs/RULES.md catalogue
+        run: python scripts/gen_rules_doc.py --check
+
       - name: Offline backend test suite
         run: python scripts/run_offline_tests.py
 

@@ -2,6 +2,8 @@
 from pathlib import Path
 import re
 
+import pytest
+
 from dv_verify import verify_testbench
 from rtl_ports import extract_modules
 from tb_class_lint import repair_class_sv_tb
@@ -10,7 +12,11 @@ from tb_skeleton import classify_ports, detect_mux_model, render_class_sv_tb
 
 ROOT = Path(__file__).resolve().parents[1]
 DUT = (ROOT / "scripts" / "eval_suite" / "duts" / "mux_4to1.sv").read_text(encoding="utf-8")
-BROKEN = (ROOT / "storage" / "sim_mux_4to1" / "mux_4to1_broken_tb.sv").read_text(
+# Committed fixture, not a generated artifact. This used to read
+# backend/storage/sim_mux_4to1/mux_4to1_broken_tb.sv, which is gitignored: it
+# existed on the machine that generated it and nowhere else, so in a clean clone
+# the read raised at *collection* time and took down the entire test run.
+BROKEN = (ROOT / "tests" / "fixtures" / "mux_4to1_broken_tb.sv").read_text(
     encoding="utf-8"
 )
 
@@ -57,11 +63,18 @@ def test_skeleton_mux_has_real_check():
 
 
 def test_repaired_mux_sim_pass():
+    from dv_verify import verilator_bin
+
+    if not verilator_bin():
+        pytest.skip("verilator not installed")
+
     mod = extract_modules(DUT)[0]
     fixed = repair_class_sv_tb(
         BROKEN, port_specs=mod["ports"], dut_name=mod["name"], clk_name="clk"
     )
     r = verify_testbench(
-        [("mux_4to1.sv", DUT)], fixed, tb_name="mux_4to1_tb.sv", mode="run"
+        [("mux_4to1.sv", DUT)], fixed, tb_name="mux_4to1_tb.sv", mode="run", sandbox="none"
     )
+    if r.get("skipped"):
+        pytest.skip(f"verification skipped: {r.get('reason')}")
     assert r.get("sim_pass") is True, r.get("sim_log") or r.get("log")

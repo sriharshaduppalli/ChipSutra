@@ -62,8 +62,8 @@ function Protected({ children }) {
 
 function AppRouter() {
   const location = useLocation();
-  // Synchronously handle OAuth callback (hash contains session_id or gtoken) BEFORE rendering protected routes
-  if (location.hash?.includes("session_id=") || location.hash?.includes("gtoken=")) {
+  // Synchronously handle OAuth callback (hash contains session_id, gcode, or gtoken) BEFORE rendering protected routes
+  if (location.hash?.includes("session_id=") || location.hash?.includes("gcode=") || location.hash?.includes("gtoken=")) {
     return <AuthCallback />;
   }
   return (
