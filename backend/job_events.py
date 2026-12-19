@@ -30,8 +30,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+import os
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional
+
+from core.timeutil import now_iso as _now
 
 # Terminal event types — a tail stops once it sees one of these.
 TERMINAL_TYPES = frozenset({"done", "error", "cancelled"})
@@ -40,10 +43,8 @@ TERMINAL_TYPES = frozenset({"done", "error", "cancelled"})
 POLL_INTERVAL_S = 0.25
 # Give up tailing after this long with no new events and no terminal marker.
 IDLE_TIMEOUT_S = 900.0
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+# Retain durable SSE event rows for 7 days by default (MongoDB TTL index on `expires_at`).
+EVENT_RETENTION_DAYS = max(1, int(os.environ.get("CHIPSUTRA_EVENT_RETENTION_DAYS", "7")))
 
 
 def _as_event(raw: Any) -> Optional[Dict[str, Any]]:
@@ -70,15 +71,17 @@ def format_sse(event: Dict[str, Any]) -> str:
 
 
 async def append_event(db, gen_id: str, event: Dict[str, Any], *, seq: int) -> None:
-    """Persist one event. Never raises into the generate loop."""
+    """Persist one event with a BSON UTC `expires_at` date for MongoDB TTL cleanup."""
     try:
+        now_dt = datetime.now(timezone.utc)
         await db.generation_events.insert_one(
             {
                 "generation_id": gen_id,
                 "seq": int(seq),
                 "event": event,
                 "type": event.get("type"),
-                "created_at": _now(),
+                "created_at": now_dt.isoformat(),
+                "expires_at": now_dt + timedelta(days=EVENT_RETENTION_DAYS),
             }
         )
     except Exception:

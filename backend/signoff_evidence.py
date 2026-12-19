@@ -553,24 +553,63 @@ def restate_waivers(
     return out
 
 
+_CRYPTO_SIG_KEYS = ("scheme", "public_key", "signed_digest", "ed25519_sig")
+
+
+def _ed25519_keypair_from_secret(secret: str):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    seed = hashlib.sha256(f"chipsutra-signoff-ed25519:v1:{secret}".encode("utf-8")).digest()
+    priv = Ed25519PrivateKey.from_private_bytes(seed)
+    pub_hex = priv.public_key().public_bytes_raw().hex()
+    return priv, pub_hex
+
+
+def signoff_public_key_hex(secret: str) -> str:
+    """Deterministic Ed25519 public key (hex) derived from `secret` for external verifiers."""
+    _, pub_hex = _ed25519_keypair_from_secret(secret)
+    return pub_hex
+
+
 def sign_record(
     record: Dict[str, Any],
     *,
     signed_by: str,
     signed_at: Optional[str] = None,
     note: str = "",
+    signer_user_id: Optional[str] = None,
+    signer_email: Optional[str] = None,
+    signing_secret: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Attach a human acceptance and re-stamp the content hash.
+    """Attach a human acceptance (+ optional Ed25519 attestation) and re-stamp the content hash.
 
     The signature is part of the record content, so it must be applied before
     the record is frozen. Signing after a record was stamped invalidates it.
     """
     out = dict(record or {})
-    out["signature"] = {
+    sig_obj: Dict[str, Any] = {
         "signed_by": (signed_by or "").strip(),
         "signed_at": signed_at or datetime.now(timezone.utc).isoformat(),
         "note": (note or "").strip(),
     }
+    if signer_user_id:
+        sig_obj["signer_user_id"] = str(signer_user_id)
+    if signer_email:
+        sig_obj["signer_email"] = str(signer_email).strip().lower()
+    out["signature"] = sig_obj
+
+    if signing_secret and signing_secret.strip():
+        priv, pub_hex = _ed25519_keypair_from_secret(signing_secret.strip())
+        signed_digest = sha256_doc(out, drop=("record_id",))
+        ed_sig = priv.sign(signed_digest.encode("ascii")).hex()
+        out["signature"] = {
+            **sig_obj,
+            "scheme": "ed25519",
+            "public_key": pub_hex,
+            "signed_digest": signed_digest,
+            "ed25519_sig": ed_sig,
+        }
+
     out["record_id"] = "sha256:" + sha256_doc(out, drop=("record_id",))
     return out
 
@@ -578,8 +617,12 @@ def sign_record(
 # --------------------------------------------------------------------------
 # integrity
 # --------------------------------------------------------------------------
-def verify_record(record: Dict[str, Any]) -> Dict[str, Any]:
-    """Recompute the content hash and check artifacts are still consistent."""
+def verify_record(
+    record: Dict[str, Any],
+    *,
+    expected_public_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Recompute the content hash, artifact digest, and optional Ed25519 signature."""
     problems: List[str] = []
     stored = str((record or {}).get("record_id") or "")
     recomputed = "sha256:" + sha256_doc(record or {}, drop=("record_id",))
@@ -600,14 +643,40 @@ def verify_record(record: Dict[str, Any]) -> Dict[str, Any]:
     if not is_commercial_simulator(engine) and sim.get("is_tool_of_record"):
         problems.append(f"{engine} cannot be the tool of record")
 
+    sig_meta = (record or {}).get("signature") or {}
+    crypto_verified: Optional[bool] = None
+    if sig_meta.get("scheme") == "ed25519" or sig_meta.get("ed25519_sig"):
+        crypto_verified = False
+        try:
+            from cryptography.exceptions import InvalidSignature
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+            pub_hex = str(sig_meta.get("public_key") or "")
+            sig_hex = str(sig_meta.get("ed25519_sig") or "")
+            claimed_digest = str(sig_meta.get("signed_digest") or "")
+            stripped_sig = {k: v for k, v in sig_meta.items() if k not in _CRYPTO_SIG_KEYS}
+            unsigned_view = {**(record or {}), "signature": stripped_sig}
+            recomputed_sig_digest = sha256_doc(unsigned_view, drop=("record_id",))
+            if expected_public_key and pub_hex != expected_public_key:
+                problems.append("Ed25519 public key does not match trusted authority key")
+            elif recomputed_sig_digest != claimed_digest:
+                problems.append("Ed25519 signed_digest mismatch — signed payload was altered")
+            else:
+                pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub_hex))
+                pub.verify(bytes.fromhex(sig_hex), recomputed_sig_digest.encode("ascii"))
+                crypto_verified = True
+        except (ValueError, InvalidSignature, Exception):
+            problems.append("Ed25519 cryptographic signature verification failed")
+
     decision = (record or {}).get("decision") or {}
-    if decision.get("status") == "PASS" and not (record or {}).get("signature", {}).get("signed_by"):
+    if decision.get("status") == "PASS" and not sig_meta.get("signed_by"):
         problems.append("PASS record is unsigned — no human has accepted it")
 
     return {
         "ok": not problems,
         "record_id": stored,
         "recomputed_id": recomputed,
+        "crypto_verified": crypto_verified,
         "problems": problems,
     }
 

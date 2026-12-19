@@ -82,6 +82,38 @@ def _dut_port_widths(port_specs: Optional[Sequence[dict]]) -> Dict[str, int]:
     return out
 
 
+_UVM_PREAMBLE = 'import uvm_pkg::*;\n`include "uvm_macros.svh"\n'
+
+
+def ensure_uvm_preamble(sv: str) -> str:
+    """Always put import uvm_pkg + uvm_macros before classes/modules.
+
+    Small models often omit the preamble or extract_sv strips it. Missing either
+    is a hard compile fail on every commercial simulator — fix mechanically.
+    """
+    body = (sv or "").lstrip()
+    if not body:
+        return body
+    has_import = bool(re.search(r"\bimport\s+uvm_pkg\s*::\s*\*\s*;", body, re.I))
+    has_macros = bool(
+        re.search(r'`\s*include\s+"uvm_macros\.svh"', body, re.I)
+        or re.search(r"`\s*include\s+'uvm_macros\.svh'", body, re.I)
+    )
+    if has_import and has_macros:
+        return body
+    # Drop partial/broken preamble lines so we do not double-insert.
+    lines = body.splitlines()
+    kept: List[str] = []
+    for ln in lines:
+        if re.search(r"\bimport\s+uvm_pkg\b", ln, re.I):
+            continue
+        if re.search(r'`\s*include\s+[\'"]uvm_macros\.svh[\'"]', ln, re.I):
+            continue
+        kept.append(ln)
+    rest = "\n".join(kept).lstrip()
+    return _UVM_PREAMBLE + rest
+
+
 def lint_uvm_tb(
     sv: str,
     port_specs: Optional[Sequence[dict]] = None,
@@ -117,6 +149,13 @@ def lint_uvm_tb(
         or issues
     )
     if looks_uvm:
+        if not re.search(r"\bimport\s+uvm_pkg\s*::\s*\*\s*;", sv, re.I):
+            issues.append("uvm_missing_import")
+        if not (
+            re.search(r'`\s*include\s+"uvm_macros\.svh"', sv, re.I)
+            or re.search(r"`\s*include\s+'uvm_macros\.svh'", sv, re.I)
+        ):
+            issues.append("uvm_missing_macros")
         if not _HAS_CONFIG_DB.search(sv):
             issues.append("uvm_missing_config_db")
         if not _HAS_RUN_TEST.search(sv):
@@ -314,7 +353,8 @@ def lint_uvm_tb(
                 break
 
     issues = list(dict.fromkeys(issues))
-    # Soft structural nits when hierarchy is incomplete; hard when fake/missing core
+    # Soft structural nits when hierarchy is incomplete; hard when fake/missing core.
+    # Missing import/macros are soft because ensure_uvm_preamble repairs them.
     soft = {
         "uvm_missing_component_utils",
         "uvm_missing_object_utils",
@@ -322,6 +362,8 @@ def lint_uvm_tb(
         "uvm_missing_analysis_imp",
         "uvm_missing_env_hierarchy",
         "uvm_missing_sequencer_item",
+        "uvm_missing_import",
+        "uvm_missing_macros",
     }
     # Missing DUT in top is hard — TB will not exercise RTL without it.
     if not re.search(r"\bextends\s+uvm_(?:agent|env|test)\b", sv or "", re.I):
@@ -384,6 +426,10 @@ def repair_uvm_hints(sv: str) -> str:
             hints.append("//   - Monitor is passive: sample vif, never assign vif.*")
         elif i == "uvm_phantom_include":
             hints.append("//   - Smoke is one .sv; only `include \"uvm_macros.svh\" (no extra TB files)")
+        elif i == "uvm_missing_import":
+            hints.append("//   - Preamble: import uvm_pkg::*; before any uvm_* class")
+        elif i == "uvm_missing_macros":
+            hints.append("//   - Preamble: `include \"uvm_macros.svh\" before `uvm_* macros")
         elif i == "uvm_if_width_mismatch":
             hints.append(
                 "//   - Interface signal widths must match DUT ports "
@@ -458,7 +504,7 @@ def repair_uvm_tb(
     When the LLM hierarchy is badly broken (no DUT, fake test_top, SB analysis_port.get),
     fall back to a full deterministic UVM smoke TB for the parsed DUT.
     """
-    body = (sv or "").strip()
+    body = ensure_uvm_preamble((sv or "").strip())
     ok, issues = lint_uvm_tb(body, port_specs=port_specs)
     if ok and not any(i in _HARD_FALLBACK for i in issues):
         return body

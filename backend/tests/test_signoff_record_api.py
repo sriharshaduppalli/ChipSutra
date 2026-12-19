@@ -52,6 +52,8 @@ class _DB:
         self.generations = _Coll(gens)
         self.projects = _Coll([PROJECT])
         self.users = _Coll([USER])
+        self.audit_logs = _Coll([])
+        self.orgs = _Coll([])
 
 
 def _gen(record):
@@ -76,7 +78,7 @@ def wire(monkeypatch):
         db = _DB([_gen(record)])
         monkeypatch.setattr(server, "db", db)
 
-        async def _require(pid, uid, role="viewer"):
+        async def _require(pid, uid, role="viewer", *, api_key=None):
             return PROJECT
 
         monkeypatch.setattr(server, "require_project", _require)

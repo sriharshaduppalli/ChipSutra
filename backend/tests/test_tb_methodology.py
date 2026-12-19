@@ -1,5 +1,10 @@
 """Tests for TB methodology selection (SV / UVM / OVM / VMM)."""
-from tb_methodology import normalize_methodology, is_class_methodology, rules_for_methodology
+from tb_methodology import (
+    normalize_methodology,
+    is_class_methodology,
+    rules_for_methodology,
+    prefer_deterministic_tb,
+)
 from dv_planner import plan_generation, classify_intent
 from tb_skeleton import should_use_tb_skeleton
 from rtl_ports import extract_modules
@@ -133,6 +138,70 @@ def test_default_prompt_uvm():
     assert "run_test" in p
     assert "objection" in p.lower() or "connect_phase" in p.lower()
     assert "generator" in p.lower()  # banned (do not emit)
+
+
+def test_prefer_deterministic_tb_routes_generic_designs():
+    # Unproven Pure SV + RTL → scaffold-fill (not whole-file LLM)
+    assert (
+        prefer_deterministic_tb(
+            methodology="sv",
+            claim_label="unproven",
+            has_rtl_bodies=True,
+        )
+        == "scaffold_fill"
+    )
+    # Unproven Pure SV without RTL → skeleton (no invented checker)
+    assert (
+        prefer_deterministic_tb(
+            methodology="sv",
+            claim_label="unproven",
+            has_rtl_bodies=False,
+        )
+        == "skeleton"
+    )
+    # Spec requirements win (checker independent of RTL)
+    assert (
+        prefer_deterministic_tb(
+            methodology="sv",
+            claim_label="unproven",
+            has_rtl_bodies=True,
+            has_spec_requirements=True,
+        )
+        == "spec_fill"
+    )
+    # Unproven UVM auto → DUT-correct smoke, not invented UVM
+    assert (
+        prefer_deterministic_tb(
+            methodology="uvm",
+            claim_label="unproven",
+            gen_mode="auto",
+        )
+        == "skeleton"
+    )
+    # Forced UVM LLM still allowed
+    assert (
+        prefer_deterministic_tb(
+            methodology="uvm",
+            claim_label="unproven",
+            gen_mode="llm",
+        )
+        == "llm"
+    )
+    # OVM/VMM: never invent library VIP
+    assert prefer_deterministic_tb(methodology="ovm") == "skeleton"
+    assert prefer_deterministic_tb(methodology="vmm", gen_mode="llm") == "skeleton"
+
+
+def test_ovm_vmm_prompts_are_honest_no_invented_vip():
+    from generation_rules import default_user_prompt
+
+    for meth in ("ovm", "vmm"):
+        rules = rules_for_methodology(meth)
+        assert "do not invent" in rules.lower() or "NOT invent" in rules
+        assert "Pure SV" in rules or "layered" in rules.lower()
+        prompt = default_user_prompt("testbench", dut_hint="dut", tb_methodology=meth)
+        assert "does not invent" in prompt.lower() or "Pure SystemVerilog" in prompt
+        assert f"{meth}_" not in prompt.lower() or "invent" in prompt.lower()
 
 
 def test_rag_retrieves_methodology_curriculum():

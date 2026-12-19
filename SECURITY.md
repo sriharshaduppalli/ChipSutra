@@ -22,7 +22,17 @@ We aim to acknowledge within **5 business days**.
 - Terminate TLS at Caddy/nginx (`docker-compose.prod.yml`)
 - Set **`FREE_DAILY_QUOTA`** on public multi-tenant hosts
 - Never commit `backend/.env`, RTL uploads, or customer data
-- Rotate **`ADMIN_PASSWORD`** after bootstrap
+- Rotate **`ADMIN_PASSWORD`** after bootstrap. There is no built-in default: if unset, a random
+  one is generated and logged once (lab) or no admin is seeded (`CHIPSUTRA_PUBLIC_MODE`). Public
+  mode refuses to start while the admin still has the password that older versions published.
+  If you ever ran an older release with the default, change that password now.
+- Scoped API keys (`cs_key_…`) are checked on every request: `read` keys are GET-only, a project-
+  pinned key cannot touch other projects, `signoff` routes need the `signoff` scope, and keys can
+  never reach `/auth`, `/api-keys`, `/orgs`, `/workspaces` or `/users`.
+- Org roles are strictly hierarchical: an admin cannot add owners or peer admins, or remove them.
+- Promoted goldens are private to the org/user that promoted them.
+- Set **`CHIPSUTRA_REQUIRE_SANDBOX=1`** on any shared host: every EDA route (Verilator, SBY, Yosys,
+  EQY, cocotb, STA, CDC) then refuses to run without a working sandbox instead of running bare.
 
 ## Sandbox: where isolation actually comes from
 
@@ -40,14 +50,10 @@ and PID namespaces unshared, uid dropped to 65534, plus address-space / CPU / fi
 | GitHub Actions / shared CI | Nothing useful | **Not a security boundary.** Do not treat CI as isolated |
 
 Inside a container, the container *is* the sandbox: a separate mount namespace, its own PID
-namespace, and no network reach to the host beyond what you publish. Running bwrap inside it
-adds nothing and usually fails.
-
-> **Known gap, verified 13 Dec 2026:** `backend/Dockerfile` has **no `USER` directive**, so the
-> container currently runs as **root**. That weakens the "container is the sandbox" claim: a
-> root process inside a container is still root in that namespace. Adding a non-root `USER` is
-> tracked in [docs/REPO_PLAN.md](./docs/REPO_PLAN.md). Until then, treat container isolation as
-> namespace-level only, not privilege-level.
+namespace, non-root `USER chipsutra:chipsutra` (`uid 10001` in `backend/Dockerfile`), and no
+network reach to the host beyond what you publish. Running bwrap inside it adds nothing and
+usually fails. For multi-tenant production, combine `--cap-drop=ALL`, `--security-opt=no-new-privileges`,
+and egress firewall rules on the worker network.
 
 ### Why sandboxing often fails in CI and containers
 
