@@ -9,6 +9,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.sv import sv_type, width_bits
+from tb_sv_sections import env_test_class, generator_class
 
 _CLK_RE = re.compile(r"^(clk|clock|clk_i|clk_in|aclk|pclk|sclk|hclk|scl)$", re.I)
 _RST_RE = re.compile(
@@ -1465,22 +1466,7 @@ class {mon_cls};
 {chr(10).join(mon_fields)}
 endclass
 
-class {gen_cls};
-  mailbox #({txn_cls}) gen2drv;
-  int n_txns;
-  function new(mailbox #({txn_cls}) mb, int n);
-    gen2drv = mb;
-    n_txns = n;
-  endfunction
-  task run();
-    {txn_cls} t;
-    repeat (n_txns) begin
-      t = new();
-      assert(t.randomize()) else $fatal(1, "generator randomize failed");
-      gen2drv.put(t);
-    end
-  endtask
-endclass
+{generator_class(gen_cls, txn_cls)}
 
 class {drv_cls};
   mailbox #({txn_cls}) gen2drv;
@@ -1577,17 +1563,7 @@ class {env_cls};
   endfunction
 endclass
 
-class {test_cls};
-  {env_cls} env;
-  function new();
-    env = new();
-  endfunction
-  task run(int n = {cycles});
-    env.build(n);
-    env.run(n);
-    env.report();
-  endtask
-endclass
+{env_test_class(test_cls, env_cls, cycles)}
 
 module {tb_name};
   logic clk;
@@ -2432,22 +2408,7 @@ class {mon_cls};
 {chr(10).join(mon_fields)}
 endclass
 
-class {gen_cls};
-  mailbox #({txn_cls}) gen2drv;
-  int n_txns;
-  function new(mailbox #({txn_cls}) mb, int n);
-    gen2drv = mb;
-    n_txns = n;
-  endfunction
-  task run();
-    {txn_cls} t;
-    repeat (n_txns) begin
-      t = new();
-      assert(t.randomize()) else $fatal(1, "generator randomize failed");
-      gen2drv.put(t);
-    end
-  endtask
-endclass
+{generator_class(gen_cls, txn_cls)}
 
 {sb_fwd}class {drv_cls};
   virtual {if_name} vif;
