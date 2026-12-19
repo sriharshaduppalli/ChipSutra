@@ -2104,6 +2104,10 @@ async def generate_stream(
                 "message": debug_analysis.get("summary"),
                 "top_category": debug_analysis.get("top_category"),
             }) + "\n\n"
+        # Created up front: routing, spec-fill and model-fill write to it long before the
+        # final record is assembled. It used to be created at the end, which made every one
+        # of those writes an UnboundLocalError.
+        learning: dict = {}
         accumulated = []
         try:
             raw_chunks: List[str] = []
@@ -2782,14 +2786,15 @@ async def generate_stream(
                     protocol=f"{protocol_pack}/{tb_meth}",
                 )
                 accumulated = [full]
-            learning: dict = {
+            learning.update({
                 "engine": stamp_engine,
                 **plan_to_learning(dv_plan),
                 "router_reason": route.get("reason"),
                 "resolved_model": resolved_model,
-            }
+            })
             if claim_public:
-                learning["claim"] = dict(claim_public)
+                # Keep a claim the spec-fill path already refined; otherwise start from the admitted one.
+                learning.setdefault("claim", dict(claim_public))
                 learning["dut_source"] = dut_source
             if sva_learning is not None:
                 learning["sva"] = sva_learning
@@ -3162,7 +3167,13 @@ async def generate_stream(
 
             if claim_public and inp.module == "testbench":
                 _stub_keep = (learning.get("claim") or {}).get("dut_stub_sv")
+                _src_keep = (learning.get("claim") or {}).get("checker_source")
                 learning["claim"] = public_claim(tb_claim, sim_pass=learning.get("sim_pass"))
+                if _src_keep:
+                    # Provenance of the checker (spec-derived vs model-from-RTL vs X-only) must
+                    # survive the final claim rebuild. The label itself still comes from
+                    # public_claim, so this cannot raise a claim.
+                    learning["claim"]["checker_source"] = _src_keep
                 if _stub_keep:
                     learning["claim"]["dut_stub_sv"] = _stub_keep
                 if learning.get("skeleton_fallback"):
