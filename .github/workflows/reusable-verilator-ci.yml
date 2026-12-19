@@ -1,0 +1,59 @@
+name: Reusable SystemVerilog & Verilator CI
+
+# Shared enterprise RTL/DV CI callable by ChipSutra, UVM_TB_AUTOGEN, and verified-IP repos:
+#
+#   jobs:
+#     verilator-ci:
+#       uses: sriharshaduppalli/ChipSutra/.github/workflows/reusable-verilator-ci.yml@main
+#       with:
+#         lint-command: "verilator --lint-only -Wall rtl/*.sv"
+#         sim-command: "verilator --binary --timing --assert --top-module tb rtl/*.sv tb/tb.sv && ./obj_dir/Vtb"
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "Directory where RTL/TB commands run"
+        required: false
+        type: string
+        default: "."
+      lint-command:
+        description: "Shell command for Verilator lint"
+        required: true
+        type: string
+      sim-command:
+        description: "Optional shell command to compile and run pure-SV simulation"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  verilator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Verilator
+        working-directory: .
+        run: sudo apt-get update && sudo apt-get install -y verilator
+
+      - name: Report Verilator version
+        run: verilator --version
+
+      - name: Run Verilator lint
+        env:
+          LINT_CMD: ${{ inputs.lint-command }}
+        run: bash -euo pipefail -c "$LINT_CMD"
+
+      - name: Run Verilator simulation
+        if: inputs.sim-command != ''
+        env:
+          SIM_CMD: ${{ inputs.sim-command }}
+        run: bash -euo pipefail -c "$SIM_CMD"

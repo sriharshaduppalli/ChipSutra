@@ -1,0 +1,33 @@
+# GitHub native release-notes categorization (used automatically by generate_release_notes: true)
+
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+  categories:
+    - title: Security & Governance
+      labels:
+        - security
+    - title: Verification Engine (SV / UVM / SVA / Evidence)
+      labels:
+        - dv-engine
+    - title: Models, Prompts & RAG
+      labels:
+        - models
+    - title: Backend, Storage & API
+      labels:
+        - backend
+    - title: Portal & Public Site
+      labels:
+        - frontend
+        - site
+    - title: Infrastructure & CI/CD
+      labels:
+        - infra
+        - dependencies
+    - title: Documentation
+      labels:
+        - docs
+    - title: Other Changes
+      labels:
+        - "*"

@@ -13,12 +13,24 @@ This page is the short contract every pull request follows.
 
 ## Before you push
 
+Install the versioned pre-commit hook once after cloning:
+
+```bash
+python scripts/install_git_hooks.py        # runs debris, secret, source and workflow guards on commit
+```
+
+Manual pre-PR validation:
+
 ```bash
 python scripts/run_offline_tests.py        # backend suite, no network
-python scripts/check_no_debris.py          # no logs, scratch files or secrets
+python scripts/check_no_debris.py          # no logs or scratch files
+python scripts/check_secrets.py            # no credential-shaped strings or key files
+python scripts/check_workflows.py          # workflow permissions, timeouts and injection safety
 python scripts/gen_rules_doc.py --check    # docs/RULES.md matches the rule registry
 ./scripts/validate-community.sh            # or scripts/validate-community.ps1 on Windows
 ```
+
+Multi-repository CI/CD and reusable workflow standards: **[docs/REPO_STANDARDS.md](./docs/REPO_STANDARDS.md)**.
 
 ## Non-negotiable rules
 

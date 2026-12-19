@@ -1,0 +1,54 @@
+name: PR Governance & Triage
+
+# Auto-labels pull requests by subsystem and posts a concise diff/scope summary
+# to the GitHub Actions job summary. Safe on fork PRs (label writes skipped on forks).
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-gov-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Auto-label by changed area (same-repo PRs)
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/labeler@v7
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          sync-labels: true
+
+      - name: PR size and verification-surface summary
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED="$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" | awk '{a+=$1; d+=$2; f+=1} END {printf "%d files (+%d / -%d)", f+0, a+0, d+0}')"
+          DV_TOUCHED="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -E '^backend/(bench_claim|signoff_evidence|dv_|tb_|closed_loop)' || true)"
+          {
+            echo "### PR Triage Summary"
+            echo "- **Title:** ${PR_TITLE}"
+            echo "- **Diff footprint:** ${CHANGED}"
+            if [ -n "$DV_TOUCHED" ]; then
+              echo "- **Verification-claim surface touched:** yes — ensure claim honesty & mutation gates remain intact."
+            else
+              echo "- **Verification-claim surface touched:** no"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

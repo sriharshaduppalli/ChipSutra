@@ -19,9 +19,13 @@
 /SECURITY.md                        @sriharshaduppalli
 /backend/auth*.py                   @sriharshaduppalli
 /backend/orgs.py                    @sriharshaduppalli
+/backend/eda_exec.py                @sriharshaduppalli
 /deploy/                            @sriharshaduppalli
-/.github/workflows/                 @sriharshaduppalli
+/.github/                           @sriharshaduppalli
+/.githooks/                         @sriharshaduppalli
+/scripts/check_*.py                 @sriharshaduppalli
 /docker-compose*.yml                @sriharshaduppalli
 
-# Frontend
+# Frontend & public web presence
 /frontend/                          @sriharshaduppalli
+/site/                              @sriharshaduppalli

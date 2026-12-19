@@ -1,21 +1,11 @@
 # Verify the public ChipSutra-VLSI-LLM mirror matches the canonical model files.
-#
-# This workflow used to be a reverse sync: it copied the mirror INTO ChipSutra.
-# That direction is now wrong and dangerous. The architecture work (slim SYSTEM,
-# one layered TB shape, num_ctx 4096, repeat_penalty 1.05, baked few-shot) lives in
-# models/chipsutra-vlsi/ at v1.8.1, while the mirror had stalled at v1.2.1. The old
-# workflow would have regressed the product — including back to repeat_penalty
-# 1.18, a measured defect that punished repeated port names and @(posedge clk).
-#
-# ChipSutra is canonical. This workflow only CHECKS for drift and tells you to run
-# the exporter; it never writes to either repo.
+# ChipSutra is canonical. This workflow only CHECKS for drift; it never writes to either repo.
 
 name: Check ChipSutra-VLSI mirror
 
 on:
   workflow_dispatch:
   schedule:
-    # Weekly, so a stale mirror is noticed rather than discovered by a customer.
     - cron: "0 4 * * 1"
   push:
     branches: [main]
@@ -28,14 +18,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: vlsi-mirror-check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   drift:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
