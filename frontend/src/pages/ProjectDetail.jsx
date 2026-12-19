@@ -811,7 +811,16 @@ export default function ProjectDetail() {
             <div className="font-mono text-xs uppercase tracking-widest text-slate-400 mb-3">History ({project.generations?.length || 0})</div>
             <div className="space-y-1 max-h-[300px] overflow-y-auto">
               {project.generations?.map((g) => (
-                <button key={g.id} onClick={() => { setModule(g.module); setOutput(g.output || ""); setEditedOutput(null); setCurrentGenId(g.id); setOutputTab(g.module === "testbench" ? "arch" : "code"); }} className="w-full text-left p-2 hover:bg-[#1A212D] font-mono text-[11px]" data-testid={`gen-${g.id}`}>
+                <button key={g.id} onClick={async () => {
+                  setModule(g.module); setOutput(g.output || ""); setEditedOutput(null); setCurrentGenId(g.id); setOutputTab(g.module === "testbench" ? "arch" : "code");
+                  // The project payload carries only a preview of long outputs; load the rest on demand.
+                  if (g.output_truncated) {
+                    try {
+                      const { data } = await api.get(`/generations/${g.id}`);
+                      if (data?.output) setOutput(data.output);
+                    } catch { toast.error("Could not load the full output for this run"); }
+                  }
+                }} className="w-full text-left p-2 hover:bg-[#1A212D] font-mono text-[11px]" data-testid={`gen-${g.id}`}>
                   <div className="text-emerald-400">{g.module}</div>
                   <div className="text-slate-500 truncate">{new Date(g.created_at).toLocaleString()} · {g.model}</div>
                 </button>

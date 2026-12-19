@@ -162,6 +162,10 @@ from lab_flow import (
 )
 from rate_limit import enforce_rate_limit, rate_limit_status
 from storage_provider import init_storage as storage_init, put_object as put_object_impl, get_object as get_object_impl, storage_mode
+from storage_provider import aput_object, aget_object, adelete_object
+from storage_policy import inline_text_for, waveform_too_large, max_waveform_bytes
+from db_indexes import ensure_indexes
+from retention import purge_file, purge_project, prune_runs, run_history_keep
 from google_auth import google_mode, resolve_emergent_session, build_google_auth_url, exchange_code as google_exchange_code
 
 # =========================
@@ -370,6 +374,48 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
 
 def get_object(path: str) -> tuple[bytes, str]:
     return get_object_impl(path)
+
+
+# BSON documents max out at 16 MB; keep a wide margin when a waveform has to be inlined.
+_WAVEFORM_INLINE_HARD_LIMIT = 8 * 1024 * 1024
+
+
+async def _store_waveform(project_id: str, filename: str, data: bytes):
+    """Persist a waveform as a project file. Returns (file_id, None) or (None, reason).
+
+    Goes to object storage, off the event loop. It is only kept inside the Mongo document if
+    storage is unavailable AND it is small enough to be safe, otherwise it is dropped with a
+    reason instead of risking the document limit.
+    """
+    if waveform_too_large(len(data)):
+        return None, (
+            f"waveform is {len(data) // (1024 * 1024)} MB, over the "
+            f"{max_waveform_bytes() // (1024 * 1024)} MB limit (CHIPSUTRA_MAX_WAVEFORM_MB); not stored"
+        )
+    file_id = str(uuid.uuid4())
+    storage_path = None
+    try:
+        r = await aput_object(f"{APP_NAME}/projects/{project_id}/{file_id}.vcd", data, "text/plain")
+        storage_path = r["path"]
+    except Exception as exc:
+        logger.warning("waveform storage failed, falling back to inline: %s", exc)
+    if storage_path is None and len(data) > _WAVEFORM_INLINE_HARD_LIMIT:
+        return None, "object storage is unavailable and the waveform is too large to keep in the database"
+    text = None if storage_path is not None else data.decode("utf-8", errors="ignore")
+    await db.files.insert_one({
+        "id": file_id,
+        "project_id": project_id,
+        "original_filename": filename,
+        "ext": "vcd",
+        "kind": "vcd",
+        "size": len(data),
+        "content_type": "text/plain",
+        "storage_path": storage_path,
+        "inline_content": inline_text_for("vcd", text, stored=storage_path is not None),
+        "is_deleted": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return file_id, None
 
 # =========================
 # Auth helpers
@@ -654,6 +700,13 @@ async def startup():
     await db.synth_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.cocotb_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.sta_runs.create_index([("project_id", 1), ("created_at", -1)])
+    _idx = await ensure_indexes(db)
+    if _idx["failed"]:
+        logger.warning("%d optional index(es) not created: %s", len(_idx["failed"]), _idx["failed"])
+    if run_history_keep() > 0:
+        _t = asyncio.create_task(_retention_loop())
+        _JOB_TASKS.add(_t)
+        _t.add_done_callback(_JOB_TASKS.discard)
     # Seed admin
     existing = await db.users.find_one({"email": ADMIN_EMAIL})
     if not existing:
@@ -1257,11 +1310,41 @@ async def list_projects(user=Depends(get_current_user)):
         d["is_owner"] = d.get("user_id") == user["id"]
     return docs
 
+async def _retention_loop() -> None:
+    """Optional: prune old run rows every few hours when CHIPSUTRA_RUN_HISTORY_KEEP > 0."""
+    while True:
+        try:
+            removed = await prune_runs(db)
+            if removed:
+                logger.info("retention pruned run history: %s", removed)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("retention pass failed: %s", exc)
+        await asyncio.sleep(6 * 3600)
+
+
+GEN_PREVIEW_CHARS = 6000
+
+
 @api.get("/projects/{pid}")
-async def get_project(pid: str, user=Depends(get_current_user)):
+async def get_project(pid: str, gen_limit: int = Query(200, ge=1, le=500), user=Depends(get_current_user)):
     doc = await require_project(pid, user["id"], "viewer")
-    files = await db.files.find({"project_id": pid, "is_deleted": {"$ne": True}}, {"_id": 0}).to_list(500)
-    generations = await db.generations.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    # File bodies are fetched on demand (/files/{id}/content); the project payload only
+    # needs metadata. Generations keep a preview of their output so opening a project does
+    # not ship every full testbench; the history list loads the rest from /generations/{id}.
+    files = await db.files.find(
+        {"project_id": pid, "is_deleted": {"$ne": True}}, {"_id": 0, "inline_content": 0}
+    ).to_list(500)
+    generations = await db.generations.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(
+        max(1, min(gen_limit, 500))
+    )
+    for g in generations:
+        out = g.get("output")
+        if isinstance(out, str) and len(out) > GEN_PREVIEW_CHARS:
+            g["output"] = out[:GEN_PREVIEW_CHARS]
+            g["output_truncated"] = True
+            g["output_chars"] = len(out)
     doc["files"] = files
     doc["generations"] = generations
     doc["is_owner"] = doc.get("user_id") == user["id"]
@@ -1272,8 +1355,15 @@ async def delete_project(pid: str, user=Depends(get_current_user)):
     res = await db.projects.delete_one({"id": pid, "user_id": user["id"]})
     if res.deleted_count == 0:
         raise HTTPException(404, "Project not found or you are not the owner")
-    await db.files.update_many({"project_id": pid}, {"$set": {"is_deleted": True}})
-    return {"ok": True}
+    # Reclaim everything the project owned (runs, events, blobs). Without this the rows and
+    # stored files were orphaned and never freed.
+    try:
+        purged = await purge_project(db, pid, adelete_object)
+    except Exception as exc:
+        logger.warning("project purge incomplete for %s: %s", pid, exc)
+        await db.files.update_many({"project_id": pid}, {"$set": {"is_deleted": True}})
+        purged = {"error": str(exc)[:120]}
+    return {"ok": True, "purged": purged}
 
 # =========================
 # Collaboration
@@ -1396,11 +1486,18 @@ async def upload_file(pid: str, file: UploadFile = File(...), kind: str = Form("
     file_id = str(uuid.uuid4())
     path = f"{APP_NAME}/projects/{pid}/{file_id}.{ext}"
     try:
-        result = put_object(path, data, file.content_type or "application/octet-stream")
+        result = await aput_object(path, data, file.content_type or "application/octet-stream")
         storage_path = result["path"]
     except Exception as e:
         logger.warning(f"Storage upload failed, storing inline: {e}")
         storage_path = None
+    if ext in _INLINE_TEXT_EXTS:
+        _text = data.decode("utf-8", errors="ignore")
+    elif ext in ("pdf", "docx"):
+        # PDF/DOCX specs are text-extracted so a port list inside them can drive a bench.
+        _text = extract_spec_file_text(data, ext) or None
+    else:
+        _text = None
     doc = {
         "id": file_id,
         "project_id": pid,
@@ -1410,16 +1507,10 @@ async def upload_file(pid: str, file: UploadFile = File(...), kind: str = Form("
         "size": len(data),
         "content_type": file.content_type or "application/octet-stream",
         "storage_path": storage_path,
-        # Always keep text RTL/spec inline so Generate works even if local storage
-        # paths differ between Docker and native hosts. PDF/DOCX specs are
-        # text-extracted here so a port list inside them can drive a bench.
-        "inline_content": (
-            data.decode("utf-8", errors="ignore")
-            if ext in (_INLINE_TEXT_EXTS | {"vcd"})
-            else (extract_spec_file_text(data, ext) or None)
-            if ext in ("pdf", "docx")
-            else None
-        ),
+        # Small RTL/spec text stays inline so Generate works even if local storage paths
+        # differ between Docker and native hosts. Large text and every waveform live only in
+        # object storage (see storage_policy). If storage failed, keep it inline: no data loss.
+        "inline_content": inline_text_for(ext, _text, stored=storage_path is not None),
         "is_deleted": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -1437,7 +1528,7 @@ async def get_file_content(pid: str, file_id: str, user=Depends(get_current_user
         return {"content": doc["inline_content"], "filename": doc["original_filename"], "ext": doc["ext"]}
     if doc.get("storage_path"):
         try:
-            data, ct = get_object(doc["storage_path"])
+            data, ct = await aget_object(doc["storage_path"])
             text = data.decode("utf-8", errors="ignore")
             return {"content": text, "filename": doc["original_filename"], "ext": doc["ext"]}
         except Exception as e:
@@ -1448,6 +1539,12 @@ async def get_file_content(pid: str, file_id: str, user=Depends(get_current_user
 async def delete_file(pid: str, file_id: str, user=Depends(get_current_user)):
     await require_project(pid, user["id"], "editor")
     await db.files.update_one({"id": file_id, "project_id": pid}, {"$set": {"is_deleted": True}})
+    fdoc = await db.files.find_one({"id": file_id, "project_id": pid}, {"_id": 0})
+    if fdoc:
+        try:
+            await purge_file(db, fdoc, adelete_object)
+        except Exception as exc:
+            logger.warning("file purge failed for %s: %s", file_id, exc)
     return {"ok": True}
 
 # =========================
@@ -3351,6 +3448,9 @@ async def generate_stream(
                 )
             except Exception:
                 pass
+        finally:
+            # Token text is coalesced; make sure none is stranded in the buffer.
+            await rec.flush()
 
     if not _durable:
         return StreamingResponse(
@@ -4794,32 +4894,25 @@ int main(int argc, char** argv) {{
                                             _ = await rp.wait()
                                             vcd_file = os.path.join(tmp, "dump.vcd")
                                             if os.path.exists(vcd_file) and os.path.getsize(vcd_file) > 0:
-                                                # Store VCD as a file in the project
-                                                with open(vcd_file, "rb") as fh:
-                                                    vcd_bytes = fh.read()
-                                                new_fid = str(uuid.uuid4())
+                                                # Store the waveform as a project file. Size is checked BEFORE reading it so a
+                                                # runaway dump cannot exhaust API memory; the read itself runs off the event loop.
                                                 vcd_name = f"sim_{top}_{sim_id[:8]}.vcd"
-                                                storage_path = None
-                                                try:
-                                                    r = put_object(f"{APP_NAME}/projects/{inp.project_id}/{new_fid}.vcd", vcd_bytes, "text/plain")
-                                                    storage_path = r["path"]
-                                                except Exception:
-                                                    pass
-                                                await db.files.insert_one({
-                                                    "id": new_fid,
-                                                    "project_id": inp.project_id,
-                                                    "original_filename": vcd_name,
-                                                    "ext": "vcd",
-                                                    "kind": "vcd",
-                                                    "size": len(vcd_bytes),
-                                                    "content_type": "text/plain",
-                                                    "storage_path": storage_path,
-                                                    "inline_content": vcd_bytes.decode("utf-8", errors="ignore") if storage_path is None else None,
-                                                    "is_deleted": False,
-                                                    "created_at": datetime.now(timezone.utc).isoformat(),
-                                                })
-                                                vcd_path = new_fid
-                                                yield log(f"[verilator] ✓ simulation complete. VCD saved as {vcd_name}", "success")
+                                                _vcd_size = os.path.getsize(vcd_file)
+                                                if waveform_too_large(_vcd_size):
+                                                    yield log(
+                                                        f"[verilator] waveform is {_vcd_size // (1024 * 1024)} MB, over the "
+                                                        f"{max_waveform_bytes() // (1024 * 1024)} MB limit (CHIPSUTRA_MAX_WAVEFORM_MB); not stored. "
+                                                        "Dump fewer signals or shorten the run.",
+                                                        "warn",
+                                                    )
+                                                else:
+                                                    vcd_bytes = await asyncio.to_thread(Path(vcd_file).read_bytes)
+                                                    new_fid, _wf_warn = await _store_waveform(inp.project_id, vcd_name, vcd_bytes)
+                                                    if new_fid:
+                                                        vcd_path = new_fid
+                                                        yield log(f"[verilator] ✓ simulation complete. VCD saved as {vcd_name}", "success")
+                                                    else:
+                                                        yield log(f"[verilator] {_wf_warn}", "warn")
                                             else:
                                                 yield log("[verilator] simulation ran but no VCD was produced (add $dumpfile/$dumpvars in TB)", "warn")
                                             if inp.coverage:
@@ -6166,29 +6259,16 @@ prep -top {top}
                             cex_fid = None
                             for vcdp in find_cex_vcds(tmp)[:1]:
                                 try:
-                                    vcd_bytes = vcdp.read_bytes()
-                                    cex_fid = str(uuid.uuid4())
                                     vcd_name = f"formal_cex_{top}_{formal_id[:8]}.vcd"
-                                    storage_path = None
-                                    try:
-                                        r = put_object(f"{APP_NAME}/projects/{inp.project_id}/{cex_fid}.vcd", vcd_bytes, "text/plain")
-                                        storage_path = r["path"]
-                                    except Exception:
-                                        pass
-                                    await db.files.insert_one({
-                                        "id": cex_fid,
-                                        "project_id": inp.project_id,
-                                        "original_filename": vcd_name,
-                                        "ext": "vcd",
-                                        "kind": "vcd",
-                                        "size": len(vcd_bytes),
-                                        "content_type": "text/plain",
-                                        "storage_path": storage_path,
-                                        "inline_content": vcd_bytes.decode("utf-8", errors="ignore") if storage_path is None else None,
-                                        "is_deleted": False,
-                                        "created_at": datetime.now(timezone.utc).isoformat(),
-                                    })
-                                    yield log(f"[sby] counterexample VCD saved as {vcd_name}", "warn")
+                                    if waveform_too_large(vcdp.stat().st_size):
+                                        yield log("[sby] counterexample waveform exceeds CHIPSUTRA_MAX_WAVEFORM_MB; not stored", "warn")
+                                        continue
+                                    vcd_bytes = await asyncio.to_thread(vcdp.read_bytes)
+                                    cex_fid, _wf_warn = await _store_waveform(inp.project_id, vcd_name, vcd_bytes)
+                                    if cex_fid:
+                                        yield log(f"[sby] counterexample VCD saved as {vcd_name}", "warn")
+                                    else:
+                                        yield log(f"[sby] {_wf_warn}", "warn")
                                 except Exception as e:
                                     yield log(f"[sby] could not save CEX VCD: {e}", "warn")
                             manifest = build_manifest(
