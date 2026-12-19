@@ -12,8 +12,10 @@ from rtl_ports import extract_modules
 from spec_ir import extract_spec_ir
 
 _CLK = {"clk", "clock", "aclk", "pclk", "hclk", "sclk"}
-_RST_N = {"rst_n", "rstn", "reset_n", "aresetn", "presetn", "hresetn"}
-_RST_P = {"rst", "reset"}
+_RST_N_ORDER = ("rst_n", "rstn", "reset_n", "aresetn", "presetn", "hresetn")
+_RST_P_ORDER = ("rst", "reset")
+_RST_N = frozenset(_RST_N_ORDER)
+_RST_P = frozenset(_RST_P_ORDER)
 _HOLD = ("count", "q", "out", "data", "dout", "rd_data", "qout")
 _SKIP_IO = _CLK | _RST_N | _RST_P
 
@@ -125,7 +127,7 @@ def infer_properties(ir: Dict[str, Any]) -> List[Dict[str, str]]:
     clk = next((c for c in (ir.get("clocks") or []) if (c or "").lower() in ("clk", "aclk", "pclk")), None)
     clk = clk or (ir.get("clocks") or [None])[0] or _pick(names, "clk", "aclk", "pclk", "hclk", "sclk", "clock")
     rst = next((r for r in (ir.get("resets") or []) if (r or "").lower() in _RST_N), None)
-    rst = rst or (ir.get("resets") or [None])[0] or _pick(names, *tuple(_RST_N), *tuple(_RST_P))
+    rst = rst or (ir.get("resets") or [None])[0] or _pick(names, *_RST_N_ORDER, *_RST_P_ORDER)
     if not clk:
         return []
 
@@ -325,23 +327,17 @@ def render_sva_from_ir(ir: Dict[str, Any], *, dut: str = "") -> str:
     clk = clk or (ir.get("clocks") or [None])[0]
     rst = next((r for r in (ir.get("resets") or []) if (r or "").lower() in _RST_N), None)
     rst = rst or (ir.get("resets") or [None])[0]
-    used_names = {clk, rst}
-    for pr in props:
-        for p in ports:
-            n = p.get("name")
-            if n and re.search(rf"\b{re.escape(n)}\b", pr.get("sv") or ""):
-                used_names.add(n)
+    ordered: List[str] = [n for n in dict.fromkeys((clk, rst)) if n]
+    for p in ports:
+        n = p.get("name")
+        if n and n not in ordered and any(
+            re.search(rf"\b{re.escape(n)}\b", pr.get("sv") or "") for pr in props
+        ):
+            ordered.append(n)
 
     decls: List[str] = []
     bind_conns: List[str] = []
     by_name = {p.get("name"): p for p in ports if p.get("name")}
-    ordered = []
-    for n in (clk, rst):
-        if n and n not in ordered:
-            ordered.append(n)
-    for n in used_names:
-        if n and n not in ordered:
-            ordered.append(n)
     for n in ordered:
         if not n:
             continue
