@@ -69,8 +69,7 @@ def feedback_path() -> Path:
 
 
 # ---- io --------------------------------------------------------------------
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+from core.timeutil import now_iso as _now
 
 
 def _append(path: Path, record: Dict[str, Any]) -> Optional[Path]:
@@ -157,11 +156,24 @@ def compact_ports(ports: Iterable[dict]) -> List[str]:
     return out[:64]
 
 
+def tenant_key(*, org_id: Optional[str] = None, user_id: Optional[str] = None) -> str:
+    """Canonical tenant scope (`org:<id>` or `user:<id>`) so learning never crosses tenants."""
+    oid = (org_id or "").strip()
+    if oid:
+        return f"org:{oid}"
+    uid = (user_id or "").strip()
+    if uid:
+        return f"user:{uid}"
+    return ""
+
+
 # ---- loop 1: experience ----------------------------------------------------
 def record_experience(
     *,
     generation_id: str,
     project_id: str = "",
+    tenant_id: str = "",
+    public_golden: bool = False,
     dut_name: str = "",
     ports: Optional[List[dict]] = None,
     protocol: str = "",
@@ -182,6 +194,8 @@ def record_experience(
         "kind": "experience",
         "generation_id": generation_id,
         "project_id": project_id,
+        "tenant_id": (tenant_id or "").strip(),
+        "public_golden": bool(public_golden),
         "created_at": _now(),
         "dut": dut_name,
         "ports": compact_ports(ports or []),
@@ -213,6 +227,7 @@ def record_experience(
 def record_failfix_pair(
     *,
     generation_id: str = "",
+    tenant_id: str = "",
     dut_name: str = "",
     protocol: str = "",
     methodology: str = "sv",
@@ -236,6 +251,7 @@ def record_failfix_pair(
     row = {
         "kind": "failfix",
         "generation_id": generation_id,
+        "tenant_id": (tenant_id or "").strip(),
         "created_at": _now(),
         "dut": dut_name,
         "protocol": protocol or "generic",

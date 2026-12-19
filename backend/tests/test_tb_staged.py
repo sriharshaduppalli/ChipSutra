@@ -5,7 +5,7 @@ from rtl_ports import extract_modules
 from tb_skeleton import module_has_known_golden, render_class_sv_tb
 from tb_staged import (
     assert_driver_covers_scenarios,
-    checker_is_independent,
+    checker_not_circular,
     plan_scenarios,
     scenarios_missing,
 )
@@ -56,7 +56,7 @@ def test_unknown_box_plan_and_tags():
     gate = assert_driver_covers_scenarios(sv, mod)
     assert gate["ok"], gate
     assert "mid_reset" in sv
-    assert checker_is_independent(sv)
+    assert checker_not_circular(sv)
 
 
 def test_drop_scenario_fails_gate():
@@ -69,9 +69,9 @@ def test_drop_scenario_fails_gate():
 
 
 def test_copied_dut_pin_is_not_independent():
-    assert not checker_is_independent("  expected = y;\n")
-    assert not checker_is_independent("    expected <= vif.count;")
-    assert checker_is_independent("  expected = expected + 1'b1;")
+    assert not checker_not_circular("  expected = y;\n")
+    assert not checker_not_circular("    expected <= vif.count;")
+    assert checker_not_circular("  expected = expected + 1'b1;")
 
 
 def test_enable_held_low_is_planned_and_tagged():

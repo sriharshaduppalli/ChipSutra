@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -52,6 +52,8 @@ class _DB:
         self.generations = _Coll(gens)
         self.projects = _Coll([PROJECT])
         self.users = _Coll([USER])
+        self.audit_logs = _Coll([])
+        self.orgs = _Coll([])
 
 
 def _gen(record):
@@ -76,7 +78,7 @@ def wire(monkeypatch):
         db = _DB([_gen(record)])
         monkeypatch.setattr(server, "db", db)
 
-        async def _require(pid, uid, role="viewer"):
+        async def _require(pid, uid, role="viewer", *, api_key=None):
             return PROJECT
 
         monkeypatch.setattr(server, "require_project", _require)
@@ -156,7 +158,11 @@ def test_waiver_without_owner_is_rejected(wire):
 
 def test_waiver_with_past_expiry_is_rejected(wire):
     wire(_signoff_record())
-    past = (date.today() - timedelta(days=1)).isoformat()
+    # UTC, and two days back. Using local date.today() minus one day made this
+    # test fail whenever the local date was ahead of UTC (e.g. 00:11 IST), because
+    # production compares against the UTC date: "yesterday local" could equal
+    # "today UTC", so the waiver looked valid.
+    past = (datetime.now(timezone.utc).date() - timedelta(days=2)).isoformat()
     bad = server.SignoffRestateIn(
         waivers=[server.SignoffWaiverIn(gate="g_coverage", owner="a@x.com", reason="late", expires=past)]
     )

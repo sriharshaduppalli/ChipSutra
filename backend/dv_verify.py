@@ -15,15 +15,35 @@ from typing import Dict, List, Optional, Tuple
 
 
 def verilator_bin() -> Optional[str]:
-    """Resolve Verilator: PATH first, then backend/tools shim (WSL bat)."""
+    """Resolve Verilator: PATH first, then a platform-appropriate local shim.
+
+    The `.bat` shim is Windows-only (it shells into WSL). It is committed to the
+    repo, so on Linux it exists and `os.access` may even report it executable
+    through a mount, but execve fails regardless:
+
+        /usr/bin/sh: 1: exec: .../backend/tools/verilator.bat: Permission denied
+
+    That only showed up on a CI job that does not install Verilator, where the
+    PATH lookup returns None and the fallback silently picked the Windows shim.
+    Every earlier error message ("exec: /usr/bin/verilator: not found") was a
+    downstream symptom of this one.
+    """
     found = shutil.which("verilator")
     if found:
         return found
+
     tools = Path(__file__).resolve().parent / "tools"
-    for name in ("verilator.bat", "verilator.BAT", "verilator.cmd", "verilator"):
+    # Only consider shell-specific shims on the platform they target.
+    candidates = (
+        ("verilator.bat", "verilator.BAT", "verilator.cmd")
+        if os.name == "nt"
+        else ("verilator",)
+    )
+    for name in candidates:
         cand = tools / name
-        if cand.is_file():
+        if cand.is_file() and os.access(str(cand), os.X_OK):
             return str(cand)
+
     env = (os.environ.get("VERILATOR_ROOT") or "").strip()
     if env:
         for name in ("bin/verilator", "verilator"):
@@ -33,11 +53,7 @@ def verilator_bin() -> Optional[str]:
     return None
 
 
-def _safe_name(name: str, fallback: str) -> str:
-    n = re.sub(r"[^A-Za-z0-9_.\-]", "_", name or fallback)
-    if not n.endswith((".v", ".sv")):
-        n += ".sv"
-    return n
+from core.names import safe_source_name as _safe_name
 
 
 def _tb_module_name(sv: str) -> Optional[str]:
@@ -159,14 +175,34 @@ def verify_sv_sources(
         top = top_module or _tb_module_name(sources[-1][1]) or "tb"
         basenames = [os.path.basename(p) for p in paths]
 
-        # Untrusted RTL: never execute it unprotected when a sandbox exists.
-        from dv_sandbox import require_sandbox, run_sandboxed
+        # Untrusted RTL: never execute it unprotected when a sandbox works.
+        from dv_sandbox import require_sandbox, run_sandboxed, sandbox_selftest
 
         sbx_mode = require_sandbox() if sandbox is None else sandbox
         sandboxed = sbx_mode in ("native", "bwrap")
-        # Inside the sandbox the bare toolchain name is used: the Windows .bat
-        # shim cannot run inside a Linux namespace.
-        tool = "verilator" if sandboxed else vbin
+        sbx_reason = ""
+        if sandboxed and sandbox is None:
+            # Presence of bwrap does not mean it works: containerised CI runners
+            # often disable unprivileged user namespaces, and the failure then
+            # surfaces as a misleading `exec: <tool>: not found`. Probe once and
+            # degrade explicitly rather than reporting a tool error that isn't.
+            probe = sandbox_selftest(sbx_mode)
+            if not probe.get("ok"):
+                sbx_reason = str(probe.get("reason") or "sandbox probe failed")
+                sbx_mode = "none"
+                sandboxed = False
+        # Inside a Linux namespace use an absolute tool path. The bare name
+        # failed on a GitHub runner with `sh: exec: verilator: not found` even
+        # though it is on PATH outside, because the login shell the sandbox
+        # spawns does not reproduce this process's PATH. The Windows .bat shim
+        # also cannot run inside a namespace, so resolve past it.
+        if sandboxed:
+            tool = (
+                shutil.which("verilator")
+                or ("/usr/bin/verilator" if os.name != "nt" else "verilator")
+            )
+        else:
+            tool = vbin
 
         if mode in ("compile", "run"):
             # --assert is REQUIRED: without it Verilator drops assert statements
@@ -253,6 +289,8 @@ def verify_sv_sources(
                 "command": cmd,
                 "sandbox": sbx_mode,
             }
+            if sbx_reason:
+                out["sandbox_degraded"] = sbx_reason
             if mode == "run":
                 out["sim_pass"] = sim_pass
                 out["sim_log"] = sim_log[-4000:]
@@ -292,13 +330,19 @@ def verify_testbench(
     mode: str = "lint",
     timeout_s: float = 45.0,
     coverage: bool = False,
+    sandbox: Optional[str] = None,
 ) -> Dict:
     """Verify TB + DUT RTL together."""
     sources = list(rtl_texts or [])
     sources.append((tb_name, tb_sv or ""))
     top = _tb_module_name(tb_sv)
     return verify_sv_sources(
-        sources, top_module=top, mode=mode, timeout_s=timeout_s, coverage=coverage
+        sources,
+        top_module=top,
+        mode=mode,
+        timeout_s=timeout_s,
+        coverage=coverage,
+        sandbox=sandbox,
     )
 
 

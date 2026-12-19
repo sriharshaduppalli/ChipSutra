@@ -74,21 +74,21 @@ def scenarios_missing(sv: str, scenarios: Optional[List[Dict[str, str]]] = None,
     return [s["id"] for s in planned if s["id"] not in have]
 
 
-def checker_is_independent(sv: str) -> bool:
+def checker_not_circular(sv: str) -> bool:
     """False when expected is assigned from a typical DUT output pin."""
     return not _DUT_AS_EXPECTED.search(sv or "")
 
 
 def assert_driver_covers_scenarios(sv: str, module: dict) -> Dict[str, Any]:
-    """Gate record: covered / missing / independent checker."""
+    """Gate record: covered / missing / non-circular checker."""
     planned = plan_scenarios(module)
     missing = scenarios_missing(sv, planned)
     return {
-        "ok": not missing and checker_is_independent(sv),
+        "ok": not missing and checker_not_circular(sv),
         "planned": [s["id"] for s in planned],
         "tagged": tagged_scenarios(sv),
         "missing": missing,
-        "independent_checker": checker_is_independent(sv),
+        "independent_checker": checker_not_circular(sv),
     }
 
 

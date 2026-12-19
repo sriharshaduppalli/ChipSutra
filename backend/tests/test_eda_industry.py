@@ -1,9 +1,12 @@
 """Unit tests for coverage/formal/CDC helpers (no Verilator required)."""
+import pytest
+
 from coverage_parse import parse_text_report, parse_lcov_info, trend_points, merge_metric_lists
 from formal_parse import parse_sby_log
 from cdc import analyze_rtl_texts
 from cdc_netlist import analyze_yosys_json
 from eda_tools import build_manifest, tool_versions
+from dv_verify import verilator_bin
 from opensta_flow import parse_sta_log
 from yosys_flow import eqy_config, parse_eqy_log
 
@@ -76,6 +79,27 @@ def test_build_manifest_shape():
     versions = tool_versions()
     assert "eqy" in versions and "opensta" in versions and "cocotb" in versions
     assert "iverilog" in versions and "verible_lint" in versions and "slang" in versions
+
+
+def test_verilator_version_resolves_through_the_shim():
+    """Provenance must not be null when the toolchain exists behind a shim.
+
+    `which verilator` returns None on Windows, where Verilator runs via the WSL
+    shim. The evidence record then claimed tool_versions.verilator = null for a
+    simulation that had actually run on Verilator 5.032 — the first field an
+    auditor checks.
+    """
+    from eda_tools import _verilator_version
+
+    # Skip on the *resolved* binary, not on the presence of the committed .bat:
+    # that file ships in the repo on every platform, so testing for it meant this
+    # test never skipped on a machine with no Verilator at all.
+    if not verilator_bin():
+        pytest.skip("no usable verilator on this host")
+
+    v = _verilator_version()
+    assert v, "verilator resolves but the version was not reported"
+    assert "Verilator" in v or v == "present"
 
 
 def test_eqy_and_coverage_helpers_smoke():

@@ -21,8 +21,11 @@ export function AuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    // Skip /me check if we're on an OAuth callback (hash contains session_id)
-    if (typeof window !== "undefined" && window.location.hash?.includes("session_id=")) {
+    // Skip /me check if we're on an OAuth callback (hash contains session_id or gcode)
+    if (
+      typeof window !== "undefined" &&
+      (window.location.hash?.includes("session_id=") || window.location.hash?.includes("gcode="))
+    ) {
       setLoading(false);
       return;
     }
@@ -44,6 +47,9 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
+    if (getToken()) {
+      api.post("/auth/logout").catch(() => {});
+    }
     setToken(null);
     setUser(null);
   };

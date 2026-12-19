@@ -20,15 +20,12 @@ def _ident(name: str, fallback: str) -> str:
     return s
 
 
+from core.numbers import as_int
+
+
 def _int(val: Any, default: int = 0) -> int:
-    if val is None or val == "":
-        return default
-    if isinstance(val, int):
-        return val
-    try:
-        return int(str(val).strip(), 0)
-    except ValueError:
-        return default
+    res = as_int(val, default)
+    return default if res is None else res
 
 
 def _hex(val: int, bits: int = 32) -> str:

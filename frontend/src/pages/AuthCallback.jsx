@@ -16,7 +16,26 @@ export default function AuthCallback() {
     processed.current = true;
     const hash = location.hash || window.location.hash;
 
-    // Standalone Google OAuth: backend redirected with #gtoken=<jwt>
+    // Standalone Google OAuth (hardened): exchange short-lived one-time #gcode for JWT
+    const gcode = hash.match(/gcode=([^&]+)/);
+    if (gcode) {
+      (async () => {
+        try {
+          const { data } = await api.post("/auth/google/exchange", { code: decodeURIComponent(gcode[1]) });
+          setToken(data.access_token);
+          await refreshMe();
+          toast.success(`Welcome, ${data.user?.name || data.user?.email || ""}`);
+          window.history.replaceState({}, "", "/app");
+          nav("/app");
+        } catch (err) {
+          toast.error(err.response?.data?.detail || "Google sign-in failed");
+          nav("/login");
+        }
+      })();
+      return;
+    }
+
+    // Legacy standalone fallback: #gtoken=<jwt>
     const gtok = hash.match(/gtoken=([^&]+)/);
     if (gtok) {
       setToken(decodeURIComponent(gtok[1]));
