@@ -32,6 +32,24 @@ python scripts/gen_rules_doc.py --check    # docs/RULES.md matches the rule regi
 
 Multi-repository CI/CD and reusable workflow standards: **[docs/REPO_STANDARDS.md](./docs/REPO_STANDARDS.md)**.
 
+## Reuse before you write
+
+Check these shared helpers before adding a new one. A second private copy of an existing helper will be
+sent back in review.
+
+| Need | Use |
+|---|---|
+| SV identifier, file basename | `core.names`: `sv_ident`, `safe_basename`, `safe_source_name` |
+| Port widths, names, declarations, comment stripping | `core.sv`: `width_bits`, `port_bits`, `sv_type`, `sv_field`, `raw_decl`, `port_names`, `module_port_names`, `strip_sv_comments` |
+| Tolerant int / SV literal parsing | `core.numbers.as_int` |
+| Layered Pure SV generator / test classes | `tb_sv_sections` |
+| Run an EDA tool from an API route | `server._ToolRun` (sandboxed, timeout, SSE log) inside `server._eda_stream` (compute slot) |
+| Emit an SSE frame | `server._sse` / `server._sse_log` |
+
+Emitter and linter output is pinned byte for byte by `backend/tests/test_render_snapshots.py`. A refactor
+must leave it green. If an output change is intended, regenerate with
+`CHIPSUTRA_UPDATE_SNAPSHOTS=1 python -m pytest tests/test_render_snapshots.py` and explain the change in the PR.
+
 ## Non-negotiable rules
 
 These protect the product's credibility with verification engineers and reviewers.
