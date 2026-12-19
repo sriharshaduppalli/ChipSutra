@@ -22,7 +22,17 @@ We aim to acknowledge within **5 business days**.
 - Terminate TLS at Caddy/nginx (`docker-compose.prod.yml`)
 - Set **`FREE_DAILY_QUOTA`** on public multi-tenant hosts
 - Never commit `backend/.env`, RTL uploads, or customer data
-- Rotate **`ADMIN_PASSWORD`** after bootstrap
+- Rotate **`ADMIN_PASSWORD`** after bootstrap. There is no built-in default: if unset, a random
+  one is generated and logged once (lab) or no admin is seeded (`CHIPSUTRA_PUBLIC_MODE`). Public
+  mode refuses to start while the admin still has the password that older versions published.
+  If you ever ran an older release with the default, change that password now.
+- Scoped API keys (`cs_key_…`) are checked on every request: `read` keys are GET-only, a project-
+  pinned key cannot touch other projects, `signoff` routes need the `signoff` scope, and keys can
+  never reach `/auth`, `/api-keys`, `/orgs`, `/workspaces` or `/users`.
+- Org roles are strictly hierarchical: an admin cannot add owners or peer admins, or remove them.
+- Promoted goldens are private to the org/user that promoted them.
+- Set **`CHIPSUTRA_REQUIRE_SANDBOX=1`** on any shared host: every EDA route (Verilator, SBY, Yosys,
+  EQY, cocotb, STA, CDC) then refuses to run without a working sandbox instead of running bare.
 
 ## Sandbox: where isolation actually comes from
 

@@ -273,6 +273,57 @@ def validate_api_key_doc(
     return True, ""
 
 
+# Scopes that allow state-changing requests. `read` alone is strictly read-only.
+API_KEY_WRITE_SCOPES = frozenset({"generate", "simulate", "signoff", "ci"})
+# Areas an automation key must never reach: identity, key management, tenancy and
+# billing-adjacent surfaces. A leaked CI key must not be able to mint more keys,
+# change membership or touch another user's account.
+API_KEY_FORBIDDEN_AREAS = frozenset({
+    "api-keys", "orgs", "workspaces", "users", "notifications",
+    "waitlist", "contact", "telemetry",
+})
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def api_key_request_allowed(
+    key: Optional[Dict[str, Any]], method: str, path: str
+) -> Tuple[bool, str]:
+    """Decide whether a scoped API key may make this HTTP request.
+
+    Pure function so it can be tested without a server. `key` is the `_api_key`
+    dict attached to the user (scopes, project_id). `path` may include the `/api`
+    prefix.
+    """
+    if not key:
+        return True, ""
+    scopes = set(key.get("scopes") or [])
+    segs = [s for s in (path or "").split("?")[0].split("/") if s]
+    if segs and segs[0] == "api":
+        segs = segs[1:]
+    area = segs[0] if segs else ""
+    verb = (method or "GET").upper()
+
+    if area == "auth":
+        # A key may identify itself, nothing else (no login, logout, password, verify).
+        if verb == "GET" and segs[1:] == ["me"]:
+            return True, ""
+        return False, "API keys cannot use account endpoints"
+    if area in API_KEY_FORBIDDEN_AREAS:
+        return False, f"API keys cannot access '/{area}'"
+
+    pinned = key.get("project_id")
+    if pinned and area == "projects" and len(segs) > 1 and segs[1] != pinned:
+        return False, "API key is restricted to a different project"
+
+    if verb in _SAFE_METHODS:
+        return True, ""
+    if not (scopes & API_KEY_WRITE_SCOPES):
+        return False, "API key is read-only (add a generate/simulate/ci scope to make changes)"
+    if "signoff" in segs and "signoff" not in scopes:
+        return False, "API key missing required scope 'signoff'"
+    return True, ""
+
+
 # ---------------------------------------------------------------------------
 # Billing webhook HMAC check ($0 provider-neutral verification)
 # ---------------------------------------------------------------------------
