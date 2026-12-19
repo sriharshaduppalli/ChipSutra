@@ -1,0 +1,50 @@
+name: Bug report
+description: Something generated, simulated or displayed incorrectly
+labels: [bug, triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Do not paste proprietary RTL.** A minimal module that reproduces the problem is ideal.
+        Security issues go to the private channel in SECURITY.md, not here.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Testbench generation (Pure SV)
+        - Testbench generation (UVM / OVM / VMM)
+        - SVA / formal
+        - Coverage
+        - Simulation / Verilator
+        - Sign-off evidence record
+        - UI
+        - Setup / Docker / deployment
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include the module (or a minimal stand-in), the Generate settings, and the claim label shown.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or generated output
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit and model
+      placeholder: "e.g. main@f49e13d, chipsutra-vlsi:3b, Docker on Ubuntu 24.04"
+    validations:
+      required: true
