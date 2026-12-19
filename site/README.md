@@ -1,53 +1,61 @@
 # ChipSutra marketing site
 
 Static, dependency-free landing page (one HTML file, inline CSS, a few SVG/PNG assets).
-No build step, no external fonts or scripts, no tracking.
+No external fonts or scripts, no tracking. A small stdlib-only script assembles the deployable folder.
 
 ```
 site/
-  index.html          the whole page
+  index.html          the whole page (uses __SITE_URL__ / __APP_URL__ placeholders)
   404.html            not-found page
   favicon.svg
   og-image.png        1200x630 social card (regenerate: python site/assets/make_og.py)
   robots.txt
   .nojekyll
   assets/logo.svg
+  build_site.py       assembles + validates the Pages artifact
 ```
 
-Preview locally:
+## Preview locally
 
 ```powershell
-cd site
-python -m http.server 8080   # http://localhost:8080
+python site/build_site.py --out _site --site-url http://localhost:8080/
+cd _site; python -m http.server 8080   # http://localhost:8080
 ```
 
-## Deploying on GitHub Pages (free)
+Add `--portal frontend/build` (after `yarn build` with `PUBLIC_URL=/portal`) to include the portal preview.
 
-**Do not enable Pages on this repo from the `site/` folder.** This repo already publishes the
-React portal through `.github/workflows/pages.yml`, and GitHub allows one Pages site per repo.
-Use one of these instead:
+## How it is hosted (GitHub Pages, free)
 
-### Option A — separate repo (recommended, zero risk to the portal)
+`.github/workflows/pages.yml` deploys on every push to `main` that touches `site/` or `frontend/`:
 
-1. Create a public repo, e.g. `sriharshaduppalli/chipsutra-site`.
-2. Copy the *contents* of `site/` to the repo root and push to `main`.
-3. Repo **Settings → Pages → Build and deployment → Deploy from a branch → `main` / `/ (root)`**.
-4. Live at `https://sriharshaduppalli.github.io/chipsutra-site/`.
+| Path | Content |
+|---|---|
+| `/` | this marketing site |
+| `/portal/` | React portal preview (needs an API to log in; not indexed) |
 
-Or name the repo `sriharshaduppalli.github.io` to serve from `https://sriharshaduppalli.github.io/`.
+Pull requests build and validate the same artifact (broken links, unresolved placeholders) without deploying.
 
-### Option B — a subdomain such as `www.chipsutra.org`
+**One-time setup:** repo **Settings → Pages → Build and deployment → Source: GitHub Actions**
+(already set). The site is then live at `https://sriharshaduppalli.github.io/ChipSutra/`.
 
-Same as Option A, then in that repo **Settings → Pages → Custom domain**, and add a DNS `CNAME`
-record from the subdomain to `sriharshaduppalli.github.io`. Leave the apex/app domain alone until you
-have decided which of marketing site vs. app owns it.
+### Optional repository variables
 
-### After deploying
+Set under **Settings → Secrets and variables → Actions → Variables**.
 
-- In `index.html`, change `og:image` (and optionally add `og:url` / `<link rel="canonical">`) to the
-  **absolute** URL of the deployed site, so link previews on LinkedIn/X/WhatsApp pick up the card.
-- Re-check the "Illustrative flow" panel and the stats strip whenever the product changes. Every figure
-  on the page is taken from `README.md`, `ROADMAP.md` and `docs/SUPPORTED_FEATURES.md`.
+| Variable | Effect when set | When unset |
+|---|---|---|
+| `PUBLIC_APP_URL` | Buttons say "Launch app" and link to it; footer shows the host | Buttons say "Get started" and link to the README quick start. The page never links to an app that is not live. |
+| `PAGES_CUSTOM_DOMAIN` | Site is served from that domain (writes `CNAME`, canonical and social URLs follow) | Served from the `github.io` project URL |
+| `PUBLIC_API_URL` | API used by the portal preview | `https://api.chipsutra.org` |
+
+### Going live on your own domain
+
+1. Decide which hostname the **site** owns and which the **app** owns. Suggested: site on
+   `www.chipsutra.org`, app on `app.chipsutra.org` (or the apex), so one does not shadow the other.
+2. DNS: `CNAME www -> sriharshaduppalli.github.io`. If Cloudflare proxies it, set SSL mode to **Full**.
+3. Set `PAGES_CUSTOM_DOMAIN=www.chipsutra.org` and, once the app is reachable over HTTPS,
+   `PUBLIC_APP_URL=https://app.chipsutra.org/`, then re-run the workflow.
+4. Settings → Pages → tick **Enforce HTTPS** once the certificate is issued.
 
 ## Content rules (keep the site credible)
 
@@ -55,3 +63,5 @@ have decided which of marketing site vs. app owns it.
 - No claim of government-scheme approval, grant, or endorsement unless there is a written sanction.
 - Keep the "not vendor sign-off" and claim-label language in line with `docs/SUPPORTED_FEATURES.md`.
 - Don't state the company's legal form (Pvt Ltd, DPIIT, Udyam) until those registrations exist.
+- Every figure on the page is taken from `README.md`, `ROADMAP.md` and `docs/SUPPORTED_FEATURES.md`; re-check
+  the "Illustrative flow" panel and the stats strip whenever the product changes.

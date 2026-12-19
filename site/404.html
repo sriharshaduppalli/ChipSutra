@@ -16,7 +16,15 @@
   <main>
     <h1>404</h1>
     <p>This signal isn’t driven — the page you asked for doesn’t exist.</p>
-    <p><a href="./">Back to ChipSutra</a> · <a href="https://chipsutra.org/">Launch the app</a></p>
+    <p><a href="__SITE_URL__">Back to ChipSutra</a><!--app--> · <a href="__APP_URL__">Launch the app</a><!--/app--></p>
   </main>
+  <script>
+    // Unknown deep link inside the portal preview: send it to the portal shell
+    // instead of showing the site's 404.
+    (function () {
+      var p = location.pathname, i = p.indexOf("/portal/");
+      if (i >= 0) location.replace(p.slice(0, i) + "/portal/");
+    })();
+  </script>
 </body>
 </html>
