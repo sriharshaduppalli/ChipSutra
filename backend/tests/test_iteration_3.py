@@ -17,8 +17,10 @@ API = f"{BASE_URL}/api"
 
 OWNER_EMAIL = "engineer@test.com"
 OWNER_PASSWORD = "Test@1234"
-INVITEE_EMAIL = "admin@chipsutra.ai"
-INVITEE_PASSWORD = "Admin@ChipSutra2026"
+INVITEE_EMAIL = os.environ.get("CHIPSUTRA_TEST_ADMIN_EMAIL", "admin@chipsutra.ai")
+INVITEE_PASSWORD = os.environ.get("CHIPSUTRA_TEST_ADMIN_PASSWORD", "")
+if not INVITEE_PASSWORD:
+    pytest.skip("set CHIPSUTRA_TEST_ADMIN_PASSWORD to run live-server tests", allow_module_level=True)
 
 COUNTER_SV = (
     "module ctr(input clk, input rst, output reg [7:0] q); "

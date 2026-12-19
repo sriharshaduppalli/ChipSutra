@@ -1,5 +1,5 @@
 # Paste your MongoDB Atlas connection string (Connect -> Drivers in Atlas).
-# Example shape: mongodb+srv://user:pass@cluster0.xxx.mongodb.net/chipsutra_db?retryWrites=true&w=majority
+# Example shape: mongodb+srv://<db_user>:<db_password>@cluster0.xxx.mongodb.net/chipsutra_db?retryWrites=true&w=majority
 param(
     [Parameter(Mandatory = $true)]
     [string]$MongoUrl

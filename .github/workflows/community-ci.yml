@@ -44,6 +44,9 @@ jobs:
       - name: Guard against tracked scratch logs or secrets
         run: python scripts/check_no_debris.py
 
+      - name: Guard against credential-shaped strings in tracked files
+        run: python scripts/check_secrets.py
+
       - name: Guard against stale docs/RULES.md catalogue
         run: python scripts/gen_rules_doc.py --check
 
