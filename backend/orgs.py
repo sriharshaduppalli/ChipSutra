@@ -228,6 +228,17 @@ def role_at_least(role: Optional[str], minimum: str) -> bool:
     return ROLE_ORDER.get((role or "").lower(), -1) >= ROLE_ORDER.get(minimum.lower(), 99)
 
 
+def can_assign_role(actor_role: Optional[str], target_role: Optional[str]) -> bool:
+    """An actor may only grant or revoke roles strictly below their own.
+
+    Stops an admin from minting owners or peer admins, or removing other admins,
+    all of which would let one compromised admin take over the organisation.
+    """
+    a = ROLE_ORDER.get((actor_role or "").lower(), -1)
+    t = ROLE_ORDER.get((target_role or "").lower(), 99)
+    return a > t
+
+
 def find_member(org: dict, user_id: str) -> Optional[Dict[str, Any]]:
     for m in (org or {}).get("members") or []:
         if m.get("user_id") == user_id:

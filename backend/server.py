@@ -5,11 +5,13 @@ load_dotenv(ROOT_DIR / '.env')
 
 import os
 import re
+import secrets
 import sys
 import uuid
 import json
 import logging
 import asyncio
+import contextvars
 import io
 import shutil
 from datetime import datetime, timezone, timedelta
@@ -26,6 +28,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
+from eda_exec import sandboxed_exec
 from llm_provider import stream_chat as llm_stream_chat, available_providers as llm_available_providers, ollama_status as llm_ollama_status
 from rag import augment_generation_context, rag_status as llm_rag_status
 from rtl_ports import extract_port_context_from_texts, rtl_ports_status, extract_modules
@@ -121,6 +124,7 @@ from signoff_evidence import (
 )
 from auth_security import (
     VALID_API_SCOPES,
+    api_key_request_allowed,
     create_oauth_state,
     extract_client_ip,
     hash_secret_token,
@@ -199,7 +203,11 @@ JWT_ALGORITHM = "HS256"
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 APP_NAME = os.environ.get("APP_NAME", "chipsutra")
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@chipsutra.ai")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@ChipSutra2026")
+# No built-in admin password: the old default was published in this repo's history.
+# Unset => a random one is generated at first seeding and logged once (lab), or the
+# admin account is not seeded at all (public mode).
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
+_LEGACY_ADMIN_PASSWORD = "Admin@ChipSutra2026"  # only used to detect and refuse it
 
 # Public / multi-user portal mode: tighter defaults for abuse + sim honesty
 PUBLIC_MODE = os.environ.get("CHIPSUTRA_PUBLIC_MODE", "false").lower() in (
@@ -384,7 +392,14 @@ def verify_password(plain: str, hashed: str) -> bool:
         return False
 
 def _signoff_signing_secret() -> str:
-    return (os.environ.get("CHIPSUTRA_SIGNOFF_SIGNING_KEY") or JWT_SECRET or "chipsutra-dev-signoff").strip()
+    """Key that signs sign-off bundles. No hard-coded fallback: a literal in the repo would
+    let anyone forge a bundle that verifies."""
+    key = (os.environ.get("CHIPSUTRA_SIGNOFF_SIGNING_KEY") or JWT_SECRET or "").strip()
+    if not key:
+        raise RuntimeError("Set CHIPSUTRA_SIGNOFF_SIGNING_KEY (or JWT_SECRET) to sign sign-off bundles")
+    if PUBLIC_MODE and key.lower() in _WEAK_JWT:
+        raise RuntimeError("CHIPSUTRA_PUBLIC_MODE requires a strong sign-off signing key")
+    return key
 
 
 def create_access_token(user_id: str, email: str, token_version: int = 0) -> str:
@@ -398,7 +413,17 @@ def create_access_token(user_id: str, email: str, token_version: int = 0) -> str
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
-async def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
+# The scoped API key (if any) behind the current request. Set by `get_current_user`
+# and read by `find_accessible_project`, so the key's project pin and read-only scope
+# apply at every `require_project` call site without each route passing it along.
+_REQUEST_API_KEY: contextvars.ContextVar = contextvars.ContextVar("request_api_key", default=None)
+
+
+async def get_current_user(
+    authorization: Optional[str] = Header(None),
+    request: Request = None,
+) -> dict:
+    _REQUEST_API_KEY.set(None)
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Not authenticated")
     token = authorization[7:].strip()
@@ -429,6 +454,13 @@ async def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
             "project_id": key_doc.get("project_id"),
             "scopes": list(key_doc.get("scopes") or []),
         }
+        if request is not None:
+            allowed, why = api_key_request_allowed(
+                user["_api_key"], request.method, request.url.path
+            )
+            if not allowed:
+                raise HTTPException(status_code=403, detail=why)
+        _REQUEST_API_KEY.set(user["_api_key"])
         return user
 
     try:
@@ -456,6 +488,7 @@ async def find_accessible_project(
     api_key: Optional[dict] = None,
 ) -> Optional[dict]:
     """Return project if user is owner, collaborator, or org member with sufficient role."""
+    api_key = api_key or _REQUEST_API_KEY.get()
     if api_key:
         pinned = api_key.get("project_id")
         if pinned and pinned != pid:
@@ -656,16 +689,39 @@ async def startup():
     await db.sta_runs.create_index([("project_id", 1), ("created_at", -1)])
     # Seed admin
     existing = await db.users.find_one({"email": ADMIN_EMAIL})
+    if existing and PUBLIC_MODE and verify_password(
+        _LEGACY_ADMIN_PASSWORD, existing.get("password_hash") or ""
+    ):
+        raise RuntimeError(
+            f"The admin account {ADMIN_EMAIL} still uses the published default password. "
+            "Reset it (forgot-password flow or a direct DB update) before running in public mode."
+        )
     if not existing:
-        await db.users.insert_one({
-            "id": str(uuid.uuid4()),
-            "email": ADMIN_EMAIL,
-            "password_hash": hash_password(ADMIN_PASSWORD),
-            "name": "ChipSutra Admin",
-            "role": "admin",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        })
-        logger.info(f"Admin user seeded: {ADMIN_EMAIL}")
+        _admin_pw = ADMIN_PASSWORD
+        _generated = False
+        if not _admin_pw and PUBLIC_MODE:
+            logger.warning(
+                "ADMIN_PASSWORD is not set and CHIPSUTRA_PUBLIC_MODE is on: "
+                "no admin account was seeded. Set ADMIN_PASSWORD to create one."
+            )
+        else:
+            if not _admin_pw:
+                _admin_pw = secrets.token_urlsafe(16)
+                _generated = True
+            await db.users.insert_one({
+                "id": str(uuid.uuid4()),
+                "email": ADMIN_EMAIL,
+                "password_hash": hash_password(_admin_pw),
+                "name": "ChipSutra Admin",
+                "role": "admin",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+            logger.info(f"Admin user seeded: {ADMIN_EMAIL}")
+            if _generated:
+                logger.warning(
+                    "ADMIN_PASSWORD was not set; generated one-time admin password: %s "
+                    "(change it after first login, or set ADMIN_PASSWORD).", _admin_pw
+                )
     init_storage()  # storage_provider abstraction — auto Emergent or local
     # Optional anonymous telemetry (opt-in, privacy-safe)
     if os.environ.get("TELEMETRY_ENABLED", "false").lower() == "true":
@@ -1501,6 +1557,9 @@ async def generate_stream(
     _durable = (os.environ.get("CHIPSUTRA_DURABLE_JOBS", "true").strip().lower()
                 not in ("0", "false", "no"))
     proj = await require_project(inp.project_id, user["id"], "editor")
+    # Promoted goldens are tenant-private: scope this request's lookups to the project's org/user.
+    from tb_promote import set_tenant as _set_promote_tenant
+    _set_promote_tenant(proj.get("org_id") or proj.get("user_id") or user["id"])
     if inp.module not in MODULE_PROMPTS:
         raise HTTPException(400, "Unknown module")
 
@@ -3877,7 +3936,7 @@ async def promote_generation(gen_id: str, inp: PromoteIn, user=Depends(get_curre
     gen = await db.generations.find_one({"id": gen_id}, {"_id": 0})
     if not gen:
         raise HTTPException(404, "Generation not found")
-    await require_project(gen["project_id"], user["id"], "editor")
+    _proj = await require_project(gen["project_id"], user["id"], "editor")
     if gen.get("module") != "testbench":
         raise HTTPException(400, "Only a testbench generation can be promoted")
     tb = (inp.corrected_output or gen.get("output") or "").strip()
@@ -3915,6 +3974,7 @@ async def promote_generation(gen_id: str, inp: PromoteIn, user=Depends(get_curre
         dut_name=((learn.get("claim") or {}).get("benched_module") or ""),
         protocol=str(learn.get("protocol_pack") or learn.get("protocol") or "generic"),
         note=inp.note or "",
+        tenant=str(_proj.get("org_id") or _proj.get("user_id") or user["id"]),
     )
     learn["promote"] = {k: v for k, v in result.items() if k != "path"}
     await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
@@ -4757,7 +4817,7 @@ int main(int argc, char** argv) {{
                                 yield log(f"$ {' '.join(cmd)}")
                                 yield log(f"[manifest] tools: {manifest.get('tool_versions', {})}")
                                 try:
-                                    proc = await asyncio.create_subprocess_exec(
+                                    proc = await sandboxed_exec(
                                         *cmd, cwd=tmp,
                                         stdout=asyncio.subprocess.PIPE,
                                         stderr=asyncio.subprocess.STDOUT,
@@ -4781,7 +4841,7 @@ int main(int argc, char** argv) {{
                                             exe_path += ".exe"
                                         if os.path.exists(exe_path):
                                             yield log(f"$ ./obj_dir/{exe_name}")
-                                            rp = await asyncio.create_subprocess_exec(exe_path, cwd=tmp,
+                                            rp = await sandboxed_exec(exe_path, cwd=tmp,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
                                             assert rp.stdout is not None
                                             async for raw, is_timeout in _stream_with_timeout(rp, 30.0):
@@ -4875,7 +4935,7 @@ int main(int argc, char** argv) {{
                                 await db.simulations.update_one({"id": sim_id}, {"$set": {"manifest": manifest}})
                                 yield log(f"$ {' '.join(cmd)}")
                                 try:
-                                    proc = await asyncio.create_subprocess_exec(
+                                    proc = await sandboxed_exec(
                                         *cmd, cwd=tmp,
                                         stdout=asyncio.subprocess.PIPE,
                                         stderr=asyncio.subprocess.STDOUT,
@@ -5086,7 +5146,7 @@ int main(int argc, char** argv) {{
                     file_hashes=sha256_paths(written),
                     extra={"seed": seed, "regression_id": regression_id},
                 )
-                proc = await asyncio.create_subprocess_exec(
+                proc = await sandboxed_exec(
                     *cmd,
                     cwd=tmp,
                     stdout=asyncio.subprocess.PIPE,
@@ -5107,7 +5167,7 @@ int main(int argc, char** argv) {{
                         exe_win = exe + ".exe"
                         if os.path.exists(exe_win):
                             exe = exe_win
-                    rp = await asyncio.create_subprocess_exec(
+                    rp = await sandboxed_exec(
                         exe,
                         cwd=tmp,
                         stdout=asyncio.subprocess.PIPE,
@@ -5915,6 +5975,8 @@ async def list_org_audit_logs(oid: str, limit: int = Query(100, ge=1, le=500), u
 async def add_org_member(oid: str, inp: OrgMemberIn, request: Request = None, user=Depends(get_current_user)):
     """Invite a seat. Rejected when the plan's seat limit is reached."""
     doc = await _require_org(oid, user["id"], "admin")
+    if not org_model.can_assign_role(doc.get("current_role"), inp.role):
+        raise HTTPException(403, "You can only add members with a role below your own")
     invitee = await db.users.find_one({"email": str(inp.email).lower()}, {"_id": 0, "id": 1})
     if not invitee:
         raise HTTPException(400, "No ChipSutra user with that email yet")
@@ -5949,6 +6011,11 @@ async def add_org_member(oid: str, inp: OrgMemberIn, request: Request = None, us
 @api.delete("/orgs/{oid}/members/{uid}")
 async def remove_org_member(oid: str, uid: str, request: Request = None, user=Depends(get_current_user)):
     doc = await _require_org(oid, user["id"], "admin")
+    _target = org_model.find_member(doc, uid)
+    if _target and uid != user["id"] and not org_model.can_assign_role(
+        doc.get("current_role"), _target.get("role")
+    ):
+        raise HTTPException(403, "You can only remove members with a role below your own")
     try:
         updated = org_model.remove_member(doc, uid)
     except org_model.OrgError as exc:
@@ -6148,7 +6215,7 @@ prep -top {top}
                         cmd = [SBY_BIN, "-f", "chipsutra.sby"]
                         yield log(f"$ {' '.join(cmd)}")
                         try:
-                            proc = await asyncio.create_subprocess_exec(*cmd, cwd=tmp,
+                            proc = await sandboxed_exec(*cmd, cwd=tmp,
                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
                             assert proc.stdout is not None
                             saw_prep_error = False
@@ -6476,7 +6543,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                             synth_cmd = [YOSYS_BIN, "-s", os.path.basename(ys)]
                             logs.append("$ " + " ".join(synth_cmd))
                             yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                            proc = await asyncio.create_subprocess_exec(
+                            proc = await sandboxed_exec(
                                 *synth_cmd,
                                 cwd=tmp,
                                 stdout=asyncio.subprocess.PIPE,
@@ -6514,7 +6581,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         )
                         logs.append("$ " + " ".join(eqy_cmd))
                         yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                        proc = await asyncio.create_subprocess_exec(
+                        proc = await sandboxed_exec(
                             *eqy_cmd,
                             cwd=tmp,
                             stdout=asyncio.subprocess.PIPE,
@@ -6582,7 +6649,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         )
                         logs.append("$ " + " ".join(cmd))
                         yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                        proc = await asyncio.create_subprocess_exec(
+                        proc = await sandboxed_exec(
                             *cmd,
                             cwd=tmp,
                             stdout=asyncio.subprocess.PIPE,
@@ -6781,7 +6848,7 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                     )
                     logs.append("$ " + " ".join(cmd))
                     yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                    proc = await asyncio.create_subprocess_exec(
+                    proc = await sandboxed_exec(
                         *cmd,
                         cwd=tmp,
                         stdout=asyncio.subprocess.PIPE,
@@ -7064,7 +7131,7 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                     )
                     logs.append("$ " + " ".join(cmd))
                     yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                    proc = await asyncio.create_subprocess_exec(
+                    proc = await sandboxed_exec(
                         *cmd,
                         cwd=tmp,
                         stdout=asyncio.subprocess.PIPE,
@@ -7421,7 +7488,7 @@ async def cdc_analyze(inp: CdcIn, user=Depends(get_current_user)):
                 ys = os.path.join(tmp, "cdc.ys")
                 with open(ys, "w", encoding="utf-8") as fh:
                     fh.write(script)
-                proc = await asyncio.create_subprocess_exec(
+                proc = await sandboxed_exec(
                     YOSYS_BIN, "-s", "cdc.ys",
                     cwd=tmp,
                     stdout=asyncio.subprocess.PIPE,
