@@ -162,21 +162,93 @@ async def tail_events(
         await asyncio.sleep(poll_s)
 
 
-class JobRecorder:
-    """Assigns sequence numbers and persists each event as it is produced."""
+def _coalesce_window_s() -> float:
+    """How long consecutive `delta` token frames are merged before one write.
 
-    def __init__(self, db, gen_id: str, *, start_seq: int = 0):
+    A generate streams hundreds of tiny `delta` frames. One Mongo insert per frame
+    costs ~15-30x more write IOPS than the viewer can perceive, so frames are merged
+    into one row per window. 0 disables merging (one row per frame).
+    """
+    try:
+        ms = float(os.environ.get("CHIPSUTRA_EVENT_COALESCE_MS", "200"))
+    except ValueError:
+        ms = 200.0
+    return max(0.0, ms) / 1000.0
+
+
+# Flush early if merged text grows past this, whatever the window says.
+COALESCE_MAX_CHARS = 4000
+
+
+class JobRecorder:
+    """Assigns sequence numbers and persists each event as it is produced.
+
+    Consecutive `delta` frames are merged into one stored event (see
+    `_coalesce_window_s`). Order is preserved: any other frame flushes the pending
+    text first, so a reader never sees a `progress` frame before text that was
+    produced ahead of it. A stalled producer cannot strand text, because a timer
+    flushes the buffer when the window elapses with no further frames.
+    """
+
+    def __init__(self, db, gen_id: str, *, start_seq: int = 0, coalesce_s: Optional[float] = None):
         self.db = db
         self.gen_id = gen_id
         self.seq = int(start_seq)
         self.closed = False
+        self._window = _coalesce_window_s() if coalesce_s is None else max(0.0, float(coalesce_s))
+        self._pending: List[str] = []
+        self._pending_chars = 0
+        self._timer: Optional[asyncio.TimerHandle] = None
+        self._lock = asyncio.Lock()
+
+    async def _write(self, ev: Dict[str, Any]) -> None:
+        self.seq += 1
+        await append_event(self.db, self.gen_id, ev, seq=self.seq)
+
+    async def _flush_locked(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if not self._pending:
+            return
+        text = "".join(self._pending)
+        self._pending = []
+        self._pending_chars = 0
+        await self._write({"type": "delta", "content": text})
+
+    async def flush(self) -> None:
+        """Persist any buffered token text now. Safe to call repeatedly."""
+        async with self._lock:
+            await self._flush_locked()
+
+    def _arm_timer(self) -> None:
+        if self._timer is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._timer = loop.call_later(self._window, lambda: asyncio.ensure_future(self._timer_flush()))
+
+    async def _timer_flush(self) -> None:
+        self._timer = None
+        await self.flush()
 
     async def record(self, payload: str) -> Optional[Dict[str, Any]]:
         ev = parse_sse(payload)
         if ev is None:
             return None
-        self.seq += 1
-        await append_event(self.db, self.gen_id, ev, seq=self.seq)
-        if ev.get("type") in TERMINAL_TYPES:
-            self.closed = True
+        async with self._lock:
+            if self._window > 0 and ev.get("type") == "delta" and isinstance(ev.get("content"), str):
+                self._pending.append(ev["content"])
+                self._pending_chars += len(ev["content"])
+                if self._pending_chars >= COALESCE_MAX_CHARS:
+                    await self._flush_locked()
+                else:
+                    self._arm_timer()
+                return ev
+            await self._flush_locked()
+            await self._write(ev)
+            if ev.get("type") in TERMINAL_TYPES:
+                self.closed = True
         return ev
