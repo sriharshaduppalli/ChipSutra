@@ -40,9 +40,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Verilator
+      - name: Install Verilator and Z3 constraint solver
         working-directory: .
-        run: sudo apt-get update && sudo apt-get install -y verilator
+        run: sudo apt-get update && sudo apt-get install -y verilator z3
 
       - name: Report Verilator version
         run: verilator --version
