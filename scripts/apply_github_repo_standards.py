@@ -61,7 +61,10 @@ def apply_standards(repo: str, *, strict_checks: list[str] | None = None, dry_ru
     if r.returncode != 0:
         sys.stderr.write(f"WARN: private-vulnerability-reporting returned {r.returncode}: {r.stderr.strip()}\n")
 
-    # 3. Dependabot automated security fixes
+    # 3. Dependabot vulnerability alerts + automated security fixes
+    r = _gh(["api", "-X", "PUT", f"repos/{repo}/vulnerability-alerts"], dry_run=dry_run)
+    if r.returncode != 0:
+        sys.stderr.write(f"WARN: vulnerability-alerts returned {r.returncode}: {r.stderr.strip()}\n")
     r = _gh(["api", "-X", "PUT", f"repos/{repo}/automated-security-fixes"], dry_run=dry_run)
     if r.returncode != 0:
         sys.stderr.write(f"WARN: automated-security-fixes returned {r.returncode}: {r.stderr.strip()}\n")
