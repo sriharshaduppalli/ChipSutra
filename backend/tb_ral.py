@@ -5,27 +5,10 @@ Pure SV model is Verilator-friendly. UVM RAL is for commercial simulators.
 """
 from __future__ import annotations
 
-import re
 from typing import Any, Dict, List, Optional
 
-_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-
-
-def _ident(name: str, fallback: str) -> str:
-    s = re.sub(r"[^A-Za-z0-9_]", "_", (name or "").strip())
-    if not s or s[0].isdigit():
-        s = f"{fallback}_{s}" if s else fallback
-    if not _ID_RE.match(s):
-        s = fallback
-    return s
-
-
-from core.numbers import as_int
-
-
-def _int(val: Any, default: int = 0) -> int:
-    res = as_int(val, default)
-    return default if res is None else res
+from core.names import sv_ident as _ident
+from core.numbers import as_int as _int
 
 
 def _hex(val: int, bits: int = 32) -> str:

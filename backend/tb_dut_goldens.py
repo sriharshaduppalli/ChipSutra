@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from core.sv import port_bits, sv_field
 from tb_skeleton import (
     _by_name,
     classify_ports,
@@ -280,10 +281,7 @@ def detect_can_model(roles: Dict[str, Any]) -> Optional[dict]:
 
 
 def _rand_field(p: dict) -> str:
-    bits = width_bits(p.get("width", ""), p)
-    if bits <= 1:
-        return f"  rand bit {p['name']};"
-    return f"  rand bit [{bits - 1}:0] {p['name']};"
+    return sv_field(p["name"], port_bits(p), vec="bit", rand=True)
 
 
 def render_combo_layered_tb(

@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Dict, List
 
+from core.sv import strip_sv_comments as _strip_comments
 from rules.schema import LintRule
 
 
@@ -27,11 +28,6 @@ def _regex_checker(pattern: str, message: str, *, flags: int = 0, invert: bool =
         return hits
 
     return _run
-
-
-def _strip_comments(sv: str) -> str:
-    no_block = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), sv or "", flags=re.S)
-    return re.sub(r"//[^\n]*", "", no_block)
 
 
 def _check_tautological_sva(sv: str) -> List[Dict[str, object]]:

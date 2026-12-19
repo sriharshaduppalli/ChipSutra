@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from core.names import sv_ident
 from rtl_ports import extract_modules
 from spec_ir import extract_spec_ir
 
@@ -25,10 +26,7 @@ def _norm(s: str) -> str:
 
 
 def _safe(s: str, fallback: str = "dut") -> str:
-    out = re.sub(r"[^A-Za-z0-9_]", "_", (s or fallback).strip()) or fallback
-    if out[0].isdigit():
-        out = f"d_{out}"
-    return out[:48]
+    return sv_ident(s, fallback, digit_prefix="d_", max_len=48)
 
 
 def _width(p: dict) -> str:

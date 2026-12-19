@@ -23,12 +23,7 @@ _SWACCESS = {
 }
 
 
-from core.numbers import as_int
-
-
-def _int(val: Any, default: int = 0) -> int:
-    res = as_int(val, default)
-    return default if res is None else res
+from core.numbers import as_int as _int
 
 
 def _parse_bits(spec: Any) -> tuple[int, int]:

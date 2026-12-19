@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.sv import sv_type, width_bits
 
 _CLK_RE = re.compile(r"^(clk|clock|clk_i|clk_in|aclk|pclk|sclk|hclk|scl)$", re.I)
 _RST_RE = re.compile(
@@ -21,23 +22,6 @@ _FORCE_LLM_RE = re.compile(
     r"full\s+uvm|class\s+\w+_env|llm\s*only|no\s*skeleton)\b",
     re.I,
 )
-
-
-def width_bits(width: str, port: Optional[dict] = None) -> int:
-    if port and isinstance(port.get("bits"), int) and port["bits"] > 0:
-        return int(port["bits"])
-    w = (width or "").strip()
-    if not w:
-        return 1
-    m = re.match(r"\[(\d+)\s*:\s*(\d+)\]", w)
-    if m:
-        return abs(int(m.group(1)) - int(m.group(2))) + 1
-    return 1
-
-
-def sv_type(width: str, port: Optional[dict] = None) -> str:
-    bits = width_bits(width, port)
-    return "logic" if bits == 1 else f"logic [{bits - 1}:0]"
 
 
 def _by_name(ports: List[dict], *names: str) -> Optional[dict]:

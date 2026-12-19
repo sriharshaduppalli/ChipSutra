@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from core.sv import module_port_names
 from dv_planner import classify_dut
 from rtl_ir import extract_rtl_ir, ir_brief_lines
 from tb_methodology import normalize_methodology
@@ -126,16 +127,6 @@ _VIP_FILES: dict[str, str] = {
     "edge": "protocol_vip_simple.txt",
     "cdc": "protocol_vip_simple.txt",
 }
-
-
-def _names(modules: Optional[Sequence[dict]]) -> List[str]:
-    out: List[str] = []
-    for m in modules or []:
-        for p in m.get("ports") or []:
-            n = (p.get("name") or "").strip()
-            if n:
-                out.append(n)
-    return out
 
 
 def detect_protocol_variant(protocol: str, name_set: set, rtl_text: str = "") -> Dict[str, Any]:
@@ -404,7 +395,7 @@ def analyze_design(
 ) -> Dict[str, Any]:
     """Full pre-generate design analysis."""
     dut = classify_dut(modules, rtl_text=rtl_text, user_config=user_config)
-    name_set = {n.lower() for n in _names(modules)}
+    name_set = set(module_port_names(modules, lower=True))
     variant_info = detect_protocol_variant(dut["protocol"], name_set, rtl_text)
     knobs = (user_config or {}).get("protocol_knobs") or {}
     if knobs.get("spi_mode") is not None and dut["protocol"] == "spi":

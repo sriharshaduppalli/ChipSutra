@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.names import sv_ident
+from core.sv import port_bits, sv_field
 from tb_skeleton import (
     classify_ports,
     detect_counter_model,
@@ -20,10 +22,7 @@ from tb_skeleton import (
 
 
 def _safe_id(name: str, fallback: str = "dut") -> str:
-    n = "".join(c if c.isalnum() or c == "_" else "_" for c in (name or fallback))
-    if not n or n[0].isdigit():
-        n = "d_" + n
-    return n
+    return sv_ident(name, fallback, digit_prefix="d_")
 
 
 def _iface_signals(ports: List[dict], clk_name: Optional[str]) -> List[str]:
@@ -52,19 +51,11 @@ def _dut_port_map(ports: List[dict], *, vif: str = "vif", clk_name: Optional[str
 
 
 def _rand_field(p: dict) -> str:
-    n = p["name"]
-    bits = width_bits(p.get("width") or "", p)
-    if bits == 1:
-        return f"  rand bit {n};"
-    return f"  rand logic [{bits - 1}:0] {n};"
+    return sv_field(p["name"], port_bits(p), rand=True)
 
 
 def _obs_field(p: dict) -> str:
-    n = p["name"]
-    bits = width_bits(p.get("width") or "", p)
-    if bits == 1:
-        return f"  bit {n};"
-    return f"  logic [{bits - 1}:0] {n};"
+    return sv_field(p["name"], port_bits(p))
 
 
 def _detect_kind(

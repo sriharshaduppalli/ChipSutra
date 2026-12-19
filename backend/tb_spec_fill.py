@@ -32,6 +32,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from core.sv import ports_brief as _ports_brief
+from core.sv import raw_decl, strip_sv_comments
 from tb_model_fill import (
     ScoreboardFillError,
     _CHECK_RE,
@@ -66,10 +67,6 @@ def build_spec_fill_prompt(
     ]
     out_t = outs[0] if outs else "y"
 
-    def _decl(p: dict) -> str:
-        w = (p.get("width") or "").strip()
-        return f"logic {w} {p.get('name')}" if w else f"logic {p.get('name')}"
-
     ins = [
         p
         for p in ports
@@ -77,9 +74,9 @@ def build_spec_fill_prompt(
         and (p.get("name") or "").lower()
         not in {"clk", "clock", "aclk", "pclk", "hclk", "sclk", "rst", "reset", "rst_n", "rstn", "reset_n"}
     ]
-    in_decls = ", ".join(_decl(p) for p in ins) or "logic unused"
+    in_decls = ", ".join(raw_decl(p) for p in ins) or "logic unused"
     out_port = next((p for p in ports if (p.get("name") or "") == out_t), {})
-    out_decl = _decl(out_port) if out_port else f"logic {out_t}"
+    out_decl = raw_decl(out_port) if out_port else f"logic {out_t}"
 
     req_lines = []
     for r in (requirements or [])[:12]:
@@ -112,9 +109,7 @@ def build_spec_fill_prompt(
 
 def _strip_comments(text: str) -> str:
     """Remove // and /* */ comments so a // REQ-n label cannot count as a check."""
-    t = re.sub(r"/\*.*?\*/", " ", text or "", flags=re.S)
-    t = re.sub(r"//[^\n]*", " ", t)
-    return t
+    return strip_sv_comments(text, keep_lines=False)
 
 
 # A spec that withholds the function cannot yield a functional checker. Models
