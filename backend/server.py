@@ -3197,7 +3197,13 @@ async def restate_generation_waivers(
     from datetime import date as _date
 
     learn = dict(gen.get("learning") or {})
-    learn["signoff_record"] = restate_waivers(rec, waivers=waived, today=_date.today())
+    # UTC, matching waiver_state() and the rest of the codebase. Using local
+    # date here meant a waiver could be accepted or rejected differently
+    # depending on the server's timezone: at 00:11 IST the local date is one day
+    # ahead of UTC, so "expires today" flipped from rejected to valid.
+    learn["signoff_record"] = restate_waivers(
+        rec, waivers=waived, today=datetime.now(timezone.utc).date()
+    )
     await db.generations.update_one({"id": gen_id}, {"$set": {"learning": learn}})
     out = learn["signoff_record"]
     return {
