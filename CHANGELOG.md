@@ -18,6 +18,13 @@ All notable changes to ChipSutra are recorded here. Format follows
   findings to SVA, coverage, RTL and testbench results. Knowledge files keep ChipSutra's own wording
   without source labels. `scripts/check_external_names.py` enforces this in CI and pre-commit.
   Icarus extra include dirs are now `CHIPSUTRA_IVERILOG_INCDIR`.
+- The ChipSutra-VLSI-LLM mirror follows `toolchain.json` too. The exporter discovers every
+  `Modelfile.<tag>`, reports Modelfiles the mirror should delete, and publishes a generated
+  `toolchain.env` (model name, default tag, Ollama URL, download URL, winget ID, CI Python) that the mirror's
+  scripts read. The Compose `ollama-bootstrap` derives the Modelfile from the tag and the base from
+  its `FROM` line, and fails on an unknown tag instead of silently building 3b. `toolchain.py check`
+  verifies each `models.*` tag has a Modelfile and that `models.fast_base` matches its `FROM`. The
+  mirror clone URL and the Ollama installer ID and URL now come from `toolchain.json`.
 - Rule checks are bounded to one statement or block, so every rule stays fast on adversarial input.
 - `toolchain.json` is the single source for Node/Python versions, base images, the OSS CAD Suite
   release, ports, public URLs, model tags and repo paths. Workflows and the Windows launchers read

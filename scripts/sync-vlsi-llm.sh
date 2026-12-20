@@ -46,7 +46,7 @@ trap cleanup EXIT
 
 if [ -z "$REPO" ]; then
   TMP_DIR="$(mktemp -d)"
-  git clone --depth 1 https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM.git "$TMP_DIR/llm"
+  git clone --depth 1 "$("$PY" "$ROOT/scripts/toolchain.py" get repos.vlsi_llm)" "$TMP_DIR/llm"
   REPO="$TMP_DIR/llm"
   echo "[export] cloned mirror into temp dir"
 fi

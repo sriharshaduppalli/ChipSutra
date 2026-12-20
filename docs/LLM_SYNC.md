@@ -29,6 +29,12 @@ Running the old sync would have **regressed the product**, including back to `re
    - Compose `ollama-bootstrap` recreates when `VERSION` changes (or set `OLLAMA_FORCE_RECREATE=1`)
    - Native: `ollama create chipsutra-vlsi:3b -f models/chipsutra-vlsi/Modelfile.3b`
 
+To add a model size, add `Modelfile.<tag>` with the version header and a `FROM` line. The exporter,
+the Compose bootstrap and the mirror's scripts all discover tags from the Modelfiles and read the
+base model from `FROM`, so no script needs a per-tag edit. `scripts/toolchain.py check` fails if a
+`models.*` tag in `toolchain.json` has no Modelfile, or if `models.fast_base` disagrees with that
+Modelfile's `FROM`.
+
 ## Drift check (CI)
 
 ```bash
@@ -39,9 +45,16 @@ Exit code 1 means the mirror is stale. Run it in CI so the two copies cannot sil
 — that divergence is what made the public repo ship a 4,096-token window, a 1.18 repeat penalty,
 and no baked few-shot while the product ran on 1.05 with a few-shot.
 
-Mirrored files: `Modelfile.{1.5b,3b,7b,14b}`, `VERSION`, `COMPETITIVE.md`, and the RAG prompts
-`vlsi_protocols_compact.txt`, `vlsi_soc_dft_power.txt`, `vlsi_verification_glossary.txt`,
-`covergroup_patterns.txt`.
+Mirrored files: every `Modelfile.<tag>` (not `*.example`), `VERSION`, `COMPETITIVE.md`, the RAG
+prompts `vlsi_protocols_compact.txt`, `vlsi_soc_dft_power.txt`, `vlsi_verification_glossary.txt`,
+`covergroup_patterns.txt`, and a generated `toolchain.env`. A Modelfile removed here is reported as
+stale in the mirror and deleted on export. Source paths come from `toolchain.json`
+(`paths.modelfiles`, `paths.knowledge`); the clone URL is `repos.vlsi_llm`.
+
+`toolchain.env` is the mirror's single settings file, generated from `toolchain.json`: the model
+name and default tag (`models.fast`), the local Ollama URL (`ports.ollama`), and the Ollama
+download URL and winget ID (`ollama.*`), and the Python version its CI uses (`runtime.python`). The mirror's scripts load it and let an environment
+variable of the same name override any value. Change these in `toolchain.json`, then export.
 
 **Not mirrored on purpose:** `LORA.md` is ChipSutra-internal (it references `scripts/export_lora_dataset.py`
 and `storage/learning/`, which do not exist in the mirror). The mirror keeps its own

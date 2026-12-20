@@ -14,6 +14,8 @@ on:
       - "backend/knowledge/vlsi_*.txt"
       - "backend/knowledge/covergroup_patterns.txt"
       - "scripts/export_vlsi_llm.py"
+      - "scripts/toolchain.py"
+      - "toolchain.json"
 
 permissions:
   contents: read
@@ -39,8 +41,9 @@ jobs:
           python-version: ${{ steps.toolchain.outputs.runtime_python }}
 
       - name: Fetch the public mirror
-        run: |
-          git clone --depth 1 https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM.git /tmp/mirror
+        env:
+          MIRROR_URL: ${{ steps.toolchain.outputs.repos_vlsi_llm }}
+        run: git clone --depth 1 "$MIRROR_URL" /tmp/mirror
 
       - name: Check for drift (repo must match models/chipsutra-vlsi)
         run: |

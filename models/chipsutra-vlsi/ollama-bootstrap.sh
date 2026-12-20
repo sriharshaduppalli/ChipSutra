@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pull Qwen base + create ChipSutra-VLSI tag. Used by Docker Compose (models/chipsutra-vlsi mount).
+# Pull the Modelfile's base + create the ChipSutra-VLSI tag. Used by Docker Compose (models/chipsutra-vlsi mount).
 # Recreates the tag when mounted VERSION differs from last bootstrap (Modelfile upgrades).
 set -eu
 
@@ -9,13 +9,19 @@ export OLLAMA_HOST
 MODEL="${OLLAMA_MODEL:-chipsutra-vlsi:3b}"
 DIR="${MODELFILE_DIR:-/modelfiles}"
 FORCE="${OLLAMA_FORCE_RECREATE:-0}"
-MARKER="/root/.ollama/chipsutra-vlsi.bootstrap-version"
+MARKER="${OLLAMA_BOOTSTRAP_MARKER:-/root/.ollama/chipsutra-vlsi.bootstrap-version}"
 
-case "$MODEL" in
-  *1.5b*) BASE="qwen2.5-coder:1.5b"; MF="Modelfile.1.5b" ;;
-  *7b*)   BASE="qwen2.5-coder:7b";   MF="Modelfile.7b" ;;
-  *)      BASE="qwen2.5-coder:3b";   MF="Modelfile.3b" ;;
-esac
+# Tag "chipsutra-vlsi:<tag>" builds Modelfile.<tag>; its FROM line names the base to pull.
+MF="Modelfile.${MODEL##*:}"
+if [ ! -f "$DIR/$MF" ]; then
+  echo "[chipsutra-vlsi] ERROR: $MODEL needs $DIR/$MF (available: $(cd "$DIR" && ls Modelfile.* 2>/dev/null | tr '\n' ' '))" >&2
+  exit 1
+fi
+BASE="$(sed -n 's/^FROM[[:space:]][[:space:]]*//p' "$DIR/$MF" | head -n 1)"
+if [ -z "$BASE" ]; then
+  echo "[chipsutra-vlsi] ERROR: $DIR/$MF has no FROM line" >&2
+  exit 1
+fi
 
 WANT_VER="unknown"
 if [ -f "$DIR/VERSION" ]; then
@@ -45,11 +51,6 @@ fi
 
 echo "[chipsutra-vlsi] pulling $BASE ..."
 ollama pull "$BASE"
-
-if [ ! -f "$DIR/$MF" ]; then
-  echo "[chipsutra-vlsi] ERROR: missing $DIR/$MF" >&2
-  exit 1
-fi
 
 echo "[chipsutra-vlsi] creating $MODEL from $MF ..."
 ollama create "$MODEL" -f "$DIR/$MF"

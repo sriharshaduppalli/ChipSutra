@@ -23,23 +23,20 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import shutil
 import sys
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-ROOT = Path(__file__).resolve().parents[1]
-MODELS = ROOT / "models" / "chipsutra-vlsi"
-KNOWLEDGE = ROOT / "backend" / "knowledge"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from toolchain import ROOT, load as load_toolchain, modelfile_base  # noqa: E402
 
-# ChipSutra file -> repo file. The repo keeps its historical layout so existing
-# links and scripts keep working.
-MODELFILE_MAP = {
-    "Modelfile.1.5b": "modelfiles/Modelfile.1.5b",
-    "Modelfile.3b": "modelfiles/Modelfile.3b",
-    "Modelfile.7b": "modelfiles/Modelfile.7b",
-    "Modelfile.14b": "modelfiles/Modelfile.14b",
-}
+_TC = load_toolchain()
+MODELS = ROOT / _TC["paths"]["modelfiles"]
+KNOWLEDGE = ROOT / _TC["paths"]["knowledge"]
+
+# The repo keeps its historical layout so existing links and scripts keep working.
+MIRROR_MODELFILE_DIR = "modelfiles"
+MIRROR_ENV = "toolchain.env"
 # RAG prompt files the app retrieves. Four are shared with the repo's prompts/.
 RAG_MAP = {
     "vlsi_protocols_compact.txt": "prompts/vlsi_protocols_compact.txt",
@@ -55,6 +52,33 @@ DOC_MAP = {
     # repo users commands that fail.
     "COMPETITIVE.md": "docs/COMPETITIVE.md",
 }
+
+# One output = (label, path inside the mirror, exact bytes the mirror must hold).
+Output = Tuple[str, Path, bytes]
+
+
+def modelfiles() -> List[Path]:
+    """Every buildable Modelfile (`Modelfile.<tag>`); `*.example` templates are not published."""
+    return sorted(p for p in MODELS.glob("Modelfile.*") if p.is_file() and not p.name.endswith(".example"))
+
+
+def mirror_env(tc: dict = _TC) -> str:
+    """The mirror's `toolchain.env`: the subset of toolchain.json its scripts need."""
+    name, default_tag = tc["models"]["fast"].split(":", 1)
+    rows = [
+        ("CHIPSUTRA_VLSI_MODEL", name),
+        ("CHIPSUTRA_VLSI_DEFAULT_TAG", default_tag),
+        ("OLLAMA_URL", f"http://localhost:{tc['ports']['ollama']}"),
+        ("OLLAMA_DOWNLOAD_URL", tc["ollama"]["download_url"]),
+        ("OLLAMA_WINGET_ID", tc["ollama"]["winget_id"]),
+        ("CHIPSUTRA_PYTHON_VERSION", tc["runtime"]["python"]),
+    ]
+    head = [
+        "# Generated from ChipSutra toolchain.json by scripts/export_vlsi_llm.py. Do not edit here.",
+        "# An environment variable with the same name overrides any value.",
+        "# Model tags and base images come from modelfiles/Modelfile.<tag> (the FROM line).",
+    ]
+    return "\n".join(head + [f"{k}={v}" for k, v in rows]) + "\n"
 
 
 def version_drift() -> List[str]:
@@ -73,10 +97,10 @@ def version_drift() -> List[str]:
     if not want:
         return ["VERSION file is empty"]
 
-    for name in MODELFILE_MAP:
-        p = MODELS / name
-        if not p.is_file():
-            continue
+    for p in modelfiles():
+        name = p.name
+        if not modelfile_base(p):
+            problems.append(f"{name} has no FROM line")
         first = p.read_text(encoding="utf-8", errors="ignore").splitlines()[:1]
         header = first[0] if first else ""
         if f"v{want}" not in header:
@@ -92,64 +116,57 @@ def version_drift() -> List[str]:
     return problems
 
 
-def sha(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def pairs() -> List[Tuple[Path, Path, str]]:
-    """(source, destination, label) for every file that should mirror."""
-    out: List[Tuple[Path, Path, str]] = []
-    for src_name, dst_rel in MODELFILE_MAP.items():
-        src = MODELS / src_name
-        if src.is_file():
-            out.append((src, Path(dst_rel), f"model {src_name}"))
+def outputs() -> List[Output]:
+    """Every file the mirror must hold, with its exact content."""
+    out: List[Output] = []
+    for src in modelfiles():
+        out.append((f"model {src.name}", Path(MIRROR_MODELFILE_DIR) / src.name, src.read_bytes()))
     for src_name, dst_rel in RAG_MAP.items():
         src = KNOWLEDGE / src_name
         if src.is_file():
-            out.append((src, Path(dst_rel), f"rag {src_name}"))
+            out.append((f"rag {src_name}", Path(dst_rel), src.read_bytes()))
     for src_name, dst_rel in DOC_MAP.items():
         src = MODELS / src_name
         if src.is_file():
-            out.append((src, Path(dst_rel), f"doc {src_name}"))
+            out.append((f"doc {src_name}", Path(dst_rel), src.read_bytes()))
     ver = MODELS / "VERSION"
     if ver.is_file():
-        out.append((ver, Path("VERSION"), "VERSION"))
+        out.append(("VERSION", Path("VERSION"), ver.read_bytes()))
+    out.append(("env toolchain.env", Path(MIRROR_ENV), mirror_env().encode("utf-8")))
     return out
 
 
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+
+
 def compare(repo: Path) -> Dict[str, List[Tuple[str, str]]]:
-    """Classify every mirrored file as same / differs / missing_in_repo / missing_in_source."""
-    result: Dict[str, List[Tuple[str, str]]] = {
-        "same": [], "differs": [], "missing_in_repo": [], "missing_in_source": [],
-    }
-    for src, dst_rel, label in pairs():
+    """Classify every mirrored file as same / differs / missing_in_repo / stale_in_repo."""
+    result: Dict[str, List[Tuple[str, str]]] = {"same": [], "differs": [], "missing_in_repo": [], "stale_in_repo": []}
+    for label, dst_rel, data in outputs():
         dst = repo / dst_rel
-        if not src.is_file():
-            result["missing_in_source"].append((label, str(dst_rel)))
-            continue
         if not dst.is_file():
-            result["missing_in_repo"].append((label, str(dst_rel)))
+            result["missing_in_repo"].append((label, dst_rel.as_posix()))
             continue
-        (result["same"] if sha(src) == sha(dst) else result["differs"]).append(
-            (label, str(dst_rel))
-        )
+        same = _digest(dst.read_bytes()) == _digest(data)
+        result["same" if same else "differs"].append((label, dst_rel.as_posix()))
+    published = {p.name for p in modelfiles()}
+    for extra in sorted((repo / MIRROR_MODELFILE_DIR).glob("Modelfile.*")):
+        if extra.name not in published:
+            result["stale_in_repo"].append((f"model {extra.name}", f"{MIRROR_MODELFILE_DIR}/{extra.name}"))
     return result
 
 
 def report(rep: Dict[str, List[Tuple[str, str]]]) -> bool:
-    drift = rep["differs"] + rep["missing_in_repo"]
+    drift = rep["differs"] + rep["missing_in_repo"] + rep["stale_in_repo"]
     for label, rel in rep["same"]:
         print(f"  ok        {label:<28} {rel}")
     for label, rel in rep["differs"]:
         print(f"  DRIFT     {label:<28} {rel}")
     for label, rel in rep["missing_in_repo"]:
         print(f"  MISSING   {label:<28} {rel}  (not in repo)")
-    for label, rel in rep["missing_in_source"]:
-        print(f"  skipped   {label:<28} {rel}  (no source file)")
+    for label, rel in rep["stale_in_repo"]:
+        print(f"  STALE     {label:<28} {rel}  (no longer published; delete it)")
     return not drift
 
 
@@ -186,7 +203,7 @@ def main() -> int:
     if args.check:
         print()
         if in_sync and not vdrift:
-            print("in sync - repo matches models/chipsutra-vlsi")
+            print(f"in sync - repo matches {MODELS.relative_to(ROOT).as_posix()}")
             return 0
         if not in_sync:
             print("DRIFT: repo is out of date. Run without --check to export.")
@@ -204,14 +221,18 @@ def main() -> int:
         return 0
 
     verb = "would write" if args.dry_run else "wrote"
-    for src, dst_rel, label in pairs():
+    for label, dst_rel, data in outputs():
         dst = repo / dst_rel
-        if dst.is_file() and sha(src) == sha(dst):
+        if dst.is_file() and _digest(dst.read_bytes()) == _digest(data):
             continue
         if not args.dry_run:
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-        print(f"  {verb} {label:<28} -> {dst_rel}")
+            dst.write_bytes(data)
+        print(f"  {verb} {label:<28} -> {dst_rel.as_posix()}")
+    for label, rel in rep["stale_in_repo"]:
+        if not args.dry_run:
+            (repo / rel).unlink()
+        print(f"  {'would delete' if args.dry_run else 'deleted'} {label:<25} {rel}")
 
     if not args.dry_run:
         print()

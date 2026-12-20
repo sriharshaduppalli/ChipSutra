@@ -159,9 +159,34 @@ def _line_of(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
 
 
+def modelfile_base(path: Path) -> str:
+    """The `FROM` image of an Ollama Modelfile ('' when there is none)."""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("FROM "):
+            return line.split(None, 1)[1].strip()
+    return ""
+
+
+def check_models(tc: dict) -> List[str]:
+    """Every models.* tag has a Modelfile, and models.fast_base is that Modelfile's FROM."""
+    models_dir = ROOT / tc["paths"]["modelfiles"]
+    errors: List[str] = []
+    for key in ("default", "fast", "large"):
+        tag = tc["models"][key].split(":", 1)[1]
+        if not (models_dir / f"Modelfile.{tag}").is_file():
+            errors.append(f"toolchain.json: models.{key} ({tc['models'][key]}) has no Modelfile.{tag}")
+    fast_mf = models_dir / f"Modelfile.{tc['models']['fast'].split(':', 1)[1]}"
+    if fast_mf.is_file() and modelfile_base(fast_mf) != tc["models"]["fast_base"]:
+        errors.append(
+            f"toolchain.json: models.fast_base ({tc['models']['fast_base']}) != FROM in "
+            f"{fast_mf.relative_to(ROOT).as_posix()} ({modelfile_base(fast_mf)})"
+        )
+    return errors
+
+
 def check(tc: dict) -> List[str]:
     flat = flatten(tc)
-    errors: List[str] = []
+    errors: List[str] = check_models(tc)
     major = flat["runtime.node"].split(".")[0]
     if not flat["images.node"].startswith(f"node:{major}"):
         errors.append(

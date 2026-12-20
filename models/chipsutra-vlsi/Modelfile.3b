@@ -1,6 +1,6 @@
 # ChipSutra-VLSI-LLM v1.8.1 — 3B (one layered TB shape, slim SYSTEM)
 # Recreate the tag after this change:
-#   ollama create chipsutra-vlsi:3b -f models/chipsutra-vlsi/Modelfile.3b
+#   ollama create chipsutra-vlsi:3b -f Modelfile.3b   (from this file's folder)
 # Generate also overrides num_ctx=4096 and repeat_penalty=1.05 per request.
 FROM qwen2.5-coder:3b
 
