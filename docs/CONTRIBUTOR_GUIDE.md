@@ -15,6 +15,24 @@ Thank you for helping build open verification tooling from India for the world.
 2. For LLM behavior changes, edit **[ChipSutra-VLSI-LLM](https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM)**, bump `VERSION`, then run **`./scripts/sync-vlsi-llm.sh`** (see [docs/LLM_SYNC.md](./LLM_SYNC.md))
 3. For large features, open an issue first
 
+## Versions, ports, URLs and tool paths
+
+[`toolchain.json`](../toolchain.json) is the one place for runtime versions (Node, Python), container
+base images, the OSS CAD Suite release, host ports, public URLs, model tags and repo paths. CI
+workflows and the Windows launchers read it directly. Files that cannot (Dockerfile `FROM` lines,
+compose YAML, example env files, `backend/core/toolchain.py`) keep a copy that CI checks:
+
+```bash
+python scripts/toolchain.py check   # fails on any drift (runs in CI)
+python scripts/toolchain.py sync    # after editing toolchain.json, rewrite every copy
+python scripts/toolchain.py get ports.backend
+```
+
+A Dependabot base-image bump edits a Dockerfile, so `check` fails until `toolchain.json` is updated in
+the same PR. EDA binaries all resolve through `backend/core/toolchain.py`; point one at a custom
+install with `CHIPSUTRA_<TOOL>_BIN` (see `backend/.env.example`). Never call `shutil.which` for a tool
+elsewhere.
+
 ## Development setup
 
 ### Option A — Docker (recommended)

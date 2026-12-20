@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import re
-import shutil
 from typing import Dict, List, Optional, Tuple
+
+from core.toolchain import find_tool, has_tool
 
 
 def cocotb_available() -> bool:
-    return bool(shutil.which("cocotb-config"))
+    return has_tool("cocotb_config")
 
 
 def pick_scaffold_files(files: List[dict]) -> Tuple[Optional[dict], Optional[dict], List[dict]]:
@@ -32,7 +33,7 @@ def pick_scaffold_files(files: List[dict]) -> Tuple[Optional[dict], Optional[dic
 
 
 def build_make_cmd(sim: str = "verilator") -> List[str]:
-    make = shutil.which("make") or shutil.which("mingw32-make")
+    make = find_tool("make")
     if not make:
         raise RuntimeError("make not found on PATH")
     return [make, f"SIM={sim}"]

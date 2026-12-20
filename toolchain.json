@@ -1,0 +1,53 @@
+{
+  "_doc": [
+    "Single source of truth for ChipSutra runtime versions, container images, EDA suite,",
+    "ports, public URLs, model tags and repo paths. Edit values here only.",
+    "Read at run time by CI workflows, scripts/toolchain.ps1 and scripts/toolchain.py.",
+    "Files that cannot read it (Dockerfile FROM lines, compose YAML, example env files,",
+    "backend/core/toolchain.py inside the backend image) keep a copy:",
+    "  python scripts/toolchain.py sync    rewrite every copy from this file",
+    "  python scripts/toolchain.py check   fail on drift (runs in CI)",
+    "EDA binaries are resolved in backend/core/toolchain.py; override any one with",
+    "CHIPSUTRA_<TOOL>_BIN (for example CHIPSUTRA_VERILATOR_BIN=/opt/verilator/bin/verilator).",
+    "ports.* are host/dev ports. Inside its container the backend always listens on 8001",
+    "(backend/Dockerfile) and nginx on 80; compose maps ports.* onto those."
+  ],
+  "runtime": {
+    "node": "24",
+    "python": "3.12"
+  },
+  "images": {
+    "node": "node:24-slim",
+    "nginx": "nginx:1.31-alpine",
+    "debian": "debian:bookworm-slim",
+    "mongo": "mongo:6",
+    "redis": "redis:7-alpine",
+    "ollama": "ollama/ollama:latest",
+    "caddy": "caddy:2-alpine"
+  },
+  "eda": {
+    "oss_cad_suite_url": "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2024-12-20/oss-cad-suite-linux-x64-241220.tgz"
+  },
+  "ports": {
+    "backend": 8001,
+    "frontend": 3000,
+    "ollama": 11434
+  },
+  "urls": {
+    "public_api": "https://api.chipsutra.org",
+    "public_app": "https://chipsutra.org"
+  },
+  "models": {
+    "default": "chipsutra-vlsi:7b",
+    "fast": "chipsutra-vlsi:3b",
+    "large": "chipsutra-vlsi:14b",
+    "fast_base": "qwen2.5-coder:3b"
+  },
+  "paths": {
+    "backend": "backend",
+    "frontend": "frontend",
+    "backend_venv": "backend/.venv",
+    "backend_tools": "backend/tools",
+    "modelfiles": "models/chipsutra-vlsi"
+  }
+}

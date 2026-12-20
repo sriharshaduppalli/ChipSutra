@@ -5,13 +5,13 @@ in server.py composes existing simulate/synth/sta SSE endpoints.
 """
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.errors import public_error
+from core.toolchain import find_tool
 
 
 def looks_like_tb(filename: str) -> bool:
@@ -139,7 +139,7 @@ def run_verible_lint(
     timeout_s: float = 20,
 ) -> Dict[str, Any]:
     """Optional Verible lint. Mock when the binary is not installed."""
-    exe = shutil.which("verible-verilog-lint")
+    exe = find_tool("verible_lint")
     if not exe:
         return {
             "status": "mock",

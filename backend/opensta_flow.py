@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import re
-import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.toolchain import find_tool
+
 
 def sta_bin() -> Optional[str]:
-    return shutil.which("sta") or shutil.which("opensta")
+    return find_tool("sta")
 
 
 def _tcl_path(value: str) -> str:

@@ -22,11 +22,11 @@ raises for deployments that must not run unprotected.
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 from typing import Dict, List, Optional
 
 from core.errors import log_exception, public_error
+from core.toolchain import find_tool, has_tool
 
 # Defaults chosen to keep a normal build working while stopping runaway processes.
 # A Verilator build of a block-level DUT peaks well under 2 GB.
@@ -36,7 +36,7 @@ DEFAULT_FILE_MB = 256
 
 
 def _wsl() -> Optional[str]:
-    return shutil.which("wsl")
+    return find_tool("wsl")
 
 
 def _wsl_has(tool: str, distro: str = "Ubuntu") -> bool:
@@ -63,8 +63,8 @@ def sandbox_mode() -> str:
     if want in ("0", "off", "none", "false", "no"):
         return "none"
     if want == "bwrap":
-        return "bwrap" if (_wsl_has("bwrap") or shutil.which("bwrap")) else "none"
-    if shutil.which("bwrap"):
+        return "bwrap" if (_wsl_has("bwrap") or has_tool("bwrap")) else "none"
+    if has_tool("bwrap"):
         return "native"
     if _wsl_has("bwrap"):
         return "bwrap"
@@ -230,7 +230,7 @@ def _posix_shell() -> Optional[str]:
     """A shell that understands `ulimit`. On Windows there is none."""
     if os.name == "nt":
         return None
-    return shutil.which("sh")
+    return find_tool("sh")
 
 
 def _wrap_limits(lm: Dict[str, int], command: List[str], *, force_shell: bool = False) -> List[str]:

@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.toolchain import MODEL_FAST, OLLAMA_LOCAL_URL  # noqa: E402
 
 from rtl_ports import extract_modules
 from tb_skeleton import render_randomized_tb
@@ -121,7 +122,7 @@ async def llm_tb(name: str, rtl: str) -> tuple[str, str, list, str]:
     chunks: list[str] = []
     async for d in stream_chat(
         "ollama",
-        os.environ.get("OLLAMA_MODEL", "chipsutra-vlsi:3b"),
+        os.environ.get("OLLAMA_MODEL", MODEL_FAST),
         system,
         user,
         session_id=f"sample-review-{name}",
@@ -137,7 +138,7 @@ async def llm_tb(name: str, rtl: str) -> tuple[str, str, list, str]:
         dut_outputs=dut_outs,
         force_uvm=False,
     )
-    final = stamp_tb_header(final, engine=engine, model="chipsutra-vlsi:3b", protocol="review")
+    final = stamp_tb_header(final, engine=engine, model=MODEL_FAST, protocol="review")
     return final, engine, issues, raw
 
 
@@ -147,8 +148,8 @@ async def main() -> int:
     ap.add_argument("--llm-only", default="", help="comma names without sample_ prefix, e.g. counter,mux2,alu")
     args = ap.parse_args()
 
-    os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
-    os.environ.setdefault("OLLAMA_MODEL", "chipsutra-vlsi:3b")
+    os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
+    os.environ.setdefault("OLLAMA_MODEL", MODEL_FAST)
     os.environ.setdefault("OLLAMA_HTTP_TIMEOUT", "300")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -184,7 +185,7 @@ async def main() -> int:
             print(f"  lint={r['lint_issues']}")
 
     if not args.skip_llm:
-        print("\n=== Sample designs → LLM (chipsutra-vlsi:3b) + quality gate ===\n")
+        print(f"\n=== Sample designs → LLM ({MODEL_FAST}) + quality gate ===\n")
         for path in files:
             name = path.stem
             if want_llm is not None and name not in want_llm:

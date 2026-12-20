@@ -7,7 +7,7 @@ change is *merging to `main`*.
 
 | Workflow | Trigger | What it does |
 |----------|---------|--------------|
-| `community-ci.yml` | push / PR on `main` | compose syntax, `compileall`, source-sanity guard, full offline pytest suite, CI-strict frontend build, Verilator lint of golden DUTs |
+| `community-ci.yml` | push / PR on `main` | compose syntax, `compileall`, source-sanity guard, `toolchain.json` drift check, full offline pytest suite, CI-strict frontend build, Verilator lint of golden DUTs |
 | `docker-publish.yml` | push on `main`, tag `v*` | GHCR images: `edge` + `sha-<short>` on main, `latest` + semver on tags |
 | `deploy-prod.yml` | after CI succeeds on `main`, or manual | SSH to the server, runs `scripts/deploy-prod.sh`, then post-deploy smoke test |
 | `uptime.yml` | every 30 min | probes `api.chipsutra.org` + `chipsutra.org`; opens/updates an `incident` issue on failure |

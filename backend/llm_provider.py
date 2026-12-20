@@ -13,6 +13,7 @@ from typing import AsyncIterator, List, Optional
 import httpx
 
 from core.errors import public_error
+from core.toolchain import MODEL_DEFAULT, MODEL_FAST
 
 logger = logging.getLogger("chipsutra.llm")
 
@@ -21,7 +22,7 @@ EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "").rstrip("/")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "chipsutra-vlsi:7b")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", MODEL_DEFAULT)
 _TAGS_CACHE: dict = {"at": 0.0, "names": []}
 # Product default: ChipSutra-VLSI only. Set SHOW_CLOUD_MODELS=true to expose Claude/GPT in the UI.
 SHOW_CLOUD_MODELS = os.environ.get("SHOW_CLOUD_MODELS", "false").lower() in ("1", "true", "yes")
@@ -75,20 +76,20 @@ def _ollama_tag_names() -> list:
 
 
 def _resolve_product_ollama_tag() -> str:
-    """Prefer chipsutra-vlsi:7b when installed; else OLLAMA_MODEL / 3b."""
-    want = (OLLAMA_MODEL or "chipsutra-vlsi:7b").strip()
+    """Prefer the default (7B) tag when installed; else OLLAMA_MODEL, then the fast (3B) tag."""
+    want = (OLLAMA_MODEL or MODEL_DEFAULT).strip()
     if not OLLAMA_URL:
-        return want if "7b" in want or want else "chipsutra-vlsi:7b"
+        return want if "7b" in want or want else MODEL_DEFAULT
     names = _ollama_tag_names()
-    for tag in ("chipsutra-vlsi:7b", want, "chipsutra-vlsi:3b"):
+    for tag in (MODEL_DEFAULT, want, MODEL_FAST):
         if tag and any(n == tag for n in names):
             return tag
-    return want or "chipsutra-vlsi:7b"
+    return want or MODEL_DEFAULT
 
 
 def available_providers() -> dict:
     cloud = SHOW_CLOUD_MODELS
-    tag = _resolve_product_ollama_tag() if OLLAMA_URL else (OLLAMA_MODEL or "chipsutra-vlsi:7b")
+    tag = _resolve_product_ollama_tag() if OLLAMA_URL else (OLLAMA_MODEL or MODEL_DEFAULT)
     return {
         "emergent": _emergent_ok,
         "anthropic": cloud and (_anthropic_client is not None or _emergent_ok),
@@ -96,6 +97,7 @@ def available_providers() -> dict:
         "ollama": bool(OLLAMA_URL),
         "ollama_model": tag if OLLAMA_URL else None,
         "show_cloud_models": cloud,
+        "models": {"default": MODEL_DEFAULT, "fast": MODEL_FAST},
         "product_model": {
             "provider": "ollama",
             "model": tag,
@@ -120,12 +122,12 @@ def ollama_status() -> dict:
         out["ready"] = any(n == tag for n in names) or any(
             n.split(":")[0] == tag.split(":")[0] for n in names
         )
-        if any(n == "chipsutra-vlsi:7b" for n in names):
-            out["preferred_installed"] = "chipsutra-vlsi:7b"
-            out["model"] = "chipsutra-vlsi:7b"
+        if any(n == MODEL_DEFAULT for n in names):
+            out["preferred_installed"] = MODEL_DEFAULT
+            out["model"] = MODEL_DEFAULT
             out["ready"] = True
-        elif any(n == "chipsutra-vlsi:3b" for n in names):
-            out["preferred_installed"] = "chipsutra-vlsi:3b"
+        elif any(n == MODEL_FAST for n in names):
+            out["preferred_installed"] = MODEL_FAST
         if not out["ready"] and names:
             out["installed"] = names[:8]
     except Exception as e:
@@ -294,7 +296,7 @@ async def stream_chat(
                     hint = (
                         f"Ollama returned {resp.status_code} for model '{payload['model']}'. "
                         "Run: docker compose up (builds chipsutra-vlsi automatically) or "
-                        "'ollama create chipsutra-vlsi:3b -f modelfiles/Modelfile.3b' from ChipSutra-VLSI-LLM."
+                        f"'ollama create {MODEL_FAST} -f modelfiles/Modelfile.3b' from ChipSutra-VLSI-LLM."
                     )
                     raise RuntimeError(f"{hint} Detail: {body or resp.reason_phrase}")
                 async for line in resp.aiter_lines():

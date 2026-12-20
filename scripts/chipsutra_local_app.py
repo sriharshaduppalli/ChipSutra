@@ -10,7 +10,16 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox
 
+from toolchain import flatten, load
+
 ROOT = Path(__file__).resolve().parents[1]
+_TC = flatten(load())
+BACKEND_PORT = _TC["ports.backend"]
+FRONTEND_PORT = _TC["ports.frontend"]
+API_HEALTH = f"http://127.0.0.1:{BACKEND_PORT}/api/health"
+UI_PROBE = f"http://127.0.0.1:{FRONTEND_PORT}"
+OLLAMA_TAGS = f"http://127.0.0.1:{_TC['ports.ollama']}/api/tags"
+PORTAL_URL = f"http://localhost:{FRONTEND_PORT}"
 PS1 = ROOT / "scripts" / "chipsutra-local.ps1"
 POWERSHELL = os.environ.get("SystemRoot", r"C:\Windows") + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
 
@@ -40,16 +49,16 @@ def _url_ok(url: str) -> bool:
 
 def _health() -> dict:
     out = {
-        "backend": _url_ok("http://127.0.0.1:8001/api/health"),
-        "frontend": _url_ok("http://127.0.0.1:3000"),
-        "ollama": _url_ok("http://127.0.0.1:11434/api/tags"),
+        "backend": _url_ok(API_HEALTH),
+        "frontend": _url_ok(UI_PROBE),
+        "ollama": _url_ok(OLLAMA_TAGS),
         "detail": {},
     }
     if out["backend"]:
         try:
             import urllib.request
 
-            with urllib.request.urlopen("http://127.0.0.1:8001/api/health", timeout=3) as r:
+            with urllib.request.urlopen(API_HEALTH, timeout=3) as r:
                 out["detail"] = json.loads(r.read().decode("utf-8", errors="replace"))
         except Exception:
             out["detail"] = {}
@@ -96,8 +105,8 @@ class LocalApp(tk.Tk):
             "model": tk.StringVar(value="…"),
         }
         for key, label in (
-            ("backend", "API  :8001"),
-            ("frontend", "UI   :3000"),
+            ("backend", f"API  :{BACKEND_PORT}"),
+            ("frontend", f"UI   :{FRONTEND_PORT}"),
             ("ollama", "Ollama"),
             ("verilator", "Verilator"),
             ("mongo", "Mongo"),
@@ -112,9 +121,9 @@ class LocalApp(tk.Tk):
         btns.pack(fill="x", padx=16, pady=8)
         self.btn_start = ttk.Button(btns, text="Start", command=self.on_start)
         self.btn_stop = ttk.Button(btns, text="Stop", command=self.on_stop)
-        self.btn_open = ttk.Button(btns, text="Open portal", command=lambda: webbrowser.open("http://localhost:3000"))
+        self.btn_open = ttk.Button(btns, text="Open portal", command=lambda: webbrowser.open(PORTAL_URL))
         self.btn_health = ttk.Button(
-            btns, text="API health", command=lambda: webbrowser.open("http://localhost:8001/api/health")
+            btns, text="API health", command=lambda: webbrowser.open(f"http://localhost:{BACKEND_PORT}/api/health")
         )
         self.btn_start.pack(side="left", padx=(0, 6))
         self.btn_stop.pack(side="left", padx=6)
@@ -135,7 +144,7 @@ class LocalApp(tk.Tk):
             f"3. Projects → 60s wizard (counter), or upload your own .sv.\n"
             f"4. Generate → Testbench (Pure SV). Then Simulate → Compile + Run.\n"
             f"5. UVM is source-only here; ChipSutra Simulate runs Pure SV on Verilator.\n"
-            f"Stop only closes :8001 and :3000. Ollama stays running."
+            f"Stop only closes :{BACKEND_PORT} and :{FRONTEND_PORT}. Ollama stays running."
         )
         ttk.Label(box, text=steps, justify="left", wraplength=470).pack(anchor="w", padx=10, pady=8)
 
@@ -211,8 +220,8 @@ class LocalApp(tk.Tk):
                     messagebox.showerror("ChipSutra Local", err)
                 else:
                     self.log.set("Done. Use Open portal to test Generate.")
-                    if args == ["-Start"] and _url_ok("http://127.0.0.1:3000"):
-                        webbrowser.open("http://localhost:3000")
+                    if args == ["-Start"] and _url_ok(UI_PROBE):
+                        webbrowser.open(PORTAL_URL)
 
             self.after(0, done)
 

@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.toolchain import MODEL_FAST, OLLAMA_LOCAL_URL  # noqa: E402
 
 from generation_rules import rules_for_module, default_user_prompt, num_predict_for_module
 from rtl_ports import extract_port_context_from_texts
@@ -34,7 +35,7 @@ async def main() -> int:
     predict = num_predict_for_module("testbench")
     async for delta in stream_chat(
         "ollama",
-        "chipsutra-vlsi:3b",
+        MODEL_FAST,
         system,
         user,
         session_id="smoke-tb",
@@ -80,6 +81,6 @@ if __name__ == "__main__":
     # Ensure OLLAMA_URL for llm_provider
     import os
 
-    os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
-    os.environ.setdefault("OLLAMA_MODEL", "chipsutra-vlsi:3b")
+    os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
+    os.environ.setdefault("OLLAMA_MODEL", MODEL_FAST)
     raise SystemExit(asyncio.run(main()))

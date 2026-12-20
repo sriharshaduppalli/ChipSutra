@@ -1,9 +1,23 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Dev/preview port: PORT env, else ports.frontend in the repo-root toolchain.json.
+// Image builds only see frontend/, have no toolchain.json, and never serve.
+function resolvePort() {
+  const fromEnv = Number(process.env.PORT);
+  if (fromEnv) return fromEnv;
+  try {
+    const tc = JSON.parse(fs.readFileSync(path.resolve(__dirname, "..", "toolchain.json"), "utf8"));
+    return Number(tc.ports.frontend) || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function resolveBasePath() {
   const raw = (process.env.PUBLIC_URL || "").trim();
@@ -25,12 +39,12 @@ export default defineConfig({
   },
   server: {
     host: true,
-    port: Number(process.env.PORT) || 3000,
+    port: resolvePort(),
     strictPort: true,
   },
   preview: {
     host: true,
-    port: Number(process.env.PORT) || 3000,
+    port: resolvePort(),
   },
   build: {
     outDir: "build",

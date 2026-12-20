@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from core.errors import public_error
+from core.toolchain import find_tool
 
 
 _PCT = re.compile(r"([A-Za-z][A-Za-z _\-]{2,40})\s*[:=]\s*([0-9]{1,3}(?:\.[0-9]+)?)\s*%")
@@ -272,7 +273,6 @@ def collect_coverage(work_dir: str | Path, *, sandbox: Optional[str] = None) -> 
 
 def summarize_coverage_dat(work_dir: str | Path) -> Optional[dict]:
     """If coverage.dat exists, try annotate into work_dir/cov_ann and parse."""
-    import shutil
     import subprocess
 
     root = Path(work_dir)
@@ -283,13 +283,14 @@ def summarize_coverage_dat(work_dir: str | Path) -> Optional[dict]:
         if not cands:
             return None
         dat = cands[0]
-    if not shutil.which("verilator_coverage"):
+    exe = find_tool("verilator_coverage")
+    if not exe:
         return {"overall": 0.0, "metrics": [], "holes": [], "count": 0, "source": "coverage.dat", "note": "verilator_coverage not installed"}
     ann = root / "cov_ann"
     ann.mkdir(exist_ok=True)
     try:
         subprocess.run(
-            ["verilator_coverage", "--annotate", str(ann), str(dat)],
+            [exe, "--annotate", str(ann), str(dat)],
             capture_output=True,
             text=True,
             timeout=60,

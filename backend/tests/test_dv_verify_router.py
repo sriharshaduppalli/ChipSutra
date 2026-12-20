@@ -128,9 +128,11 @@ def test_verilator_bin_never_returns_the_windows_shim_off_windows(monkeypatch):
     if _os.name == "nt":
         pytest.skip("the shim is the correct answer on Windows")
 
+    import shutil
+
     import dv_verify
 
-    monkeypatch.setattr(dv_verify.shutil, "which", lambda name: None)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     monkeypatch.delenv("VERILATOR_ROOT", raising=False)
     resolved = dv_verify.verilator_bin()
     assert resolved is None or not resolved.lower().endswith((".bat", ".cmd")), (

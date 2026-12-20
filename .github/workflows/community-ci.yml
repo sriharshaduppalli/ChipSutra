@@ -30,10 +30,14 @@ jobs:
           docker compose -f docker-compose.backend-verilator.yml config --quiet
           docker compose -f docker-compose.prod.yml --env-file deploy/env.prod.example config --quiet
 
+      - name: Read toolchain.json
+        id: toolchain
+        run: python3 scripts/toolchain.py github-output >> "$GITHUB_OUTPUT"
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ steps.toolchain.outputs.runtime_python }}
           cache: pip
 
       - name: Install OSS backend deps
@@ -54,6 +58,9 @@ jobs:
       - name: Guard GitHub Actions workflow security and hygiene
         run: python scripts/check_workflows.py
 
+      - name: Guard against drift from toolchain.json
+        run: python scripts/toolchain.py check
+
       - name: Guard against stale docs/RULES.md catalogue
         run: python scripts/gen_rules_doc.py --check
 
@@ -72,9 +79,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Read toolchain.json
+        id: toolchain
+        working-directory: .
+        run: python3 scripts/toolchain.py github-output >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: ${{ steps.toolchain.outputs.runtime_node }}
           cache: yarn
           cache-dependency-path: frontend/yarn.lock
 

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import hashlib
-import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+
+from core.toolchain import find_tool
 
 
 def _run_version(cmd: List[str]) -> Optional[str]:
@@ -18,45 +19,32 @@ def _run_version(cmd: List[str]) -> Optional[str]:
         return None
 
 
-def _verilator_version() -> Optional[str]:
-    """Resolve Verilator the same way the verifier does.
+def _version(key: str, *flags: str) -> Optional[str]:
+    """First output line of `<tool> <flags>`, "present" when it prints nothing, None when absent.
 
-    A plain `which verilator` returns None on Windows, where the toolchain runs
-    through the WSL shim. That made the evidence record claim
-    `tool_versions.verilator = null` while the sim it describes had actually run
-    on Verilator 5.032 — a provenance hole in the one field an auditor checks
-    first.
+    Uses the same resolution as the runners (`core.toolchain.find_tool`). A plain
+    `which verilator` returns None on Windows, where Verilator runs through the WSL
+    shim; that once made the evidence record claim `tool_versions.verilator = null`
+    for a sim that had actually run on Verilator 5.032.
     """
-    v = _run_version(["verilator", "--version"])
-    if v:
-        return v
-    try:
-        from dv_verify import verilator_bin
-
-        bin_path = verilator_bin()
-        if bin_path:
-            return _run_version([bin_path, "--version"]) or "present"
-    except Exception:
-        pass
-    return None
+    path = find_tool(key)
+    if not path:
+        return None
+    return (_run_version([path, *flags]) if flags else None) or "present"
 
 
 def tool_versions() -> Dict[str, Optional[str]]:
     return {
-        "verilator": _verilator_version(),
-        "yosys": _run_version(["yosys", "-V"]),
-        "sby": _run_version(["sby", "--help"]) or ("present" if shutil.which("sby") else None),
-        "z3": _run_version(["z3", "--version"]),
-        "eqy": ("present" if shutil.which("eqy") else None),
-        "opensta": _run_version(["sta", "-version"])
-        or _run_version(["opensta", "-version"])
-        or ("present" if (shutil.which("sta") or shutil.which("opensta")) else None),
-        "cocotb": ("present" if shutil.which("cocotb-config") else None),
-        "iverilog": _run_version(["iverilog", "-V"])
-        or ("present" if shutil.which("iverilog") else None),
-        "verible_lint": ("present" if shutil.which("verible-verilog-lint") else None),
-        "slang": _run_version(["slang", "--version"])
-        or ("present" if shutil.which("slang") else None),
+        "verilator": _version("verilator", "--version"),
+        "yosys": _version("yosys", "-V"),
+        "sby": _version("sby", "--help"),
+        "z3": _version("z3", "--version"),
+        "eqy": _version("eqy"),
+        "opensta": _version("sta", "-version"),
+        "cocotb": _version("cocotb_config"),
+        "iverilog": _version("iverilog", "-V"),
+        "verible_lint": _version("verible_lint"),
+        "slang": _version("slang", "--version"),
     }
 
 
