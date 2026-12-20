@@ -14,7 +14,7 @@ import logging
 import asyncio
 import contextvars
 from datetime import datetime, timezone, timedelta
-from typing import Callable, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import bcrypt
 import jwt
@@ -119,6 +119,15 @@ from signoff_autopilot import (
     analyze_signoff_with_llm,
     build_signoff_analysis,
     run_auto_verify_pipeline,
+)
+from equiv_check import run_equivalence
+from verify_strategies import (
+    PROFILES as VERIFY_PROFILES,
+    STRATEGIES as VERIFY_STRATEGIES,
+    advise_plan as advise_verify_plan,
+    build_plan as build_verify_plan,
+    catalog as verify_strategy_catalog_data,
+    design_traits as verify_design_traits,
 )
 import orgs as org_model
 from signoff_evidence import (
@@ -756,6 +765,7 @@ async def startup():
     await db.coverage_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.formal_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.cdc_runs.create_index([("project_id", 1), ("created_at", -1)])
+    await db.equiv_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.simulations.create_index([("project_id", 1), ("created_at", -1)])
     await db.regressions.create_index([("project_id", 1), ("created_at", -1)])
     await db.synth_runs.create_index([("project_id", 1), ("created_at", -1)])
@@ -3701,6 +3711,7 @@ async def _llm_complete_once(
     tier: str = "7b",
     module: str = "signoff",
     num_predict: int = 512,
+    temperature: Optional[float] = None,
 ) -> tuple[str, str]:
     route = resolve_model(provider=provider or "ollama", requested_model=model or "", model_tier=tier)
     prov = route.get("provider") or provider or "ollama"
@@ -3714,6 +3725,7 @@ async def _llm_complete_once(
         session_id=str(uuid.uuid4()),
         num_predict=num_predict,
         module=module,
+        temperature=temperature,
     ):
         chunks.append(delta)
     return "".join(chunks), mod
@@ -3763,6 +3775,9 @@ async def project_signoff_analyze(
     return analysis
 
 
+_STRATEGY_PROFILE_IDS = ("auto",) + tuple(VERIFY_PROFILES)
+
+
 class AutoVerifyIn(BaseModel):
     rtl_file_ids: List[str] = Field(default_factory=list)
     spec: str = ""
@@ -3773,23 +3788,28 @@ class AutoVerifyIn(BaseModel):
     use_llm: bool = True
     model_provider: str = "ollama"
     model_name: str = ""
+    strategy_profile: str = "standard"
+    goal: Optional[str] = None
+    budget: str = "standard"
+    enable_strategies: List[str] = Field(default_factory=list)
+    disable_strategies: List[str] = Field(default_factory=list)
+    knobs: Dict[str, Any] = Field(default_factory=dict)
+    reference_file_ids: List[str] = Field(default_factory=list)
+    use_advisor: bool = True
 
 
-@api.post("/projects/{pid}/auto-verify/stream")
-async def project_auto_verify_stream(
-    pid: str, inp: AutoVerifyIn, user=Depends(get_current_user)
-):
-    """1-Click Auto-Verify SSE pipeline: Auto TB + Auto Formal SVA + Sim/Coverage/Mutation + CDC + Sign-Off Stamp."""
-    await require_project(pid, user["id"], "editor", api_key=user.get("_api_key"))
-
+async def _load_project_rtl(
+    pid: str, file_ids: Sequence[str], *, fallback: bool = True
+) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """Readable RTL (name, text) pairs for a project, plus the file ids used."""
     query: Dict[str, Any] = {"project_id": pid, "is_deleted": {"$ne": True}}
-    if inp.rtl_file_ids:
-        query["id"] = {"$in": inp.rtl_file_ids[:20]}
+    if file_ids:
+        query["id"] = {"$in": list(file_ids)[:20]}
     else:
         query["kind"] = "rtl"
 
     fdocs = await db.files.find(query, {"_id": 0}).to_list(20)
-    if not fdocs and not inp.rtl_file_ids:
+    if not fdocs and not file_ids and fallback:
         # Fallback: pick any .sv/.v file that does not look like a testbench or SVA file
         all_docs = await db.files.find({"project_id": pid, "is_deleted": {"$ne": True}}, {"_id": 0}).to_list(30)
         fdocs = [
@@ -3798,17 +3818,160 @@ async def project_auto_verify_stream(
             if str(f.get("original_filename") or "").lower().endswith((".sv", ".v"))
             and not str(f.get("original_filename") or "").lower().endswith(("_tb.sv", "_tb.v", "_sva.sv", "_formal.sv"))
         ]
-    rtl_sources: list[tuple[str, str]] = []
-    used_file_ids: List[str] = []
+    sources: List[Tuple[str, str]] = []
+    used: List[str] = []
     for f in fdocs:
         txt = _get_file_text(f)
         if (txt or "").strip():
-            rtl_sources.append((f.get("original_filename") or f["id"], txt))
+            sources.append((f.get("original_filename") or f["id"], txt))
             if f.get("id"):
-                used_file_ids.append(f["id"])
+                used.append(f["id"])
+    return sources, used
 
+
+def _validate_strategy_request(profile_id: str, enable: Sequence[str], disable: Sequence[str]) -> None:
+    if (profile_id or "standard") not in _STRATEGY_PROFILE_IDS:
+        raise HTTPException(400, f"Unknown strategy profile `{profile_id}`.")
+    unknown = sorted({s for s in list(enable) + list(disable) if s not in VERIFY_STRATEGIES})
+    if unknown:
+        raise HTTPException(400, f"Unknown verification strategy id(s): {', '.join(unknown)}")
+
+
+@api.get("/verify/strategies")
+async def verify_strategy_catalog(user=Depends(get_current_user)):
+    """Verification algorithm registry, profiles and the engines installed on this host."""
+    return verify_strategy_catalog_data()
+
+
+class VerifyPlanIn(BaseModel):
+    rtl_file_ids: List[str] = Field(default_factory=list)
+    reference_file_ids: List[str] = Field(default_factory=list)
+    spec: str = ""
+    strategy_profile: str = "auto"
+    goal: Optional[str] = None
+    budget: str = "standard"
+    enable_strategies: List[str] = Field(default_factory=list)
+    disable_strategies: List[str] = Field(default_factory=list)
+    knobs: Dict[str, Any] = Field(default_factory=dict)
+    use_llm: bool = False
+    model_provider: str = "ollama"
+    model_name: str = ""
+
+
+@api.post("/projects/{pid}/verify/plan")
+async def project_verify_plan(pid: str, inp: VerifyPlanIn, user=Depends(get_current_user)):
+    """Measure the design and recommend which verification algorithms to run (no simulation)."""
+    await require_project(pid, user["id"], "viewer", api_key=user.get("_api_key"))
+    _validate_strategy_request(inp.strategy_profile, inp.enable_strategies, inp.disable_strategies)
+    rtl_sources, _ = await _load_project_rtl(pid, inp.rtl_file_ids)
     if not rtl_sources:
         raise HTTPException(400, "No readable RTL files found in this project. Upload or create an RTL file first.")
+    blob = "\n\n".join(b for _, b in rtl_sources)
+    mods = extract_modules(blob)
+    if not mods or not mods[0].get("ports"):
+        raise HTTPException(400, "Could not extract a SystemVerilog module with ports from the selected RTL.")
+    ref_sources: List[Tuple[str, str]] = []
+    if inp.reference_file_ids:
+        ref_sources, _ = await _load_project_rtl(pid, inp.reference_file_ids, fallback=False)
+    analysis = analyze_design(mods, rtl_text=blob, prompt=inp.spec or "")
+    claim = str(admit_tb_source(blob, prompt=inp.spec or "").get("label") or "unproven")
+    knobs = dict(inp.knobs or {})
+    traits = verify_design_traits(
+        mods[0],
+        rtl_text=blob,
+        analysis=analysis,
+        claim=claim,
+        has_reference=bool(ref_sources),
+        max_bits=int(knobs.get("exhaustive_max_bits") or 16),
+    )
+    plan = build_verify_plan(
+        traits,
+        profile=None if inp.strategy_profile == "auto" else inp.strategy_profile,
+        goal=inp.goal,
+        budget=inp.budget,
+        enable=inp.enable_strategies,
+        disable=inp.disable_strategies,
+        knobs=knobs,
+    )
+    if inp.use_llm and plan["knobs"].get("use_llm"):
+        async def _advise(p: str) -> str:
+            txt, _ = await _llm_complete_once(
+                p, provider=inp.model_provider, model=inp.model_name, module="signoff", num_predict=260
+            )
+            return txt
+
+        plan = await advise_verify_plan(
+            plan, spec_text=inp.spec or "", llm_complete=_advise, model_name=inp.model_name or "chipsutra-vlsi"
+        )
+    return plan
+
+
+class EquivalenceIn(BaseModel):
+    rtl_file_ids: List[str] = Field(default_factory=list)
+    reference_file_ids: List[str] = Field(default_factory=list)
+    top: Optional[str] = None
+    depth: int = 20
+    seeds: List[int] = Field(default_factory=lambda: [1, 7, 13])
+
+
+@api.post("/projects/{pid}/equivalence")
+async def project_equivalence(pid: str, inp: EquivalenceIn, user=Depends(get_current_user)):
+    """RTL-vs-RTL equivalence: reference RTL is gold, the selected project RTL is the revision."""
+    await require_project(pid, user["id"], "editor", api_key=user.get("_api_key"))
+    if not inp.reference_file_ids:
+        raise HTTPException(400, "Select the reference (golden) RTL to compare against.")
+    gate_sources, gate_ids = await _load_project_rtl(pid, inp.rtl_file_ids)
+    gold_sources, gold_ids = await _load_project_rtl(pid, inp.reference_file_ids, fallback=False)
+    if not gate_sources or not gold_sources:
+        raise HTTPException(400, "Both the revised RTL and the reference RTL must be readable files.")
+    if set(gate_ids) & set(gold_ids):
+        raise HTTPException(400, "The reference and the revised RTL must be different files.")
+    res = await asyncio.to_thread(
+        run_equivalence,
+        gold_sources,
+        gate_sources,
+        top=inp.top or None,
+        depth=max(4, min(int(inp.depth or 20), 40)),
+        seeds=tuple(int(s) for s in (inp.seeds or [1, 7, 13])[:8]),
+    )
+    doc = {
+        "id": str(uuid.uuid4()),
+        "project_id": pid,
+        "user_id": user["id"],
+        "reference_file_ids": gold_ids,
+        "rtl_file_ids": gate_ids,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        **{k: v for k, v in res.items() if k != "log"},
+        "log": str(res.get("log") or "")[-6000:],
+    }
+    await db.equiv_runs.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/projects/{pid}/equivalence")
+async def project_equivalence_list(pid: str, user=Depends(get_current_user)):
+    await require_project(pid, user["id"], "viewer", api_key=user.get("_api_key"))
+    rows = await db.equiv_runs.find({"project_id": pid}, {"_id": 0, "log": 0}).sort("created_at", -1).to_list(20)
+    return {"runs": rows}
+
+
+@api.post("/projects/{pid}/auto-verify/stream")
+async def project_auto_verify_stream(
+    pid: str, inp: AutoVerifyIn, user=Depends(get_current_user)
+):
+    """1-Click Auto-Verify SSE pipeline: strategy plan + Auto TB + Formal + selected algorithms + Sign-Off Stamp."""
+    await require_project(pid, user["id"], "editor", api_key=user.get("_api_key"))
+    _validate_strategy_request(inp.strategy_profile, inp.enable_strategies, inp.disable_strategies)
+
+    rtl_sources, used_file_ids = await _load_project_rtl(pid, inp.rtl_file_ids)
+    if not rtl_sources:
+        raise HTTPException(400, "No readable RTL files found in this project. Upload or create an RTL file first.")
+    ref_sources: List[Tuple[str, str]] = []
+    if inp.reference_file_ids:
+        ref_sources, ref_ids = await _load_project_rtl(pid, inp.reference_file_ids, fallback=False)
+        if set(ref_ids) & set(used_file_ids):
+            raise HTTPException(400, "The reference RTL must be a different file from the RTL under verification.")
 
     route = resolve_model(
         provider=inp.model_provider or "ollama",
@@ -3868,6 +4031,28 @@ async def project_auto_verify_stream(
         )
         return txt
 
+    async def _candidate_cb(prompt_txt: str, temperature: float) -> str:
+        txt, _ = await _llm_complete_once(
+            prompt_txt,
+            system="You are a VLSI verification engineer. Output only the two SystemVerilog functions requested, nothing else.",
+            provider=resolved_provider,
+            model=resolved_model,
+            module="testbench",
+            num_predict=320,
+            temperature=temperature,
+        )
+        return txt
+
+    async def _advisor_cb(prompt_txt: str) -> str:
+        txt, _ = await _llm_complete_once(
+            prompt_txt,
+            provider=resolved_provider,
+            model=resolved_model,
+            module="signoff",
+            num_predict=260,
+        )
+        return txt
+
     async def evgen():
         yield _sse({"type": "meta", "generation_id": gen_id, "model": resolved_model, "provider": resolved_provider})
         final_res: Optional[Dict[str, Any]] = None
@@ -3886,6 +4071,15 @@ async def project_auto_verify_stream(
                 llm_sva_complete=_sva_cb if inp.use_llm else None,
                 llm_review_complete=_review_cb if inp.use_llm else None,
                 model_label=resolved_model,
+                strategy_profile=inp.strategy_profile or "standard",
+                strategy_goal=inp.goal,
+                budget=inp.budget or "standard",
+                enable_strategies=inp.enable_strategies,
+                disable_strategies=inp.disable_strategies,
+                knob_overrides=inp.knobs or None,
+                reference_sources=ref_sources or None,
+                llm_candidate_complete=_candidate_cb if inp.use_llm else None,
+                llm_advisor_complete=_advisor_cb if (inp.use_llm and inp.use_advisor) else None,
             ):
                 if ev.get("type") == "pipeline_result":
                     final_res = ev
@@ -3939,7 +4133,11 @@ async def project_auto_verify_stream(
                     "user_id": user["id"],
                     "engine": fres.get("engine") or "static_sva",
                     "status": "done" if fres.get("ok") else "error",
-                    "mode": "bmc",
+                    "mode": fres.get("requested_mode") or "bmc",
+                    "modes_requested": fres.get("modes_requested") or ["bmc"],
+                    "mode_results": fres.get("mode_results"),
+                    "proof_kind": fres.get("proof_kind"),
+                    "cover_summary": fres.get("cover_summary"),
                     "depth": fres.get("depth") or 20,
                     "properties": fres.get("properties") or [],
                     "manifest": fres.get("manifest"),
@@ -3948,6 +4146,22 @@ async def project_auto_verify_stream(
                     "completed_at": datetime.now(timezone.utc).isoformat(),
                 }
             )
+            strat_res = final_res.get("strategy_results") or {}
+            equiv_id = None
+            if strat_res.get("equivalence"):
+                equiv_id = str(uuid.uuid4())
+                await db.equiv_runs.insert_one(
+                    {
+                        "id": equiv_id,
+                        "project_id": pid,
+                        "user_id": user["id"],
+                        "generation_id": gen_id,
+                        "reference_file_ids": list(inp.reference_file_ids or []),
+                        "rtl_file_ids": used_file_ids,
+                        "created_at": now_iso,
+                        **strat_res["equivalence"],
+                    }
+                )
             await db.cdc_runs.insert_one(
                 {
                     "id": str(uuid.uuid4()),
@@ -3986,6 +4200,10 @@ async def project_auto_verify_stream(
                     "decision": ((signoff_rec or {}).get("decision") or {}).get("status"),
                     "ready_to_sign": bool(analysis.get("ready_to_sign")),
                     "analysis": analysis,
+                    "plan": final_res.get("plan"),
+                    "findings": final_res.get("findings") or [],
+                    "strategy_results": strat_res,
+                    "equiv_id": equiv_id,
                 }
             )
         except Exception as exc:

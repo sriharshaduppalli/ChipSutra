@@ -273,6 +273,104 @@ async def enrich_sva_with_llm(
     return pack
 
 
+_BOUNDED_MODE_NOTES = {
+    "prove": "Unbounded k-induction needs SymbiYosys (sby); ran bounded dynamic SVA instead. Not a proof.",
+    "cover": "Cover reachability measured in bounded simulation; an unreached cover is not proven unreachable.",
+}
+
+_COVER_HEAD_RE = re.compile(r"^(?P<indent>\s*)(?P<label>c_\w+)\s*:\s*cover\s+property\s*\(", re.M)
+_TEMPORAL_RE = re.compile(r"##|\|->|\|=>|\[\*|\[=|\[->")
+_COVER_HIT_RE = re.compile(r"COVER_HIT\s+(c_\w+)\s+(\d+)")
+
+
+def _balanced(text: str, start: int) -> int:
+    """Index just past the `)` matching the `(` at `start`, or -1."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return -1
+
+
+def _parse_cover(body: str) -> Optional[Tuple[str, str, str, str]]:
+    """Split `@(edge clk) [disable iff (c)] expr` into (edge, clk, disable, expr)."""
+    m = re.match(r"\s*@\s*\(\s*(posedge|negedge)\s+([A-Za-z_]\w*)\s*\)\s*", body)
+    if not m:
+        return None
+    rest = body[m.end():]
+    disable = ""
+    d = re.match(r"disable\s+iff\s*", rest)
+    if d:
+        p0 = d.end()
+        if p0 >= len(rest) or rest[p0] != "(":
+            return None
+        p1 = _balanced(rest, p0)
+        if p1 < 0:
+            return None
+        disable = rest[p0 + 1:p1 - 1].strip()
+        rest = rest[p1:]
+    expr = rest.strip()
+    if not expr or _TEMPORAL_RE.search(expr):
+        return None
+    return m.group(1), m.group(2), disable, expr
+
+
+def instrument_cover_monitors(sva_text: str) -> Tuple[str, List[str]]:
+    """Add simulation hit counters for non-temporal `cover property` statements.
+
+    Verilator ignores the reachability result of `cover property` (and crashes on
+    cover action blocks), so a cover is otherwise unobservable in simulation.
+    Each single-cycle cover becomes a clocked counter printed at `final`, which
+    turns "monitored" into a measured reached / not-reached-within-bound status.
+    Temporal covers (`##`, implications, repetition) are left uninstrumented.
+    """
+    text = sva_text or ""
+    adds: List[str] = []
+    names: List[str] = []
+    for m in _COVER_HEAD_RE.finditer(text):
+        open_idx = m.end() - 1
+        close_idx = _balanced(text, open_idx)
+        if close_idx < 0:
+            continue
+        parsed = _parse_cover(text[open_idx + 1:close_idx - 1])
+        if not parsed:
+            continue
+        edge, clk, disable, expr = parsed
+        label = m.group("label")
+        cnt = f"_chipsutra_cov_{label}"
+        guard = f"!({disable}) && ({expr})" if disable else f"({expr})"
+        adds.append(f"  int unsigned {cnt} = 0;")
+        adds.append(f"  always @({edge} {clk}) if ({guard}) {cnt} <= {cnt} + 1;")
+        adds.append(f"  final $display(\"COVER_HIT {label} %0d\", {cnt});")
+        names.append(label)
+    if not adds:
+        return text, []
+    mod = re.search(r"\bmodule\s+\w+_sva\b", text)
+    end = text.find("endmodule", mod.end() if mod else 0)
+    if end < 0:
+        return text, []
+    block = "  // ChipSutra cover-reachability monitors (simulation only)\n" + "\n".join(adds) + "\n"
+    return text[:end] + block + text[end:], names
+
+
+def _cover_hits_from_log(log: str) -> Dict[str, int]:
+    hits: Dict[str, int] = {}
+    for m in _COVER_HIT_RE.finditer(log or ""):
+        hits[m.group(1)] = hits.get(m.group(1), 0) + int(m.group(2))
+    return hits
+
+
+def _sby_cover_summary(log: str) -> Dict[str, Any]:
+    low = (log or "").lower()
+    reached = len(re.findall(r"(?<!un)reached cover statement", low))
+    unreached = len(re.findall(r"unreached cover statement", low))
+    return {"reached": reached, "total": reached + unreached, "unreached": [], "bounded": True}
+
+
 def _failed_props_from_log(log: str) -> List[str]:
     failed: List[str] = []
     for m in _SVA_PROP_FAIL_RE.finditer(log or ""):
@@ -424,8 +522,10 @@ def run_formal_verification(
                     "ok": ok,
                     "status": status,
                     "engine": "sby",
-                    "proof_kind": "smt_induction" if sby_mode == "prove" else "smt_bmc",
+                    "requested_mode": mode,
+                    "proof_kind": {"prove": "smt_induction", "cover": "smt_cover"}.get(sby_mode, "smt_bmc"),
                     "is_unbounded_proof": sby_mode == "prove" and ok,
+                    "cover_summary": _sby_cover_summary(log) if sby_mode == "cover" else None,
                     "top_module": top,
                     "depth": bounded_depth,
                     "sva": sva_text,
@@ -472,8 +572,11 @@ def run_formal_verification(
         has_ts = "`timescale" in rtl_blob
         sva_use = f"`timescale 1ns / 1ps\n{sva_text}" if (has_ts and "`timescale" not in sva_text) else sva_text
         sources_base: List[Tuple[str, str]] = list(clean_rtl)
+        cover_names: List[str] = []
         if auto_props and not has_inline_sva and sva_use.strip():
+            sva_use, cover_names = instrument_cover_monitors(sva_use)
             sources_base.append((f"{top}_sva.sv", sva_use))
+        cover_hits: Dict[str, int] = {}
 
         harnesses: List[Tuple[str, List[Tuple[str, str]], str]] = []
         clean_tbs = [
@@ -517,6 +620,8 @@ def run_formal_verification(
                 (res.get("log") or "") + "\n" + (res.get("sim_log") or "")
             ).strip()
             fprops = _failed_props_from_log(comb_log)
+            for cname, n in _cover_hits_from_log(comb_log).items():
+                cover_hits[cname] = cover_hits.get(cname, 0) + n
             for fp in fprops:
                 if fp not in failed_props:
                     failed_props.append(fp)
@@ -543,6 +648,8 @@ def run_formal_verification(
                 pstat = "todo"
             elif pname in failed_props:
                 pstat = "fail"
+            elif kind == "cover" and pname in cover_names:
+                pstat = "reached" if cover_hits.get(pname, 0) > 0 else "not_reached"
             elif kind == "cover":
                 pstat = "monitored" if all_ok else "unknown"
             else:
@@ -556,13 +663,32 @@ def run_formal_verification(
                 }
             )
 
+        reached = [c for c in cover_names if cover_hits.get(c, 0) > 0]
+        cover_summary = {
+            "reached": len(reached),
+            "total": len(cover_names),
+            "unreached": [c for c in cover_names if c not in reached],
+            "hits": {c: cover_hits.get(c, 0) for c in cover_names},
+            "bounded": True,
+            "cycles": cycles,
+        }
+        if cover_names:
+            logs.append(
+                f"[verilator-sva] Cover reachability: {len(reached)}/{len(cover_names)} reached within {cycles} cycles per run"
+            )
+        mode_note = _BOUNDED_MODE_NOTES.get(mode)
+        if mode_note:
+            logs.append(f"[verilator-sva] {mode_note}")
         full_log = "\n".join(logs)
         return {
             "ok": all_ok,
             "status": "pass" if all_ok else "fail",
             "engine": "verilator_sva",
+            "requested_mode": mode,
+            "mode_note": mode_note,
             "proof_kind": "bounded_dynamic_sva",
             "is_unbounded_proof": False,
+            "cover_summary": cover_summary,
             "top_module": top,
             "depth": cycles,
             "runs_executed": runs_executed,
@@ -626,3 +752,60 @@ def run_formal_verification(
         ),
         "signoff_formal": {"status": "missing", "prover": None},
     }
+
+
+FORMAL_MODES = ("bmc", "prove", "cover")
+
+
+def run_formal_modes(
+    rtl_sources: Sequence[Tuple[str, str]],
+    *,
+    modes: Sequence[str] = ("bmc",),
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Run several formal modes and return the strongest result as primary.
+
+    With SymbiYosys each mode is a distinct solver run (BMC, k-induction prove,
+    cover reachability). Without it every mode reduces to the same bounded
+    Verilator run, so it is executed once and annotated per requested mode
+    rather than repeated.
+    """
+    wanted = [m for m in dict.fromkeys(modes or ("bmc",)) if m in FORMAL_MODES] or ["bmc"]
+    engine, _ = select_formal_engine()
+    results: Dict[str, Dict[str, Any]] = {}
+    if engine == "sby":
+        for m in wanted:
+            results[m] = run_formal_verification(rtl_sources, mode=m, **kwargs)
+    else:
+        lead = "prove" if "prove" in wanted else wanted[0]
+        res = run_formal_verification(rtl_sources, mode=lead, **kwargs)
+        for m in wanted:
+            results[m] = res
+
+    proof_mode = next(
+        (m for m in ("prove", "bmc", "cover") if m in results and results[m].get("is_unbounded_proof")),
+        None,
+    )
+    primary_mode = proof_mode or next(
+        (m for m in ("prove", "bmc", "cover") if m in results and results[m].get("status") != "error"),
+        wanted[0],
+    )
+    if primary_mode == "cover" and len(results) > 1:
+        primary_mode = next(m for m in ("prove", "bmc") if m in results)
+    primary = dict(results[primary_mode])
+    primary["modes_requested"] = wanted
+    primary["mode_results"] = {
+        m: {
+            "status": r.get("status"),
+            "engine": r.get("engine"),
+            "proof_kind": r.get("proof_kind"),
+            "is_unbounded_proof": bool(r.get("is_unbounded_proof")),
+            "note": None if r.get("engine") == "sby" else _BOUNDED_MODE_NOTES.get(m),
+        }
+        for m, r in results.items()
+    }
+    cover_src = results.get("cover") or primary
+    primary["cover_summary"] = cover_src.get("cover_summary") or primary.get("cover_summary")
+    if engine == "sby" and "cover" in results and results["cover"].get("status") == "fail":
+        primary.setdefault("warnings", []).append("One or more cover properties were not reached by SymbiYosys.")
+    return primary

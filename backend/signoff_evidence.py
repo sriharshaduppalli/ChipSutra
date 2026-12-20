@@ -211,8 +211,14 @@ def build_gates(
     formal: Optional[Dict[str, Any]] = None,
     min_kill_rate: float = DEFAULT_MIN_KILL_RATE,
     coverage_threshold: float = DEFAULT_COVERAGE_THRESHOLD,
+    strategies: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    """Ordered gate list. `required` is what makes a blocker."""
+    """Ordered gate list. `required` is what makes a blocker.
+
+    `strategies`: findings from the multi-algorithm plan (exhaustive, equivalence,
+    seed regression, ...). Only added as a gate when strategies ran; any
+    blocking finding is a functional failure and fails the gate.
+    """
     prof = (profile or PROFILE_READINESS).lower()
     if prof not in _PROFILES:
         prof = PROFILE_READINESS
@@ -380,7 +386,34 @@ def build_gates(
             )
         )
 
+    found = [s for s in (strategies or []) if isinstance(s, dict) and s.get("id")]
+    if found:
+        blocking = [s for s in found if s.get("blocking")]
+        parts = [
+            f"{s['id']}: {s.get('status') or 'unknown'}"
+            + (" (proof)" if s.get("proof") else "")
+            + (f" via {s['engine']}" if s.get("engine") else "")
+            for s in found
+        ]
+        gates.append(
+            _gate(
+                "g_strategies",
+                required=True,
+                passed=not blocking,
+                detail=("BLOCKING " if blocking else "") + "; ".join(parts),
+            )
+        )
+
     return gates
+
+
+def compact_strategies(strategies: Optional[Sequence[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    keys = ("id", "status", "engine", "proof_kind", "proof", "blocking", "detail")
+    return [
+        {k: s.get(k) for k in keys}
+        for s in (strategies or [])
+        if isinstance(s, dict) and s.get("id")
+    ]
 
 
 def decide(
@@ -451,6 +484,7 @@ def build_record(
     reviewer: Optional[str] = None,
     created_at: Optional[str] = None,
     today: Optional[date] = None,
+    strategies: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Build a hash-stamped evidence record. record_id covers all content."""
     arts = dict(artifacts or {})
@@ -477,6 +511,7 @@ def build_record(
         formal=formal,
         min_kill_rate=min_kill_rate,
         coverage_threshold=coverage_threshold,
+        strategies=strategies,
     )
     gates, waiver_states = apply_waivers(gates, waivers, today=today)
     decision = decide(gates, profile=profile, waivers=waivers)
@@ -535,6 +570,8 @@ def build_record(
         },
         "signature": {"signed_by": None, "signed_at": None},
     }
+    if strategies:
+        record["runs"]["strategies"] = compact_strategies(strategies)
 
     record["record_id"] = "sha256:" + sha256_doc(record, drop=("record_id",))
     return record

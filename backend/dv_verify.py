@@ -99,6 +99,7 @@ def verify_sv_sources(
     timeout_s: float = 45.0,
     sandbox: Optional[str] = None,
     coverage: bool = False,
+    zero_init: bool = False,
 ) -> Dict:
     """
     Verify SystemVerilog sources with Verilator.
@@ -114,7 +115,47 @@ def verify_sv_sources(
     coverage: collect line+toggle coverage when mode is "run". Adds a
           "coverage" entry to the result. None means "not collected", which is
           not the same claim as 0%.
+    zero_init: start every register at 0 instead of randomized power-up
+          state. Only for comparing two copies of a design that has no reset,
+          where independent random init would diverge for reasons unrelated
+          to the logic under comparison.
+
+    Verilator 5.032 coverage instrumentation stops class-method writes from
+    re-evaluating combinational DUT logic, so a correct bench FAILs only when
+    instrumented. A failing coverage run is therefore re-run uninstrumented;
+    if that passes, its verdict stands, coverage is reported as not collected
+    and ``coverage_perturbed`` is set, never a fabricated number.
     """
+    res = _verify_sv_sources_once(
+        sources, top_module=top_module, mode=mode, timeout_s=timeout_s,
+        sandbox=sandbox, coverage=coverage, zero_init=zero_init,
+    )
+    if coverage and mode == "run" and res.get("sim_pass") is False:
+        plain = _verify_sv_sources_once(
+            sources, top_module=top_module, mode=mode, timeout_s=timeout_s,
+            sandbox=sandbox, coverage=False, zero_init=zero_init,
+        )
+        if plain.get("ok"):
+            plain["coverage"] = None
+            plain["coverage_perturbed"] = True
+            plain["coverage_note"] = (
+                "Simulation passes uninstrumented but fails under Verilator coverage "
+                "instrumentation; verdict taken from the uninstrumented run, coverage not collected."
+            )
+            return plain
+    return res
+
+
+def _verify_sv_sources_once(
+    sources: List[Tuple[str, str]],
+    *,
+    top_module: Optional[str],
+    mode: str,
+    timeout_s: float,
+    sandbox: Optional[str],
+    coverage: bool,
+    zero_init: bool,
+) -> Dict:
     if not sources:
         return {
             "ok": False,
@@ -226,7 +267,7 @@ def verify_sv_sources(
             sim_log = ""
             if mode == "run" and ok:
                 # +verilator+rand+reset+2 pairs with --x-initial unique.
-                plusargs = ["+verilator+rand+reset+2"]
+                plusargs = ["+verilator+rand+reset+0" if zero_init else "+verilator+rand+reset+2"]
                 if sandboxed:
                     exe_cmd = [f"./obj_dir/V{top}"] + plusargs
                 else:
@@ -342,4 +383,7 @@ def verify_status_for_learning(result: Dict) -> Dict:
     }
     if "sim_pass" in result:
         out["sim_pass"] = result.get("sim_pass")
+    if result.get("coverage_perturbed"):
+        out["coverage_perturbed"] = True
+        out["coverage_note"] = result.get("coverage_note")
     return out
