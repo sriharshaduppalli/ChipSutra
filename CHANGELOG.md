@@ -42,13 +42,13 @@ All notable changes to ChipSutra are recorded here. Format follows
   2026.10.18, dnspython 2.9.2. Unused `python-jose`, `ecdsa`, `rsa` and `pyasn1` removed (two of
   their advisories have no fix). `backend/requirements.txt` now points at `requirements-oss.txt`
   instead of a stale snapshot of packages the app never installs.
-- Frontend dependencies patched: axios 1.22.0, react-router 7.18.8, zod 4.6.7 and the transitive
-  pins in `package.json` `resolutions`, which `yarn.lock` had never been regenerated against. The
-  unused `frontend/package-lock.json` is removed (yarn is the only installer). CRA's SVG loader is
-  pinned to `@svgr/webpack` 8.1.0 (svgo 3, so svgo 1 and css-what 3 are gone) and `css-select`
-  gets `css-what` 8.1.0, which is ESM-only and needs Node ≥ 20.19 to be `require`d. Still open:
-  `glob` 7 inside `react-scripts` 5 (build-time only, on the project's own files); fixing it means
-  leaving Create React App.
+- Frontend migrated from deprecated Create React App (`react-scripts` 5 + `@craco/craco`) to Vite
+  7.3.8 (`@vitejs/plugin-react` 5.2.0) and React / React DOM bumped to 19.3.1 (ESLint 9.39.5,
+  axios 1.22.0, react-router 7.18.8, zod 4.6.7). Removes `glob` 7, the ~40 CRA `resolutions` pins,
+  `frontend/package-lock.json`, `frontend/craco.config.js`, `frontend/plugins/health-check/`, and
+  the external `@emergentbase/visual-edits` tarball dependency, shrinking `yarn.lock` from ~1,500
+  packages to 585 with zero `yarn audit` or Dependabot advisories. Existing `REACT_APP_BACKEND_URL`
+  and `PUBLIC_URL` settings continue to work alongside `VITE_*`.
 - Linters and parsers that read user-supplied SV, specs, prompts and diffs no longer backtrack
   super-linearly (CodeQL `py/redos` and `py/polynomial-redos`, 68 alerts, one of them exponential).
   Crafted 20 kB inputs that took 1.5 to 6 s per call now take about 20 ms, and `opener … closer`

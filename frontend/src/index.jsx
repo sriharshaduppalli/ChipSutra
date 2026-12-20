@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@/index.css";
 import App from "@/App";
 
-// Monaco / resizable panels can trigger this; it is benign but CRA's overlay treats it as fatal.
+// Monaco / resizable panels can trigger this; it is benign.
 window.addEventListener("error", (event) => {
   const msg = event.message || "";
   if (
