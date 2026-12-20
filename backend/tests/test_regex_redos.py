@@ -80,6 +80,9 @@ ATTACKS = [
     ("", "function void f() { "),
     ("", "function void build_phase(); "),
     ("", "function write(); "),
+    ("module m #(parameter [", " "),
+    ("module m (input [$clog2(0", " "),
+    ("class my_scoreboard; expected = 1;\n", "\n "),
 ]
 
 # Guards that make the lint/repair passes reach their regexes.
