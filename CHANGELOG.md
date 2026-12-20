@@ -42,6 +42,7 @@ All notable changes to ChipSutra are recorded here. Format follows
   - `function … ) {`, `covergroup (…)` and `assert(txn.randomize())` tails are searched at most 400
     characters;
   - statement indentation removed by the repair passes is capped at 64 characters;
+  - a `parameter`'s packed range (`parameter [W-1:0] N = 4`) may not contain a nested `[`;
   - argument lists for `for (…) begin`, `build_phase`, `write`, `connect` and `predict` may not
     contain an unbalanced `(`.
 

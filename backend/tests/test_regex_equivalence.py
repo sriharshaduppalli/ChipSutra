@@ -328,6 +328,11 @@ SEEDS = {
     "dut_inst": "m #(x) dut (",
 }
 
+# Inputs outside a rewrite's documented bound (see CHANGELOG "Security").
+OUT_OF_BOUND = {
+    "param_assign": re.compile(r"\[[^\]]*\[").search,
+}
+
 
 def samples(name: str, tokens):
     """Random token strings, half of them small random edits of a matching seed."""
@@ -358,8 +363,11 @@ def _matched(want, s) -> bool:
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_rewrite_matches_reference(name):
     old, new, tokens = CASES[name]
+    out_of_bound = OUT_OF_BOUND.get(name, lambda s: False)
     hits = 0
     for s in samples(name, tokens):
+        if out_of_bound(s):
+            continue
         want = old(s)
         assert new(s) == want, f"{name} differs on {s!r}"
         hits += _matched(want, s)

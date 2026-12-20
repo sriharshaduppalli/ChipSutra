@@ -101,7 +101,7 @@ _LEGACY_PORT = re.compile(
 )
 _PARAM_ASSIGN = re.compile(
     r"parameter\s+(?:(?:int|integer|logic|bit|longint)\s+)?"
-    r"(?:\[[^\]]+\]\s+)?"
+    r"(?:\[[^\[\]]+\]\s+)?"
     r"(\w+)\s*=\s*(\d+)",
     re.IGNORECASE,
 )
