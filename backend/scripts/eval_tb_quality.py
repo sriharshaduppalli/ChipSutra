@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from core.layout import EVAL_SUITE_DIR  # noqa: E402
 
 from bench_claim import admit_tb_source  # noqa: E402
-from dv_mutation import generate_mutants  # noqa: E402
+from dv_mutation import first_killing_mutant  # noqa: E402
 from dv_verify import verify_testbench  # noqa: E402
 from generation_rules import default_user_prompt, rules_for_module  # noqa: E402
 from rtl_ports import extract_modules  # noqa: E402
@@ -60,18 +60,6 @@ def _circular(sv: str) -> bool:
     return bool(re.search(r"\bexpected\s*(?:<=|=)\s*(?:vif\.)?(?:count|q|y|out)\b", sv, re.I))
 
 
-def _one_kill(rtl: str, tb: str, rtl_name: str, tb_name: str) -> dict:
-    tried = []
-    for name, mutated in generate_mutants(rtl):
-        tried.append(name)
-        r = verify_testbench([(rtl_name, mutated)], tb, tb_name=tb_name, mode="run", timeout_s=90.0)
-        if r.get("reason") == "verilator_failed" and r.get("sim_pass") is None:
-            continue
-        if not r.get("ok"):
-            return {"killed": True, "mutant": name, "tried": tried}
-    return {"killed": False, "mutant": None, "tried": tried}
-
-
 def score_sv(sv: str, rtl: str, stem: str, *, engine: str) -> dict:
     claim = admit_tb_source(rtl)
     mods = [m for m in extract_modules(rtl) if m.get("ports")]
@@ -104,7 +92,7 @@ def score_sv(sv: str, rtl: str, stem: str, *, engine: str) -> dict:
     compiled = run.get("sim_pass") is not None or run.get("reason") == "sim_failed"
     kill = None
     if claim.get("label") == "golden" and run.get("ok"):
-        kill = _one_kill(rtl, sv, f"{stem}.sv", tb_name)
+        kill = first_killing_mutant(rtl, sv, f"{stem}.sv", tb_name)
     row = {
         "design": stem,
         "engine": engine,

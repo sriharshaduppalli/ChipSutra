@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.layout import shown_path
 from learning_loop import _now, iter_jsonl, learning_dir
 from rtl_ports import extract_modules
 from tb_skeleton import module_has_known_golden
@@ -115,7 +116,7 @@ def try_promote(
     tenant: str = "",
 ) -> Dict[str, Any]:
     """Sim the bench, kill one mutant, then persist. Never invents a model."""
-    from dv_mutation import generate_mutants
+    from dv_mutation import first_killing_mutant
     from dv_verify import verify_testbench
 
     mods = extract_modules(rtl or "")
@@ -141,16 +142,8 @@ def try_promote(
             "reason": "sim_failed",
             "verify": {"reason": base.get("reason"), "errors": (base.get("errors") or [])[:4]},
         }
-    killed = None
-    tried = []
-    for name, mutated in generate_mutants(rtl):
-        tried.append(name)
-        r = verify_testbench([(rtl_name, mutated)], tb, tb_name=tb_name, mode="run", timeout_s=90.0)
-        if r.get("reason") == "verilator_failed" and r.get("sim_pass") is None:
-            continue
-        if not r.get("ok"):
-            killed = name
-            break
+    kill = first_killing_mutant(rtl, tb, rtl_name, tb_name)
+    killed, tried = kill["mutant"], kill["tried"]
     if not killed:
         return {
             "ok": False,
@@ -185,5 +178,5 @@ def try_promote(
         "dut": dut,
         "mutant": killed,
         "port_sig": row["port_sig"],
-        "path": str(path),
+        "path": shown_path(path),
     }

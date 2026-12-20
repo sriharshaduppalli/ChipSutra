@@ -103,12 +103,32 @@ jobs:
 
   golden-rtl:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Verilator and Z3 constraint solver
         run: sudo apt-get update && sudo apt-get install -y verilator z3
+
+      - name: Read toolchain.json
+        id: toolchain
+        run: python3 scripts/toolchain.py github-output >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ steps.toolchain.outputs.runtime_python }}
+          cache: pip
+
+      - name: Install OSS backend deps
+        run: pip install -r backend/requirements-oss.txt
+
+      - name: Simulate every golden and premium testbench against its DUT
+        working-directory: backend
+        env:
+          MONGO_URL: mongodb://localhost:27017
+          DB_NAME: chipsutra_ci
+        run: python -m pytest -q -m verilator tests/test_reference_tbs.py
 
       - name: Lint golden DUTs
         working-directory: backend/knowledge/golden

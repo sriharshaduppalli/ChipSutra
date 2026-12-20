@@ -40,7 +40,7 @@ module sync_fifo_tb;
   logic full, empty;
   logic [3:0] count;
 
-  sync_fifo #(.WIDTH(8), .DEPTH(8)) dut (
+  fifo #(.WIDTH(8), .DEPTH(8)) dut (
     .clk(clk), .rst_n(rst_n),
     .wr_en(wr_en), .wr_data(wr_data),
     .rd_en(rd_en), .rd_data(rd_data),

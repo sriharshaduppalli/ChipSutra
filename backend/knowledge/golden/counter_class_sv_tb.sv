@@ -1,8 +1,8 @@
-// Gold reference: layered Pure SV for counter_rtl (IF/gen/drv/mon/sb/env/test)
+// Gold reference: layered Pure SV for counter_en (IF/gen/drv/mon/sb/env/test)
 // ChipSutra eval gold
 // ChipSutra Pure SV layered class TB (NO UVM)
 // Components: interface, generator, driver, monitor, scoreboard, env, test
-// DUT: counter_rtl | cycles=32 | seed=1
+// DUT: counter_en | cycles=32 | seed=1
 `timescale 1ns / 1ps
 
 interface counter_rtl_if(input logic clk);
@@ -187,7 +187,7 @@ module counter_rtl_tb;
   logic clk;
   counter_rtl_if vif(clk);
 
-  counter_rtl dut (
+  counter_en dut (
     .clk(clk),
     .rst_n(vif.rst_n),
     .enable(vif.enable),

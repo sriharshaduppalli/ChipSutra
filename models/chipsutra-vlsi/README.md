@@ -34,4 +34,4 @@ ollama create chipsutra-vlsi:7b -f models/chipsutra-vlsi/Modelfile.7b
 
 ## Accuracy / knowledge
 
-Prompt-only improvements live in the LLM repo. ChipSutra app-level RAG and tool use: [docs/LLM_ACCURACY.md](../docs/LLM_ACCURACY.md).
+Prompt-only improvements live in the LLM repo. ChipSutra app-level RAG and tool use: [docs/LLM_ACCURACY.md](../../docs/LLM_ACCURACY.md).

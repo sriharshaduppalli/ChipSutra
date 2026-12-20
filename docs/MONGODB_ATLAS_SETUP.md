@@ -63,6 +63,8 @@ Check the IPv4 Atlas sees from your API host:
 curl https://api.ipify.org
 ```
 
+On Windows, `backend/scripts/atlas-network-check.ps1` prints the same IPv4 with the `/32` entry to add.
+
 ---
 
 ## 4. Get the connection string
@@ -89,7 +91,9 @@ https://www.mongodb.com/docs/atlas/troubleshoot-connection/
 
 ## 5. Put it in ChipSutra
 
-Edit `backend/.env` (not PowerShell `$env:` for long-term config):
+Edit `backend/.env` (not PowerShell `$env:` for long-term config), or on Windows run
+`scripts/set-atlas-url.ps1 -MongoUrl "<connection string>"`, which creates `backend/.env` from the
+example if needed and sets `MONGO_URL`:
 
 ```env
 MONGO_URL="mongodb+srv://<db_user>:<url_encoded_db_password>@cluster0.xxxxx.mongodb.net/chipsutra_db?retryWrites=true&w=majority"

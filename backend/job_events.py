@@ -90,15 +90,6 @@ async def append_event(db, gen_id: str, event: Dict[str, Any], *, seq: int) -> N
         pass
 
 
-async def _max_seq(db, gen_id: str) -> int:
-    doc = await db.generation_events.find_one(
-        {"generation_id": gen_id},
-        {"seq": 1, "_id": 0},
-        sort=[("seq", -1)],
-    )
-    return int((doc or {}).get("seq") or 0)
-
-
 async def events_after(db, gen_id: str, after: int = 0, limit: int = 500) -> List[Dict[str, Any]]:
     """Ordered events with seq > after."""
     docs = (

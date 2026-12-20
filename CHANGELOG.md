@@ -11,7 +11,34 @@ All notable changes to ChipSutra are recorded here. Format follows
   `CODE_OF_CONDUCT.md`, `SUPPORT.md`, `.editorconfig`, this changelog.
 - Byte-exact snapshot pin for every TB, SVA, VIP-stub, RAL and lint output (755 cases).
 
+### Fixed
+- Simulation verdict accepts `TEST PASSED` / `TEST FAILED` as well as `PASS` / `FAIL`
+  (`dv_verify.sim_log_verdict`). The golden `fifo_tb.sv` and `axi_lite_slave_tb.sv` print the long
+  form and were scored `sim_failed`; a log that printed `PASS` and `TEST FAILED` was scored a pass.
+- Two golden testbenches instantiated modules that do not exist (`counter_rtl`, `sync_fifo`); they
+  now target `counter_en` and `fifo`. The premium `edge_detect_tb.sv` drove `din` in the same
+  timestep as the clock edge and failed against a correct DUT; stimulus now changes on `negedge`.
+  Every golden and premium testbench is simulated against the DUT it instantiates in
+  `tests/test_reference_tbs.py`, and each still kills a mutant.
+- `/api/golden-duts` and testbench promotion no longer return absolute server paths.
+- The LoRA export pairs each reference testbench with the DUT it instantiates (it guessed from the
+  file name, pairing the counter golden with the wrong counter) and skips byte-identical references.
+- 16 broken relative links in `README.md`, `docs/OPEN_SOURCE.md`, `docs/PRODUCTION.md` and
+  `models/chipsutra-vlsi/README.md`; `tests/test_docs_links.py` keeps tracked Markdown links valid.
+
+### Removed
+- Duplicate and stale code: the first-killing-mutant loop (three copies, now
+  `dv_mutation.first_killing_mutant`), `tracked_files()` (three copies, now `scripts/repo_files.py`),
+  six unused functions, unused imports and dead locals in `server.py`, `tb_skeleton.py` and
+  `sim_adapter.py`.
+- One-off scripts: `backend/scripts/lookup_file_id.py`, `deploy/gce-check-mongo-url.py`,
+  `deploy/gce-fix-mongo-url.py`, and `sample_closure_check.py` / `check_axi_gold.py`, whose checks
+  are now tests.
+
 ### Changed
+- `knowledge/golden/README.md` describes every file and states that the AXI-Lite and APB goldens are
+  injected into bus-protocol prompts. `deploy/README.md` and `docs/MONGODB_ATLAS_SETUP.md` document the
+  GCE and Atlas helper scripts. `COMPETITIVE.md` drops the stale v1.3/v1.4 "active" sections.
 - No local machine paths in the repo. The counter smoke script uses the eval-suite DUT (or a
   path argument) instead of a file on a developer desktop, and the LoRA export and model card
   record repo-relative paths. `/api/learning/status` no longer returns the server's absolute
