@@ -158,6 +158,16 @@ STRATEGIES: Dict[str, Dict[str, Any]] = {
         "cost": 3,
         "llm": False,
     },
+    "assertion_kill": {
+        "family": "confidence",
+        "label": "Assertion mutation score",
+        "description": "Scores every SVA assertion against injected RTL faults; flags vacuous, unsound and redundant ones.",
+        "proof_strength": "bug_finding",
+        "scope": "sequential",
+        "requires": [("verilator",)],
+        "cost": 3,
+        "llm": False,
+    },
     "cdc": {
         "family": "confidence",
         "label": "Structural CDC / RDC check",
@@ -177,6 +187,16 @@ STRATEGIES: Dict[str, Dict[str, Any]] = {
         "scope": "sequential",
         "requires": [],
         "cost": 2,
+        "llm": True,
+    },
+    "llm_assertion_synthesis": {
+        "family": "reasoning",
+        "label": "Mutation-guided assertion synthesis",
+        "description": "Model drafts assertions aimed at faults nothing caught; kept only if they hold on clean RTL and kill the fault.",
+        "proof_strength": "bug_finding",
+        "scope": "sequential",
+        "requires": [("verilator",)],
+        "cost": 3,
         "llm": True,
     },
     "llm_signoff_review": {
@@ -200,6 +220,9 @@ _DEFAULT_KNOBS: Dict[str, Any] = {
     "coverage_target": 70.0,
     "closure_iterations": 0,
     "exhaustive_max_bits": DEFAULT_MAX_BITS,
+    "assertion_mutants": 6,
+    "assertion_targets": 3,
+    "assertion_kill_min": 0.0,
     "use_llm": True,
     "model_tier": "7b",
     "signoff_profile": "readiness",
@@ -226,7 +249,8 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "goal": "Find failures fast: many seeds, strongest bench, cover holes, mutation.",
         "strategies": [
             "directed_smoke", "constrained_random", "reference_scoreboard", "llm_scoreboard",
-            "best_of_n", "sva_bmc", "cover_reachability", "mutation", "cdc", "llm_signoff_review",
+            "best_of_n", "sva_bmc", "cover_reachability", "assertion_kill", "llm_assertion_synthesis",
+            "mutation", "cdc", "llm_signoff_review",
         ],
         "knobs": {"seeds": [1, 7, 13, 29, 101], "cycles": 96, "best_of_n": 3, "mutation_max": 6},
     },
@@ -244,7 +268,8 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "goal": "Prove properties instead of sampling them: k-induction, covers, exhaustive.",
         "strategies": [
             "directed_smoke", "reference_scoreboard", "exhaustive", "sva_bmc", "formal_prove",
-            "cover_reachability", "llm_sva_enrichment", "cdc", "llm_signoff_review",
+            "cover_reachability", "llm_sva_enrichment", "assertion_kill", "llm_assertion_synthesis",
+            "cdc", "llm_signoff_review",
         ],
         "knobs": {"formal_depth": 30, "seeds": [1, 7, 13]},
     },
@@ -262,13 +287,13 @@ PROFILES: Dict[str, Dict[str, Any]] = {
         "strategies": [
             "directed_smoke", "constrained_random", "exhaustive", "coverage_closure",
             "reference_scoreboard", "llm_scoreboard", "best_of_n", "sva_bmc", "formal_prove",
-            "cover_reachability", "equivalence", "llm_sva_enrichment", "mutation", "cdc",
-            "llm_signoff_review",
+            "cover_reachability", "equivalence", "llm_sva_enrichment", "assertion_kill",
+            "llm_assertion_synthesis", "mutation", "cdc", "llm_signoff_review",
         ],
         "knobs": {
             "seeds": [1, 7, 13, 29, 101], "cycles": 96, "best_of_n": 2, "mutation_max": 6,
             "coverage_target": 90.0, "closure_iterations": 3, "formal_depth": 30,
-            "signoff_profile": "signoff",
+            "assertion_mutants": 8, "assertion_kill_min": 0.5, "signoff_profile": "signoff",
         },
     },
     "ci_regression": {
@@ -367,8 +392,12 @@ def _engine_for(sid: str, tools: Dict[str, bool], traits: Dict[str, Any]) -> Dic
             "engine": "verilator",
             "proof_strength": "complete" if traits.get("has_reference") else "oracle_dependent",
         }
-    if sid in ("llm_scoreboard", "best_of_n", "llm_sva_enrichment", "llm_signoff_review"):
+    if sid in (
+        "llm_scoreboard", "best_of_n", "llm_sva_enrichment", "llm_assertion_synthesis", "llm_signoff_review",
+    ):
         return {"engine": "chipsutra-vlsi", "proof_strength": strength}
+    if sid == "assertion_kill":
+        return {"engine": "verilator_sva_mutation", "proof_strength": strength}
     if sid == "cdc":
         return {"engine": "chipsutra_cdc", "proof_strength": strength}
     if sid == "reference_scoreboard":
@@ -403,6 +432,8 @@ def _skip_reason(
         return "closure iterations set to 0"
     if sid == "best_of_n" and int(knobs.get("best_of_n") or 0) < 1:
         return "N set to 0"
+    if sid == "llm_assertion_synthesis" and int(knobs.get("assertion_targets") or 0) < 1:
+        return "assertion targets set to 0"
     return None
 
 
@@ -484,6 +515,9 @@ def build_plan(
     k["mutation_max"] = max(1, min(int(k.get("mutation_max") or 4), 6))
     k["cycles"] = max(16, min(int(k.get("cycles") or 48), 256))
     k["formal_depth"] = max(4, min(int(k.get("formal_depth") or 20), 40))
+    k["assertion_mutants"] = max(1, min(int(k.get("assertion_mutants") or 6), 10))
+    k["assertion_targets"] = max(0, min(int(k.get("assertion_targets") or 0), 6))
+    k["assertion_kill_min"] = max(0.0, min(float(k.get("assertion_kill_min") or 0.0), 1.0))
 
     wanted = [s for s in prof["strategies"] if s not in disable]
     for s in enable:
