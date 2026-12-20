@@ -15,13 +15,13 @@ from tb_methodology import normalize_methodology, rules_for_methodology
 # a small local model gets for bus protocols — inject them directly.
 from core.layout import GOLDEN_DIR as _GOLDEN_DIR
 GOLDEN_REF_BY_PROTOCOL = {
-    # Bus protocols only — full gold in the prompt. Simple DUTs (counter/parity/…)
+    # Bus protocols only — full layered gold in the prompt. Simple DUTs (counter/parity/…)
     # rely on Modelfile few-shot; injecting a 200-line gold destroys CPU TTFT.
     "axi_lite": "axi_lite_class_sv_tb.sv",
     "axi4_lite": "axi_lite_class_sv_tb.sv",
-    "apb": "apb_smoke_sv_tb.sv",
-    "apb3": "apb_smoke_sv_tb.sv",
-    "apb4": "apb_smoke_sv_tb.sv",
+    "apb": "apb_class_sv_tb.sv",
+    "apb3": "apb_class_sv_tb.sv",
+    "apb4": "apb_class_sv_tb.sv",
 }
 
 # Protocols that get a short outline instead of a full style-reference dump.

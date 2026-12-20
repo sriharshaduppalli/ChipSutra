@@ -44,8 +44,8 @@ module fifo #(
   always_comb begin
     empty    = (count_q == CNT_ZERO);
     full     = (count_q == CNT_FULL);
-    do_write = wr_en && !full;
-    do_read  = rd_en && !empty;
+    do_write = wr_en && (count_q != CNT_FULL);
+    do_read  = rd_en && (count_q != CNT_ZERO);
     count    = count_q;
     rd_data  = mem[rd_ptr];
   end

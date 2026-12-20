@@ -1,0 +1,54 @@
+# ChipSutra Formal Verification & Sign-Off Playbook (RAG Reference)
+
+## 1. Auto Formal Property Architecture (SVA + SymbiYosys + Verilator)
+
+- Module header MUST use ANSI comma-separated port declarations (never semicolons between ports):
+  ```systemverilog
+  module my_dut_sva (
+    input logic       clk,
+    input logic       rst_n,
+    input logic       enable,
+    input logic [3:0] count
+  );
+  ```
+- Separate environment assumptions from DUT obligations:
+  - Input protocol rules (master/driver constraints on a slave DUT, or BMC reset release `##[0:8] rst_n`) are **assumptions** (`assume property`), guarded under `` `ifdef FORMAL `` when using unbounded/range sequence syntax so Verilator dynamic `--assert` runs cleanly alongside SymbiYosys BMC/k-induction.
+  - Output and state invariants of the DUT are **assertions** (`assert property`) clocked on `@(posedge clk)` with `disable iff (!rst_n)` (or `disable iff (rst)` for active-high reset); reset-clear assertions themselves omit `disable iff` so reset behavior is proven!
+  - Reachability witnesses (`cover property`) confirm non-vacuous scenarios (reset release, full FIFO, completed bus handshake) so passing assertions are not vacuous due to over-constrained assumptions.
+  - Attach non-invasively with `bind <dut> <dut>_sva u_chipsutra_sva (.*)` or explicit named port connections.
+- Never emit tautologies (`assert property (@(posedge clk) 1'b1)`) for unmapped spec requirements; emit a review `// TODO REQ-...` comment instead.
+
+## 2. Protocol-Specific Formal Invariants
+
+- **Synchronous FIFO (`wr_en`, `rd_en`, `full`, `empty`, `count`)**:
+  - Reset clears occupancy: `!rst_n |=> (empty && !full && count == '0)`
+  - Mutual exclusion: `!(empty && full)`
+  - Idle stability: `!wr_en && !rd_en |=> $stable(count)`
+  - Overflow protection: `full && wr_en && !rd_en |=> (full && $stable(count))`
+  - Underflow protection: `empty && rd_en && !wr_en |=> (empty && $stable(count))`
+- **AXI4-Lite Slave (`aclk`, `aresetn`, `s_axi_*`)**:
+  - Reset clears response valids: `!aresetn |=> (!s_axi_bvalid && !s_axi_rvalid)`
+  - Write response valid stability: `s_axi_bvalid && !s_axi_bready |=> s_axi_bvalid`
+  - Read response valid stability: `s_axi_rvalid && !s_axi_rready |=> (s_axi_rvalid && $stable(s_axi_rdata))`
+  - Environment assumptions (`ifdef FORMAL`): master holds `s_axi_awvalid`, `s_axi_wvalid`, `s_axi_arvalid` once asserted until the matching `*ready`.
+- **APB Slave (`PCLK`, `PRESETn`, `PSEL`, `PENABLE`, `PREADY`)**:
+  - Environment assumption (`ifdef FORMAL`): `PSEL && !PENABLE |=> PENABLE` (SETUP followed by ACCESS) and `PSEL && PENABLE && !PREADY |=> (PSEL && PENABLE)`.
+  - Witness cover: `PSEL && PENABLE && PREADY` (completed transfer).
+- **AXI-Stream (`tvalid`, `tready`, `tdata`)**:
+  - On a source/master (`tvalid` is output): `assert property` that `tvalid && !tready |=> (tvalid && $stable(tdata))`.
+  - On a sink/slave (`tvalid` is input): `assume property` under `` `ifdef FORMAL `` for master stability; assert sink reset/output invariants.
+
+## 3. Race-Free Layered Pure SV Testbenches
+
+- Drive DUT inputs on `@(negedge vif.clk)` (half-cycle setup margin before `posedge clk`) and sample outputs on `@(posedge vif.clk); #1;`. Driving blocking assignments at `@(posedge vif.clk)` races with `always @(posedge clk)` in commercial simulators and when SVA `bind` modules are attached.
+- Always check post-reset output values before starting random stimulus so dropped-reset bugs are caught immediately.
+- Include functional coverage wrapped in `` `ifndef VERILATOR ... `endif `` so Verilator fast closed-loop simulation and commercial coverage closure share one file.
+
+## 4. Verification Sign-Off Analysis Format
+
+When reviewing a verification run, simulation failure, formal counterexample (CEX), or sign-off record, report:
+1. **Verdict & Readiness**: `PASS` / `CONDITIONAL_PASS` / `FAIL` and exact profile (`readiness` vs `signoff`).
+2. **Gate Breakdown**: status of Compile (`g_compile`), Clean-DUT Sim (`g_sim`), Predictor Claim (`g_claim`), Mutation Kill Rate (`g_mutation`, target >= 80% over >= 3 mutants), Code/Functional Coverage (`g_coverage`, target >= 70%), Formal Proof/SVA (`g_formal`), and Tool of Record (`g_tool_of_record`).
+3. **Root Cause / Residual Risks**: exact failing signal, cycle, surviving mutant, or unverified domain crossing.
+4. **Actionable Next Step**: concrete RTL fix, TB stimulus addition, formal assumption refinement, or owned time-bounded waiver required before human Ed25519 sign-off.
+5. **Honest Provenance**: Verilator, Yosys, and SymbiYosys provide deterministic engineering readiness evidence, never a commercial foundry/vendor tapeout certificate.

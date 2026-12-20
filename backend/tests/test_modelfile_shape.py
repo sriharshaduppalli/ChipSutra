@@ -1,4 +1,4 @@
-"""One layered TB shape across ChipSutra-VLSI Modelfiles (v1.8.1)."""
+"""One layered TB shape across ChipSutra-VLSI Modelfiles (v1.9.0)."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,6 +13,8 @@ LAYERED = (
     "class counter_rtl_env",
     "class counter_rtl_test",
     "expected = expected + 1'b1",
+    "@(negedge vif.clk)",
+    "covergroup cg_counter",
 )
 
 
@@ -22,8 +24,8 @@ def _system(text: str) -> str:
     return text[start:end]
 
 
-def test_version_is_181():
-    assert (MF / "VERSION").read_text(encoding="utf-8").strip() == "1.8.1"
+def test_version_is_190():
+    assert (MF / "VERSION").read_text(encoding="utf-8").strip() == "1.9.0"
 
 
 def test_3b_7b_14b_share_layered_fewshot():
@@ -39,6 +41,7 @@ def test_3b_7b_14b_share_layered_fewshot():
         assert "UCIe/BoW flit" not in sys_p
         assert "verification-only" in sys_p
         assert "LAYERED" in sys_p
+        assert "Formal SVA" in sys_p
         assert len(sys_p) < 1800, f"{name} SYSTEM still {len(sys_p)} chars"
 
 

@@ -1,8 +1,5 @@
 // Gold reference: layered Pure SV for counter_en (IF/gen/drv/mon/sb/env/test)
-// ChipSutra eval gold
-// ChipSutra Pure SV layered class TB (NO UVM)
-// Components: interface, generator, driver, monitor, scoreboard, env, test
-// DUT: counter_en | cycles=32 | seed=1
+// ChipSutra eval gold — race-free negedge drive + functional coverage
 `timescale 1ns / 1ps
 
 interface counter_rtl_if(input logic clk);
@@ -55,19 +52,21 @@ class counter_rtl_driver;
   endfunction
   task reset();
     vif.rst_n = 1'b0;
-        vif.enable = '0;
+    vif.enable = '0;
     repeat (4) @(posedge vif.clk);
     vif.rst_n = 1'b1;
     @(posedge vif.clk);
+    #1;
   endtask
   task run(int n);
     counter_rtl_txn t;
     repeat (n) begin
       gen2drv.get(t);
-      @(posedge vif.clk);
+      @(negedge vif.clk);
       vif.enable = t.enable;
       drv2sb.put(t);
     end
+    @(negedge vif.clk);
     vif.enable = '0;
   endtask
 endclass
@@ -195,6 +194,15 @@ module counter_rtl_tb;
   );
 
   always #5 clk = ~clk;
+
+`ifndef VERILATOR
+  covergroup cg_counter @(posedge clk iff vif.rst_n);
+    cp_en: coverpoint vif.enable { bins off = {0}; bins on = {1}; }
+    cp_cnt: coverpoint vif.count { bins zero = {4'h0}; bins mid = {[4'h1:4'hE]}; bins max = {4'hF}; }
+    cx_en_cnt: cross cp_en, cp_cnt;
+  endgroup
+  cg_counter cg = new();
+`endif
 
   initial begin
     counter_rtl_test t;

@@ -4,11 +4,12 @@ import { api, API, getToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import Editor from "@monaco-editor/react";
-import { Upload, FileText, Cpu, Zap, Download, Loader2, X, ArrowLeft, Play, Users, Shield, GitBranch, Grid3X3, FlaskConical, Timer, Rocket, Package } from "lucide-react";
+import { Upload, FileText, Cpu, Zap, Download, Loader2, X, ArrowLeft, Play, Users, Shield, GitBranch, Grid3X3, FlaskConical, Timer, Rocket, Package, Award } from "lucide-react";
 import ShareModal from "@/components/ShareModal";
 import SimulationPanel from "@/components/SimulationPanel";
 import CommentsPanel from "@/components/CommentsPanel";
 import FormalPanel from "@/components/FormalPanel";
+import SignoffPanel from "@/components/SignoffPanel";
 import CdcPanel from "@/components/CdcPanel";
 import SynthPanel from "@/components/SynthPanel";
 import RegressionPanel from "@/components/RegressionPanel";
@@ -78,6 +79,7 @@ export default function ProjectDetail() {
   const [showCocotb, setShowCocotb] = useState(false);
   const [showSta, setShowSta] = useState(false);
   const [showLab, setShowLab] = useState(false);
+  const [showSignoff, setShowSignoff] = useState(false);
   const [regressionSeeds, setRegressionSeeds] = useState(null);
   const [regressionCoverage, setRegressionCoverage] = useState(null);
   const [pendingAutoGenerate, setPendingAutoGenerate] = useState(false);
@@ -765,9 +767,10 @@ export default function ProjectDetail() {
           )}
         </div>
         <div className="flex flex-wrap justify-end gap-2">
+          <button onClick={() => setShowSignoff(true)} className="btn-neon text-xs inline-flex items-center gap-1" data-testid="btn-signoff"><Award size={12} /> Auto-Verify & Sign-Off</button>
           <button onClick={() => setShowFormal(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-formal"><Shield size={12} /> Formal</button>
           <button onClick={() => setShowCdc(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-cdc"><GitBranch size={12} /> CDC</button>
-          <button onClick={() => setShowLab(true)} className="btn-neon text-xs inline-flex items-center gap-1" data-testid="btn-lab"><Rocket size={12} /> Open Lab</button>
+          <button onClick={() => setShowLab(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-lab"><Rocket size={12} /> Open Lab</button>
           <button onClick={() => setShowSynth(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-synth"><Cpu size={12} /> Synth</button>
           <button onClick={() => setShowSta(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-sta"><Timer size={12} /> STA</button>
           <button onClick={() => setShowRegression(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-regression"><Grid3X3 size={12} /> Regression</button>
@@ -1337,6 +1340,15 @@ export default function ProjectDetail() {
           selectedFileIds={selectedFileIds}
           onClose={() => setShowLab(false)}
           onArtifacts={load}
+        />
+      )}
+      {showSignoff && (
+        <SignoffPanel
+          project={project}
+          selectedFileIds={selectedFileIds}
+          currentUser={user}
+          onClose={() => setShowSignoff(false)}
+          onArtifactsCreated={load}
         />
       )}
 
