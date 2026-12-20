@@ -27,6 +27,9 @@ def test_relative_markdown_links_resolve():
             if SKIP.match(target):
                 continue
             rel = target.split("#", 1)[0]
-            if rel and not (path.parent / rel).exists():
+            if not rel:
+                continue
+            resolved = (path.parent / rel).resolve()
+            if not resolved.is_relative_to(ROOT.resolve()) or not resolved.exists():
                 broken.append(f"{md} -> {target}")
     assert broken == []

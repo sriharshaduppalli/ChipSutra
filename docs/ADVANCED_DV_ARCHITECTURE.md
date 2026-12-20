@@ -198,4 +198,4 @@ Accuracy = **IR + planner + verify**, not bigger SYSTEM prompts alone.
 3. Wire planner metadata into generation `learning{}`  
 4. Keep Fast random default; LLM remains gated  
 
-See also: [ENHANCEMENTS.md](./ENHANCEMENTS.md), [INDUSTRY_EDA_GAPS.md](./INDUSTRY_EDA_GAPS.md), [ROADMAP.md](../ROADMAP.md), ChipSutra-VLSI-LLM [ACCURACY_AND_KNOWLEDGE.md](../../ChipSutra-VLSI-LLM/docs/ACCURACY_AND_KNOWLEDGE.md).
+See also: [ENHANCEMENTS.md](./ENHANCEMENTS.md), [INDUSTRY_EDA_GAPS.md](./INDUSTRY_EDA_GAPS.md), [ROADMAP.md](../ROADMAP.md), ChipSutra-VLSI-LLM [ACCURACY_AND_KNOWLEDGE.md](https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM/blob/master/docs/ACCURACY_AND_KNOWLEDGE.md).
