@@ -100,6 +100,8 @@
   },
   "resolutions": {
     "react-router": "7.18.8",
+    "@svgr/webpack": "8.1.0",
+    "**/css-select/css-what": "8.1.0",
     "fast-uri": "3.1.9",
     "flatted": "3.4.2",
     "qs": "6.17.2",
