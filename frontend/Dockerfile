@@ -1,4 +1,4 @@
-FROM node:26-slim AS builder
+FROM node:24-slim AS builder
 WORKDIR /app
 COPY package.json yarn.lock ./
 RUN yarn install --frozen-lockfile
