@@ -21,16 +21,18 @@ param(
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $Export = Join-Path $Root 'scripts\export_vlsi_llm.py'
+. (Join-Path $Root 'scripts\toolchain.ps1')
+$Cfg = Get-ChipSutraConfig
 
 if (-not $SourceRepo) {
     $Tmp = Join-Path $env:TEMP ("chipsutra-vlsi-mirror-" + [guid]::NewGuid().ToString())
-    git clone --depth 1 https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM.git $Tmp
+    git clone --depth 1 $Cfg.VlsiLlmRepo $Tmp
     $SourceRepo = $Tmp
     Write-Host "[export] cloned mirror to temp"
 }
 
-$args = @($Export, '--repo', $SourceRepo)
-if ($Check) { $args += '--check' }
+$pyArgs = @($Export, '--repo', $SourceRepo)
+if ($Check) { $pyArgs += '--check' }
 
-& py -3 @args
+& py -3 @pyArgs
 exit $LASTEXITCODE

@@ -32,6 +32,10 @@ function Get-ChipSutraConfig {
         ModelDefault     = $tc.models.default
         ModelFast        = $tc.models.fast
         ModelFastBase    = $tc.models.fast_base
+        ModelFastFile    = Join-Path (Join-Path $root $tc.paths.modelfiles) ("Modelfile." + ($tc.models.fast -split ':', 2)[1])
+        OllamaDownloadUrl = $tc.ollama.download_url
+        OllamaWingetId   = $tc.ollama.winget_id
+        VlsiLlmRepo      = $tc.repos.vlsi_llm
     }
 }
 

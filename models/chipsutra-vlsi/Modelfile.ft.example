@@ -1,7 +1,7 @@
 # Example: serve a fine-tuned ChipSutra-VLSI tag via Ollama
 #
 # After you merge LoRA → GGUF (see LORA.md):
-#   ollama create chipsutra-vlsi:7b-ft -f models/chipsutra-vlsi/Modelfile.ft.example
+#   ollama create chipsutra-vlsi:7b-ft -f Modelfile.ft.example   (from this file's folder)
 # Then set OLLAMA_MODEL=chipsutra-vlsi:7b-ft
 #
 # Point FROM at the merged GGUF or an existing Ollama tag. This file does not

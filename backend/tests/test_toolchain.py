@@ -41,6 +41,8 @@ def _sandbox_repo(cli, tmp_path, monkeypatch):
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / rel, dst)
     shutil.copytree(REPO / ".github" / "workflows", tmp_path / ".github" / "workflows", dirs_exist_ok=True)
+    mf = cli.load()["paths"]["modelfiles"]
+    shutil.copytree(REPO / mf, tmp_path / mf, dirs_exist_ok=True)
     monkeypatch.setattr(cli, "ROOT", tmp_path)
     monkeypatch.setattr(cli, "WORKFLOWS_DIR", tmp_path / ".github" / "workflows")
 
@@ -53,6 +55,8 @@ def test_sync_propagates_a_change_and_check_catches_the_old_copies(tmp_path, mon
     tc["images"]["node"] = "node:26-slim"
     tc["ports"]["backend"] = 9001
     tc["models"]["fast"] = "chipsutra-vlsi:3b-ft"
+    mf_dir = tmp_path / tc["paths"]["modelfiles"]
+    (mf_dir / "Modelfile.3b-ft").write_text(f"# ft\nFROM {tc['models']['fast_base']}\n", encoding="utf-8")
 
     drift = cli.check(tc)
     assert any("frontend/Dockerfile" in e and "node:26-slim" in e for e in drift)
@@ -67,6 +71,22 @@ def test_sync_propagates_a_change_and_check_catches_the_old_copies(tmp_path, mon
     assert 'MODEL_FAST = "chipsutra-vlsi:3b-ft"' in (tmp_path / "backend/core/toolchain.py").read_text(
         encoding="utf-8"
     )
+
+
+def test_check_models_requires_a_modelfile_per_tag(tmp_path, monkeypatch):
+    cli = _cli()
+    _sandbox_repo(cli, tmp_path, monkeypatch)
+    tc = cli.load()
+    tc["models"]["large"] = "chipsutra-vlsi:70b"
+    assert any("models.large" in e and "Modelfile.70b" in e for e in cli.check_models(tc))
+
+
+def test_check_models_requires_fast_base_to_match_from(tmp_path, monkeypatch):
+    cli = _cli()
+    _sandbox_repo(cli, tmp_path, monkeypatch)
+    tc = cli.load()
+    tc["models"]["fast_base"] = "some-other-base:3b"
+    assert any("fast_base" in e for e in cli.check_models(tc))
 
 
 def test_check_rejects_node_image_that_disagrees_with_runtime():

@@ -1,6 +1,5 @@
 # ChipSutra-VLSI-LLM v1.8.1 — 14B (bigger Qwen, same slim contract — not ChipSutra weights)
-# Requires: ollama pull qwen2.5-coder:14b
-# Create:   ollama create chipsutra-vlsi:14b -f models/chipsutra-vlsi/Modelfile.14b
+# Create:   ollama create chipsutra-vlsi:14b -f Modelfile.14b   (from this file's folder)
 FROM qwen2.5-coder:14b
 
 PARAMETER temperature 0.08

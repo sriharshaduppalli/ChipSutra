@@ -23,19 +23,19 @@ Write-Host ''
 if (-not (Test-Cmd ollama)) {
     if ($InstallOllama -and (Test-Cmd winget)) {
         Write-Host 'Installing Ollama via winget...'
-        winget install -e --id Ollama.Ollama --accept-package-agreements --accept-source-agreements
+        winget install -e --id $Cfg.OllamaWingetId --accept-package-agreements --accept-source-agreements
         Write-Host 'Open a NEW PowerShell window, then:'
         Write-Host "  cd $Root"
         Write-Host '  .\setup-native.ps1 -BuildModel -InstallPythonDeps'
         exit 0
     }
     Write-Host 'Ollama not found. Run: .\setup-native.ps1 -InstallOllama'
-    Write-Host 'Or install from https://ollama.com/download'
+    Write-Host "Or install from $($Cfg.OllamaDownloadUrl)"
     exit 1
 }
 
 if ($BuildModel) {
-    $mf = Join-Path $Cfg.Modelfiles 'Modelfile.3b'
+    $mf = $Cfg.ModelFastFile
     if (-not (Test-Path $mf)) { Write-Error "Missing $mf" }
     Write-Host "Pulling base model $($Cfg.ModelFastBase) (Ollama CDN, not Docker Hub)..."
     ollama pull $Cfg.ModelFastBase

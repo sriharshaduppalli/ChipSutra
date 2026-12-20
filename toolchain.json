@@ -10,7 +10,10 @@
     "EDA binaries are resolved in backend/core/toolchain.py; override any one with",
     "CHIPSUTRA_<TOOL>_BIN (for example CHIPSUTRA_VERILATOR_BIN=/opt/verilator/bin/verilator).",
     "ports.* are host/dev ports. Inside its container the backend always listens on 8001",
-    "(backend/Dockerfile) and nginx on 80; compose maps ports.* onto those."
+    "(backend/Dockerfile) and nginx on 80; compose maps ports.* onto those.",
+    "models.* tags and models.fast_base are checked against the Modelfiles' FROM lines.",
+    "scripts/export_vlsi_llm.py publishes models, ports.ollama and ollama.* to the",
+    "ChipSutra-VLSI-LLM mirror (repos.vlsi_llm) as its toolchain.env."
   ],
   "runtime": {
     "node": "24",
@@ -48,6 +51,14 @@
     "frontend": "frontend",
     "backend_venv": "backend/.venv",
     "backend_tools": "backend/tools",
-    "modelfiles": "models/chipsutra-vlsi"
+    "modelfiles": "models/chipsutra-vlsi",
+    "knowledge": "backend/knowledge"
+  },
+  "ollama": {
+    "download_url": "https://ollama.com/download",
+    "winget_id": "Ollama.Ollama"
+  },
+  "repos": {
+    "vlsi_llm": "https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM"
   }
 }
