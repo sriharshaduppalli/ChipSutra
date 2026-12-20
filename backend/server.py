@@ -4724,6 +4724,27 @@ async def _stream_with_timeout(proc, timeout_s: float):
 
 
 _SYNTH_ARTIFACTS = ("synth.json", "synth_netlist.v")
+_COMPUTE_BUSY_MSG = (
+    "EDA compute is busy (per-user job limit or a full queue). Retry in a few seconds."
+)
+
+
+class RunInputError(RuntimeError):
+    """An EDA run failed for a reason ChipSutra wrote itself (missing files, no top). Safe to show."""
+
+
+def _client_error(exc: BaseException, ctx: str) -> str:
+    """Text for a failed run step that is safe to stream to the client.
+
+    Authored `RunInputError` text is shown as is. Other exceptions are logged
+    server-side; public deployments show only a generic note.
+    """
+    if isinstance(exc, RunInputError):
+        return f"{ctx}: {exc}"
+    logger.warning("%s failed", ctx, exc_info=exc)
+    if PUBLIC_MODE:
+        return f"{ctx}: internal error ({type(exc).__name__}); details are in the server log"
+    return f"{ctx}: {exc}"
 
 
 def _level_error_colon(line: str) -> str:
@@ -4821,8 +4842,9 @@ def _eda_stream(evgen, *, user_id: str, coll, run_id: str, id_key: str) -> Strea
                 async for frame in evgen():
                     yield frame
         except ComputeBusyError as busy:
-            await coll.update_one({"id": run_id}, {"$set": {"status": "error", "log": str(busy)}})
-            yield _sse_log(str(busy), "error")
+            logger.info("eda compute busy for %s: %s", user_id, busy)
+            await coll.update_one({"id": run_id}, {"$set": {"status": "error", "log": _COMPUTE_BUSY_MSG}})
+            yield _sse_log(_COMPUTE_BUSY_MSG, "error")
             yield _sse({"type": "done", "status": "error", id_key: run_id})
 
     return StreamingResponse(guarded(), media_type="text/event-stream", headers=_SSE_HEADERS)
@@ -5134,7 +5156,7 @@ int main(int argc, char** argv) {{
                                         yield log(f"[verilator] build failed with exit code {rc}", "error")
                                         status = "error"
                                 except Exception as e:
-                                    yield log(f"[verilator] execution error: {e}", "error")
+                                    yield log(_client_error(e, "[verilator] execution error"), "error")
                                     status = "error"
                             else:
                                 # Lint-only mode
@@ -5178,10 +5200,10 @@ int main(int argc, char** argv) {{
                                         yield log(f"[verilator] finished with exit code {rc}", "error")
                                         status = "error"
                                 except Exception as e:
-                                    yield log(f"[verilator] execution error: {e}", "error")
+                                    yield log(_client_error(e, "[verilator] execution error"), "error")
                                     status = "error"
                 except Exception as e:
-                    yield log(f"[verilator] fatal: {e}", "error")
+                    yield log(_client_error(e, "[verilator] fatal"), "error")
                     status = "error"
 
         await db.simulations.update_one({"id": sim_id}, {"$set": {"status": status, "log": "\n".join(log_lines), "vcd_file_id": (locals().get('vcd_path')), "mode": inp.mode, "completed_at": datetime.now(timezone.utc).isoformat()}})
@@ -5297,7 +5319,7 @@ async def _run_regression_cell(
                     with open(written[0], encoding="utf-8", errors="ignore") as fh:
                         top = _extract_top_module(fh.read())
                 if not top:
-                    raise RuntimeError("top module not detected")
+                    raise RunInputError("top module not detected")
                 basenames = [os.path.basename(p) for p in written]
                 if case.mode == "lint":
                     cmd = [VERILATOR_BIN, "--lint-only", "-Wno-fatal", "--top-module", top] + basenames
@@ -5381,7 +5403,7 @@ int main(int argc, char** argv) {{
                 cell["status"] = "done" if rc == 0 else "error"
                 await db.simulations.update_one({"id": sim_id}, {"$set": {"manifest": manifest}})
             except Exception as e:
-                logs.append(str(e))
+                logs.append(_client_error(e, "[regress] cell failed"))
                 cell["status"] = "error"
     await db.simulations.update_one(
         {"id": sim_id},
@@ -6335,7 +6357,7 @@ async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
                 try:
                     pairs = _write_file_docs(fdocs, tmp)
                     if not pairs:
-                        raise RuntimeError("No readable RTL files")
+                        raise RunInputError("No readable RTL files")
                     written = [p for p, _ in pairs]
                     rtl_blobs = [t for _, t in pairs]
                     top = inp.top_module or _extract_top_module(rtl_blobs[0])
@@ -6404,7 +6426,7 @@ prep -top {top}
                                     else:
                                         yield log(f"[sby] {_wf_warn}", "warn")
                                 except Exception as e:
-                                    yield log(f"[sby] could not save CEX VCD: {e}", "warn")
+                                    yield log(_client_error(e, "[sby] could not save CEX VCD"), "warn")
                             manifest = build_manifest(
                                 engine="sby",
                                 mode=inp.mode,
@@ -6433,9 +6455,9 @@ prep -top {top}
                             else:
                                 yield log(f"[sby] returned {rc} — see log for details.", "error")
                         except Exception as e:
-                            yield log(f"[sby] error: {e}", "error"); status = "error"
+                            yield log(_client_error(e, "[sby] error"), "error"); status = "error"
                 except Exception as e:
-                    yield log(f"[sby] fatal: {e}", "error"); status = "error"
+                    yield log(_client_error(e, "[sby] fatal"), "error"); status = "error"
 
         await db.formal_runs.update_one({"id": formal_id}, {"$set": {"status": status, "log": "\n".join(logs), "completed_at": datetime.now(timezone.utc).isoformat()}})
         yield _sse({'type':'done','status': status, 'formal_id': formal_id})
@@ -6643,20 +6665,20 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         gold_written = await _write_files_to_dir(inp.gold_file_ids, inp.project_id, gold_dir)
                         gate_written = await _write_files_to_dir(inp.gate_file_ids, inp.project_id, gate_dir)
                         if not gold_written or not gate_written:
-                            raise RuntimeError("Multi-revision LEC needs readable gold and gate files")
+                            raise RunInputError("Multi-revision LEC needs readable gold and gate files")
                         gold_rel = ["gold/" + os.path.basename(p) for p in gold_written]
                         gate_rel = ["gate/" + os.path.basename(p) for p in gate_written]
                         written = gold_written + gate_written
                     else:
                         written = await _write_files_to_dir(inp.rtl_file_ids, inp.project_id, tmp)
                         if not written:
-                            raise RuntimeError("No readable RTL files")
+                            raise RunInputError("No readable RTL files")
                     top = inp.top_module
                     if not top:
                         with open(written[0], encoding="utf-8", errors="ignore") as fh:
                             top = _extract_top_module(fh.read())
                     if not top:
-                        raise RuntimeError("top module not detected")
+                        raise RunInputError("top module not detected")
                     basenames = gold_rel if multi_rev else [os.path.basename(p) for p in written]
                     effective_mode = inp.mode
                     if inp.mode == "eqy" and not EQY_BIN:
@@ -6698,7 +6720,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                             src = pre.rc
                             netlist = os.path.join(tmp, "synth_netlist.v")
                             if src != 0 or not os.path.isfile(netlist):
-                                raise RuntimeError("Could not synthesize gate netlist for eqy LEC")
+                                raise RunInputError("Could not synthesize gate netlist for eqy LEC")
                             gold_rel = basenames
                             gate_rel = ["synth_netlist.v"]
                             hash_paths.append(netlist)
@@ -6787,8 +6809,8 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         )
                         yield _sse({'type':'stats','stats':stats, 'note': note})
                 except Exception as e:
-                    logs.append(str(e))
-                    yield _sse_log(str(e), 'error')
+                    logs.append(_client_error(e, "[synth]"))
+                    yield _sse_log(logs[-1], 'error')
         await db.synth_runs.update_one(
             {"id": run_id},
             {"$set": {
@@ -6920,7 +6942,7 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                     try:
                         cmd = build_make_cmd(inp.sim or "verilator")
                     except RuntimeError as e:
-                        raise RuntimeError(str(e))
+                        raise RunInputError(str(e))
                     manifest = build_manifest(
                         engine="cocotb",
                         mode="make",
@@ -6946,8 +6968,8 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                         {"$set": {"manifest": manifest, "stats": stats}},
                     )
                 except Exception as e:
-                    logs.append(str(e))
-                    yield _sse_log(str(e), 'error')
+                    logs.append(_client_error(e, "[cocotb]"))
+                    yield _sse_log(logs[-1], 'error')
 
         await db.cocotb_runs.update_one(
             {"id": run_id},
@@ -7213,8 +7235,8 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                         {"$set": {"manifest": manifest, "stats": stats, "top_module": top}},
                     )
                 except Exception as e:
-                    logs.append(str(e))
-                    yield _sse_log(str(e), 'error')
+                    logs.append(_client_error(e, "[sta]"))
+                    yield _sse_log(logs[-1], 'error')
 
         yield _sse({'type':'stats','stats':stats,'note':note})
         await db.sta_runs.update_one(
@@ -7413,7 +7435,7 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
                                 msg = "[lab] OpenSTA SDC scaffold generated"
                                 yield _sse({'type': 'log', 'stage': sid, 'level': 'info', 'line': msg})
                         except Exception as e:
-                            warn = f"[lab] STA scaffold skipped: {e}"
+                            warn = _client_error(e, "[lab] STA scaffold skipped")
                             yield _sse({'type': 'log', 'stage': sid, 'level': 'warn', 'line': warn})
                     resp = await sta_stream(
                         StaRunIn(
@@ -7450,7 +7472,7 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
                 yield _sse({'type': 'log', 'stage': sid, 'level': 'error', 'line': msg})
             except Exception as e:
                 status = "error"
-                msg = f"[lab] {sid} failed: {e}"
+                msg = _client_error(e, f"[lab] {sid} failed")
                 yield _sse({'type': 'log', 'stage': sid, 'level': 'error', 'line': msg})
 
             failed = stage_failed(sid, status)
@@ -7516,7 +7538,7 @@ async def cdc_analyze(inp: CdcIn, user=Depends(get_current_user)):
             deep = analyze_deep(files)
         except Exception as e:
             deep = None
-            note = f"Deep CDC engine failed ({e}); using heuristic findings only"
+            note = _client_error(e, "Deep CDC engine failed") + "; using heuristic findings only"
 
     want_yosys = inp.engine in ("auto", "yosys-json")
     if want_yosys and YOSYS_BIN and files:
@@ -7524,13 +7546,13 @@ async def cdc_analyze(inp: CdcIn, user=Depends(get_current_user)):
             with tempfile.TemporaryDirectory(prefix="chipsutra_cdc_") as tmp:
                 written = await _write_files_to_dir(inp.rtl_file_ids, inp.project_id, tmp)
                 if not written:
-                    raise RuntimeError("No readable RTL for Yosys CDC")
+                    raise RunInputError("No readable RTL for Yosys CDC")
                 top = inp.top_module
                 if not top:
                     with open(written[0], encoding="utf-8", errors="ignore") as fh:
                         top = _extract_top_module(fh.read())
                 if not top:
-                    raise RuntimeError("top module not detected for Yosys CDC")
+                    raise RunInputError("top module not detected for Yosys CDC")
                 basenames = [os.path.basename(p) for p in written]
                 script = synth_script(top, basenames, write_verilog=False)
                 ys = os.path.join(tmp, "cdc.ys")
@@ -7543,20 +7565,20 @@ async def cdc_analyze(inp: CdcIn, user=Depends(get_current_user)):
                 async with acquire_compute_slot("eda", user_id=user["id"]):
                     rc = await yosys.run()
                 if yosys.timed_out:
-                    raise RuntimeError(yosys.timeout_msg)
+                    raise RunInputError(yosys.timeout_msg)
                 json_path = os.path.join(tmp, "synth.json")
                 if rc != 0 or not os.path.isfile(json_path):
-                    raise RuntimeError("Yosys did not produce synth.json for CDC")
+                    raise RunInputError("Yosys did not produce synth.json for CDC")
                 with open(json_path, encoding="utf-8", errors="ignore") as fh:
                     structural = analyze_yosys_json(fh.read(), filename="synth.json")
                 used_engine = "yosys-json"
         except Exception as e:
-            note = f"Yosys-JSON CDC unavailable ({e}); using heuristic only"
+            note = _client_error(e, "Yosys-JSON CDC unavailable") + "; using heuristic only"
             structural = None
             used_engine = "heuristic"
             if inp.engine == "yosys-json":
                 # still return heuristic with clear fallback rather than hard-fail
-                note = f"Requested yosys-json failed: {e}. Fell back to heuristic."
+                note = _client_error(e, "Requested yosys-json failed") + ". Fell back to heuristic."
     elif want_yosys and not YOSYS_BIN:
         note = "Yosys not on PATH — CDC used heuristic engine only"
         if inp.engine == "yosys-json":

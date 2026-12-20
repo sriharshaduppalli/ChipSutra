@@ -140,7 +140,7 @@ def build_corpus() -> Dict[str, str]:
         add(f"{key}.sva", render_sva_from_ir(ir_from_module(mod)))
         add(f"{key}.vip", render_class_sv_vip_stub(copy.deepcopy(mod)))
         add(f"{key}.cg", render_covergroup(mod, "generic"))
-        add(f"{key}.plan", render_testplan(mod, "generic", "sv"))
+        add(f"{key}.plan", render_testplan(mod, "generic", "sv", generated="2026-01-01"))
         names = [p["name"] for p in mod.get("ports") or []]
         add(f"{key}.hole", render_hole_sequence(
             f"cp_{names[-1] if names else 'x'}", dut=mod.get("name") or "", ports=names, pct=12.5))

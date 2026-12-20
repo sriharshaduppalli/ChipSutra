@@ -97,9 +97,20 @@ def test_eda_stream_reports_busy_with_run_id(monkeypatch):
     resp = server._eda_stream(never, user_id="u1", coll=_Coll(), run_id="r1", id_key="synth_id")
     assert resp.headers["cache-control"] == "no-cache"
     frames = _frames(_collect(resp.body_iterator))
-    assert frames[0] == {"type": "log", "level": "error", "line": "busy now"}
+    assert frames[0] == {"type": "log", "level": "error", "line": server._COMPUTE_BUSY_MSG}
     assert frames[-1] == {"type": "done", "status": "error", "synth_id": "r1"}
-    assert updates == [({"id": "r1"}, {"$set": {"status": "error", "log": "busy now"}})]
+    assert updates == [({"id": "r1"}, {"$set": {"status": "error", "log": server._COMPUTE_BUSY_MSG}})]
+
+
+def test_client_error_hides_unexpected_detail_in_public_mode(monkeypatch):
+    authored = server.RunInputError("No readable RTL files")
+    leak = OSError("/tmp/chipsutra_synth_x/secret.v: permission denied")
+    monkeypatch.setattr(server, "PUBLIC_MODE", True)
+    assert server._client_error(authored, "[synth]") == "[synth]: No readable RTL files"
+    public = server._client_error(leak, "[synth]")
+    assert "/tmp" not in public and "OSError" in public
+    monkeypatch.setattr(server, "PUBLIC_MODE", False)
+    assert "/tmp/chipsutra_synth_x" in server._client_error(leak, "[synth]")
 
 
 def test_every_eda_stream_route_is_compute_guarded():
