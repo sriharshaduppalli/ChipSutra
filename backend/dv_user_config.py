@@ -11,6 +11,10 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+# Map/CSR entry name; bounded because an unanchored `[A-Za-z_]\w*` is quadratic
+# on one long word.
+_NAME = r"[A-Za-z_]\w{0,127}"
+
 SCALES = ("block", "ip", "processor", "subsystem", "soc", "chiplet")
 _SCALE_ALIAS = {
     "block": "block",
@@ -82,7 +86,7 @@ def _parse_memory_map(raw: Any) -> List[Dict[str, str]]:
     if isinstance(raw, str) and raw.strip():
         out = []
         for m in re.finditer(
-            r"([A-Za-z_][\w]*)\s*=\s*(0x[0-9a-fA-F]+|\d+)\s*/\s*(0x[0-9a-fA-F]+|\d+)",
+            rf"({_NAME})\s*=\s*(0x[0-9a-fA-F]+|\d+)\s*/\s*(0x[0-9a-fA-F]+|\d+)",
             raw,
         ):
             out.append({"name": m.group(1), "base": m.group(2), "size": m.group(3)})
@@ -115,7 +119,7 @@ def _parse_csr_list(raw: Any) -> List[Dict[str, str]]:
     if isinstance(raw, str) and raw.strip():
         out = []
         for m in re.finditer(
-            r"([A-Za-z_][\w]*)\s*=\s*(0x[0-9a-fA-F]+|\d+)",
+            rf"({_NAME})\s*=\s*(0x[0-9a-fA-F]+|\d+)",
             raw,
         ):
             out.append({"name": m.group(1), "addr": m.group(2), "reset": "", "access": "rw"})
@@ -126,7 +130,7 @@ def _parse_csr_list(raw: Any) -> List[Dict[str, str]]:
 def _knobs_from_prompt(prompt: str) -> Dict[str, Any]:
     p = prompt or ""
     knobs: Dict[str, Any] = {}
-    m = re.search(r"\bspi\s*mode\s*[=:]?\s*([0-3])\b", p, re.I)
+    m = re.search(r"\bspi\s*mode\s*(?:[=:]\s*)?([0-3])\b", p, re.I)
     if m:
         knobs["spi_mode"] = int(m.group(1))
     cpol = re.search(r"\bcpol\s*[=:]\s*([01])\b", p, re.I)

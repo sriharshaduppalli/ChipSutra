@@ -4,13 +4,10 @@ from __future__ import annotations
 import re
 from typing import List
 
-# expected/exp derived from DUT count output (circular). RHS lookahead excludes
-# self-increment goldens like `expected_count = expected_count + 1` (correct model).
-_CIRCULAR_COUNT = re.compile(
-    r"\b(?:exp|expected|exp_count|golden)\w*\s*<?=\s*"
-    r"(?!(?:exp|expected|golden))\w*(?:count|q|data_out|rd_data)\w*\s*\+\s*",
-    re.I,
-)
+from core.sv_patterns import CIRCULAR_GOLDEN as _CIRCULAR_COUNT
+from core.sv_patterns import SCOREBOARD_CLASS as _SCOREBOARD_CLASS
+from core.sv_patterns import ident_with, initial_prologue
+
 _EXPECTED_RD_DATA = re.compile(r"\bexpected\s*=\s*rd_data\b", re.I)
 _EXPECTED_FULL = re.compile(r"\bexpected\s*=\s*full\b", re.I)
 _HAS_QUEUE = re.compile(
@@ -21,12 +18,13 @@ _HAS_WR_RD = re.compile(r"\bwr_en\b.*\brd_en\b|\brd_en\b.*\bwr_en\b", re.I | re.
 _HAS_XOR = re.compile(r"\^|\bxor\b", re.I)
 _MENTIONS_PARITY = re.compile(r"\bparity\b", re.I)
 _PREDICT_FN = re.compile(
-    r"function\s+(?:void\s+|automatic\s+)*\w*\s*predict\s*\(([^)]*)\)",
+    r"function\s+(?:(?:void|automatic)\s+)*(?:\w+\s+|\w*)predict\s*\(([^()]*)\)",
     re.I,
 )
-_SCOREBOARD_CLASS = re.compile(
-    r"\bclass\s+\w*scoreboard\w*\b[\s\S]*?\bendclass\b",
-    re.I,
+# Handshake wait on one line; the window is bounded so scans stay linear.
+_WAIT_ON = r"(?:wait\s*\(|while\s*\(\s*!)[^;\n]{{0,256}}{sig}"
+_EXPECTED_COUNT_ARITH = re.compile(
+    rf"\bexpected{ident_with('count')}\s*=\s*expected{ident_with('count')}\s*[-+]", re.I
 )
 
 
@@ -60,9 +58,7 @@ def lint_semantic_golden(sv: str, protocol: str = "generic") -> List[str]:
                 issues.append("semantic_fifo_no_queue")
         # Queue exists but occupancy tracked by separate +/- arithmetic — a
         # classic runtime-FAIL source; the golden count should be q.size().
-        if _HAS_QUEUE.search(sv) and re.search(
-            r"\bexpected\w*count\w*\s*=\s*expected\w*count\w*\s*[-+]", sv, re.I
-        ):
+        if _HAS_QUEUE.search(sv) and _EXPECTED_COUNT_ARITH.search(sv):
             issues.append("semantic_fifo_count_arith")
         # Random wr/rd without occupancy clamps → push-on-full / pop-on-empty sim fails
         if _HAS_QUEUE.search(sv) and re.search(r"txn\.randomize\s*\(", sv, re.I):
@@ -104,7 +100,7 @@ def lint_semantic_golden(sv: str, protocol: str = "generic") -> List[str]:
             issues.append("semantic_axi_no_resp_check")
         # Unbounded handshake waits hang simulations — require a timeout guard
         if re.search(
-            r"(?:wait\s*\(|while\s*\(\s*!)[^;\n]*(?:ready|valid)", sv, re.I
+            _WAIT_ON.format(sig="(?:ready|valid)"), sv, re.I
         ) and not re.search(r"\btimeout\b|\bwatchdog\b", sv, re.I):
             issues.append("semantic_axi_no_timeout")
         # Writes without WSTRB=all-ones silently mask every byte on many slaves
@@ -123,7 +119,7 @@ def lint_semantic_golden(sv: str, protocol: str = "generic") -> List[str]:
         if not re.search(r"\bpready\b|\bPREADY\b", sv):
             issues.append("semantic_apb_no_pready_wait")
         if re.search(
-            r"(?:wait\s*\(|while\s*\(\s*!)[^;\n]*pready", sv, re.I
+            _WAIT_ON.format(sig="pready"), sv, re.I
         ) and not re.search(r"\btimeout\b|\bwatchdog\b", sv, re.I):
             issues.append("semantic_apb_no_timeout")
         if not re.search(
@@ -199,10 +195,10 @@ def lint_semantic_golden(sv: str, protocol: str = "generic") -> List[str]:
             issues.append("semantic_mux_no_select")
 
     # Stuck active-low reset: last rst_n assign before for-loop holds reset
-    m_init = re.search(r"initial\s+begin([\s\S]*?)\n\s*for\s*\(", sv, re.I)
-    if m_init:
+    span = initial_prologue(sv)
+    if span:
         assigns = list(
-            re.finditer(r"\brst_n\s*=\s*(1'b[01]|[01])\s*;", m_init.group(1), re.I)
+            re.finditer(r"\brst_n\s*=\s*(1'b[01]|[01])\s*;", sv[span[0] : span[1]], re.I)
         )
         if assigns and assigns[-1].group(1).lower() in ("0", "1'b0"):
             issues.append("semantic_stuck_active_low_reset")

@@ -11,13 +11,13 @@ from typing import Any, Dict, List, Optional
 _CLASS = re.compile(r"\bclass\s+(\w+)", re.I)
 _IFACE = re.compile(r"\binterface\s+(\w+)", re.I)
 _MODULE = re.compile(r"\bmodule\s+(\w+)", re.I)
-_MAILBOX = re.compile(r"\bmailbox\s*(?:#\s*\([^)]+\))?\s+(\w+)", re.I)
+_MAILBOX = re.compile(r"\bmailbox(?:\s*#\s*\([^)]+\))?\s+(\w+)", re.I)
 _ANALYSIS = re.compile(r"\buvm_analysis_(?:port|imp|export)\b", re.I)
 _VIRTUAL_IF = re.compile(r"\bvirtual\s+\w+", re.I)
 _RUN_TEST = re.compile(r"\brun_test\s*\(", re.I)
 _CONFIG_DB = re.compile(r"\buvm_config_db\s*#", re.I)
 _DUT_INST = re.compile(
-    r"\b(\w+)\s*(?:#\s*\([^;]*\))?\s+(dut|u_dut|i_dut)\s*[\(\n]",
+    r"\b(\w+)(?:\s*#\s*\([^;]*\))?\s+(dut|u_dut|i_dut)\s*[\(\n]",
     re.I,
 )
 _UVM = re.compile(r"\b(uvm_pkg|uvm_component|`uvm_|run_test\s*\()", re.I)

@@ -23,6 +23,25 @@ All notable changes to ChipSutra are recorded here. Format follows
   same SVA text and evidence hash.
 - The internal `__TIMEOUT__` marker no longer appears in regression, synthesis, cocotb or STA logs.
 - Verilator lint-only runs now time out after 60 s instead of waiting indefinitely.
+- PR diff review now finds HDL files in CRLF diffs (the path used to keep a trailing `\r`).
+
+### Security
+- Linters and parsers that read user-supplied SV, specs, prompts and diffs no longer backtrack
+  super-linearly (CodeQL `py/redos` and `py/polynomial-redos`, 68 alerts, one of them exponential).
+  Crafted 20 kB inputs that took 1.5 to 6 s per call now take about 20 ms. Covered by
+  `test_regex_redos.py` (timing) and `test_regex_equivalence.py`, which checks each rewrite against
+  the original regex on random inputs. All generated outputs are unchanged (snapshot pin). The only
+  differences in what gets matched are on extreme input, from deliberate bounds:
+  - an identifier around `scoreboard`, `monitor` or `count` may have at most 64 characters on each
+    side of that word;
+  - a CSR or memory-map name may have at most 128 characters;
+  - a single handshake-wait line is searched at most 256 characters past `wait(` for its ready or
+    valid signal;
+  - `function … ) {`, `covergroup (…)` and `assert(txn.randomize())` tails are searched at most 400
+    characters;
+  - statement indentation removed by the repair passes is capped at 64 characters;
+  - argument lists for `for (…) begin`, `build_phase`, `write`, `connect` and `predict` may not
+    contain an unbalanced `(`.
 
 ## History before this changelog
 

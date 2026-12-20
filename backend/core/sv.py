@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import re
-from typing import Iterable, List, Optional, Sequence
+from typing import Callable, Iterable, List, Optional, Sequence
 
 _RANGE_RE = re.compile(r"\[(\d+)\s*:\s*(\d+)\]")
-_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _LINE_COMMENT = re.compile(r"//[^\n]*")
 
 
@@ -71,6 +70,27 @@ def module_port_names(modules: Optional[Sequence[dict]], *, lower: bool = False)
     return out
 
 
+def sub_block_comments(text: str, repl: Callable[[str], str]) -> str:
+    """Replace each `/* … */` exactly as `re.sub(r"/\\*.*?\\*/", …, flags=re.S)` would.
+
+    A plain scan: the regex rescans to EOF from every `/*` when one is unclosed.
+    """
+    out: List[str] = []
+    i = 0
+    while True:
+        s = text.find("/*", i)
+        if s < 0:
+            break
+        e = text.find("*/", s + 2)
+        if e < 0:
+            break
+        out.append(text[i:s])
+        out.append(repl(text[s : e + 2]))
+        i = e + 2
+    out.append(text[i:])
+    return "".join(out)
+
+
 def strip_sv_comments(text: str, *, keep_lines: bool = True) -> str:
     """Remove `//` and `/* */` comments.
 
@@ -78,9 +98,9 @@ def strip_sv_comments(text: str, *, keep_lines: bool = True) -> str:
     keep_lines=False replaces each comment with a single space.
     """
     if keep_lines:
-        t = _BLOCK_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text or "")
+        t = sub_block_comments(text or "", lambda c: "\n" * c.count("\n"))
         return _LINE_COMMENT.sub("", t)
-    t = _BLOCK_COMMENT.sub(" ", text or "")
+    t = sub_block_comments(text or "", lambda c: " ")
     return _LINE_COMMENT.sub(" ", t)
 
 

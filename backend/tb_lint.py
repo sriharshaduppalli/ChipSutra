@@ -9,21 +9,15 @@ import re
 from typing import List, Optional, Sequence, Tuple, Dict, Any
 
 
-_CODE_FENCE = re.compile(r"```(?:systemverilog|verilog|sv)?\s*([\s\S]*?)```", re.I)
+from core.sv_patterns import CIRCULAR_GOLDEN as _CIRCULAR_GOLDEN
+
+_CODE_FENCE = re.compile(r"```(?:systemverilog|verilog|sv)?([\s\S]*?)```", re.I)
 _BROKEN_CLOCK = re.compile(
     r"clk\s*=\s*~\s*clk\s*;\s*(?:#\d+\s*)?forever\s*@\s*\(\s*posedge\s+clk\s*\)",
     re.I,
 )
 _GOOD_CLOCK = re.compile(
     r"(always\s+#\d+\s+\w+\s*=\s*~\s*\w+)|(forever\s+#\d+\s+\w+\s*=\s*~\s*\w+)",
-    re.I,
-)
-# Circular golden: expected derived from a DUT output (e.g. `expected = count + 1`).
-# The RHS lookahead excludes self-increment models (`expected_count = expected_count + 1`),
-# which are correct independent goldens, not circular reads of DUT outputs.
-_CIRCULAR_GOLDEN = re.compile(
-    r"\b(?:exp|expected|exp_count|golden)\w*\s*<?=\s*"
-    r"(?!(?:exp|expected|golden))\w*(?:count|q|data_out|rd_data)\w*\s*\+\s*",
     re.I,
 )
 _HAS_DUMP = re.compile(r"\$dump(file|vars)", re.I)
@@ -122,12 +116,40 @@ def _wire_names(sv: str) -> set:
     return names
 
 
+def _blank_strings(sv: str) -> str:
+    """`re.sub(r'"([^"\\\\]|\\\\.)*"', '""', sv)` in one linear pass.
+
+    close[j] is the index of the quote ending a string body that starts at j,
+    or -1 (EOF, or a backslash before a newline, which `\\\\.` cannot match).
+    """
+    n = len(sv)
+    close = [-1] * (n + 2)
+    for j in range(n - 1, -1, -1):
+        c = sv[j]
+        if c == '"':
+            close[j] = j
+        elif c == "\\":
+            close[j] = close[j + 2] if j + 1 < n and sv[j + 1] != "\n" else -1
+        else:
+            close[j] = close[j + 1]
+    out: List[str] = []
+    i = 0
+    while i < n:
+        if sv[i] == '"' and close[i + 1] >= 0:
+            out.append('""')
+            i = close[i + 1] + 1
+        else:
+            out.append(sv[i])
+            i += 1
+    return "".join(out)
+
+
 def _procedural_assigns(sv: str) -> set:
     """Signal names assigned with '=' / '<=' in procedural code (not compares / format strings)."""
     names: set = set()
     # Drop strings and port maps so $error("count=%0h") and .count(count) do not count.
-    body = re.sub(r'"([^"\\]|\\.)*"', '""', sv)
-    body = re.sub(r"\.\w+\s*\([^)]*\)", " ", body)
+    body = _blank_strings(sv)
+    body = re.sub(r"\.\w+\s*\([^()]*\)", " ", body)
     # True assigns: = or <= but not == / === / != / !==
     for m in re.finditer(r"(?<![.<!=])\b([A-Za-z_]\w*)\s*(?:<=|=)(?!=)", body):
         names.add(m.group(1).lower())

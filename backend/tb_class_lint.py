@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Sequence, Tuple
 
+from core.sv_patterns import SCOREBOARD_CLASS as _SCOREBOARD_CLASS
+from core.sv_patterns import ident_with, initial_prologue
 from tb_lint import (
     _GOOD_CLOCK,
     _HAS_DUMP,
@@ -123,7 +125,9 @@ def undeclared_tb_ports(sv: str, required_ports: Optional[Sequence[str]]) -> Lis
     return missing
 
 
-_SCOREBOARD_CLASS = re.compile(r"\bclass\s+\w*scoreboard\w*\b[\s\S]*?\bendclass\b", re.I)
+# Leading indentation for statement rewrites; bounded because an unanchored
+# `[ \t]*` rescans every whitespace run quadratically.
+_INDENT = r"[ \t]{0,64}"
 _RST_PORT_NAMES = frozenset(
     {"rst_n", "rst", "reset_n", "resetn", "aresetn", "presetn", "hresetn", "reset"}
 )
@@ -215,11 +219,7 @@ def lint_class_sv_tb(
         r"constraint\s+\w+\s*\{\s*\}", body, re.I
     ):
         extras.append("noop_constraint")
-    if re.search(
-        r"rst_n\s*=\s*(?:1'b1|1)\s*;\s*(?:\n\s*)*for\s*\(",
-        body,
-        re.I,
-    ):
+    if re.search(r"rst_n\s*=\s*(?:1'b1|1)\s*;\s*for\s*\(", body, re.I):
         extras.append("missing_post_reset_settle")
     if _active_low_reset_stuck(body):
         extras.append("stuck_active_low_reset")
@@ -297,7 +297,7 @@ def lint_class_sv_tb(
     except Exception:
         pass
 
-    for m in re.finditer(r"for\s*\([^)]*\)\s*begin", body, re.I):
+    for m in re.finditer(r"for\s*\([^()]*\)\s*begin", body, re.I):
         depth = 0
         j = m.end()
         while j < len(body):
@@ -368,10 +368,10 @@ def lint_class_sv_tb(
 
 
 _DECL_PLAIN = re.compile(
-    r"^([ \t]*)(?:automatic\s+)?(?:int|integer)\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;\s*(.*)$"
+    r"^([ \t]*)(?:automatic\s+)?(?:int|integer)\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*;(.*)$"
 )
 _DECL_INIT = re.compile(
-    r"^([ \t]*)(?:automatic\s+)?(?:int|integer)\s+(\w+)\s*=\s*([^;]+);\s*(.*)$"
+    r"^([ \t]*)(?:automatic\s+)?(?:int|integer)\s+(\w+)\s*=([^;]+);(.*)$"
 )
 _DECL_CLASS_NEW = re.compile(
     r"^[ \t]*(?:automatic\s+)?(\w+)\s+(\w+)\s*=\s*(new\s*\(\s*\)|\w+\.clone\s*\(\s*\))\s*;\s*$"
@@ -390,7 +390,7 @@ def hoist_initial_decls(body: str) -> str:
     if not m_mod:
         return body
     class_names = set(re.findall(r"\bclass\s+(\w+)", body))
-    has_clone = bool(re.search(r"\bfunction\b[^;\n]*\bclone\s*\(", body))
+    has_clone = bool(re.search(r"\bfunction\b[^;\n]{0,256}\bclone\s*\(", body))
     lines = body.splitlines()
     hoisted: list = []
     out: list = []
@@ -583,7 +583,11 @@ def connect_open_dut_ports(body: str, port_specs: Optional[Sequence[dict]]) -> s
 
     body = re.sub(r"\.(\w+)\s*\(\s*\)", _conn, body)
     # Only rewrite hierarchical peeks through the DUT instance itself
-    inst_names = set(re.findall(r"^\s*\w+\s+(\w+)\s*\(\s*$|^\s*\w+\s+(\w+)\s*\(\s*\.", body, re.M))
+    inst_names = set(
+        re.findall(
+            r"^[^\S\n]*\w+\s+(\w+)\s*\(\s*$|^[^\S\n]*\w+\s+(\w+)\s*\(\s*\.", body, re.M
+        )
+    )
     insts = {n for tup in inst_names for n in tup if n} | {"dut"}
     for name in known:
         for inst in insts:
@@ -619,12 +623,12 @@ def _layered_syntax_broken(body: str) -> bool:
     """True when layered TB has compile-breaking structure the LLM often emits."""
     if _task_or_function_ender_mismatch(body):
         return True
-    if re.search(r"^\s*\w+_test\s+\w+\s*\(\s*\w+\s*\)\s*;", body, re.M):
+    if re.search(r"^[^\S\n]*\w+_test\s+\w+\s*\(\s*\w+\s*\)\s*;", body, re.M):
         return True
-    if re.search(r"\w+\s*=\s*\w+\s*=\s*\w+\s*=\s*new\s*\(\s*\)\s*;", body):
+    if re.search(r"\w\s*=\s*\w+\s*=\s*\w+\s*=\s*new\s*\(\s*\)\s*;", body):
         return True
     # C-style function body: function … (args) { … }
-    if re.search(r"function\s+(?:void\s+)?\w+\s*\([^;]*\)\s*\{", body, re.I):
+    if re.search(r"function\s+(?:void\s+)?\w+\s*\([^;]{0,400}\)\s*\{", body, re.I):
         return True
     if re.search(r"\bsb\.connect\s*\(", body, re.I) and not re.search(
         r"function\s+void\s+connect\s*\(", body, re.I
@@ -633,34 +637,49 @@ def _layered_syntax_broken(body: str) -> bool:
     return False
 
 
+_TASK_OPEN = re.compile(r"task\b", re.I)
+_FUNCTION_OPEN = re.compile(r"function\b(?!\s+void\s+connect)", re.I)
+_ENDTASK = re.compile(r"\bendtask\b", re.I)
+_ENDFUNCTION = re.compile(r"\bendfunction\b", re.I)
+
+
+def _swap_ender(body: str, opener: re.Pattern, ender: re.Pattern, new_ender: str) -> str:
+    """`re.sub(rf"({opener}[\\s\\S]*?){ender}", rf"\\1{new_ender}", body)` without the
+    rescan-to-EOF from every opener when no ender follows."""
+    out: List[str] = []
+    i = 0
+    while True:
+        o = opener.search(body, i)
+        if not o:
+            break
+        e = ender.search(body, o.end())
+        if not e:
+            break
+        out.append(body[i : e.start()])
+        out.append(new_ender)
+        i = e.end()
+    out.append(body[i:])
+    return "".join(out)
+
+
 def repair_layered_sv_syntax(body: str) -> str:
     """Fix common LLM mangling of layered Pure SV (IF/gen/drv/mon/sb/env/test)."""
     if not body or not re.search(r"\binterface\b", body, re.I):
         return body
 
     # task … endfunction → endtask (and function … endtask → endfunction)
-    def _fix_task_endfunction(m: re.Match) -> str:
-        return m.group(1) + "endtask"
-
-    body = re.sub(
-        r"(task\b[\s\S]*?)\bendfunction\b", _fix_task_endfunction, body, flags=re.I
-    )
-    body = re.sub(
-        r"(function\b(?!\s+void\s+connect)[\s\S]*?)\bendtask\b",
-        lambda m: m.group(1) + "endfunction",
-        body,
-        flags=re.I,
-    )
+    body = _swap_ender(body, _TASK_OPEN, _ENDFUNCTION, "endtask")
+    body = _swap_ender(body, _FUNCTION_OPEN, _ENDTASK, "endfunction")
 
     # C-style braces on function/task → SV begin/end style
     body = re.sub(
-        r"function\s+(new)\s*\(([^)]*)\)\s*\{([\s\S]*?)\}",
+        r"function\s+(new)\s*\(([^()]*)\)\s*\{([\s\S]*?)\}",
         r"function \1(\2);\n\3\nendfunction",
         body,
         flags=re.I,
     )
     body = re.sub(
-        r"function\s+void\s+(\w+)\s*\(([^)]*)\)\s*\{([\s\S]*?)\}",
+        r"function\s+void\s+(\w+)\s*\(([^()]*)\)\s*\{([\s\S]*?)\}",
         r"function void \1(\2);\n\3\nendfunction",
         body,
         flags=re.I,
@@ -668,7 +687,7 @@ def repair_layered_sv_syntax(body: str) -> str:
 
     # Shared mailbox new(): a=b=c=new() → three independent mailboxes
     body = re.sub(
-        r"(\w+)\s*=\s*(\w+)\s*=\s*(\w+)\s*=\s*new\s*\(\s*\)\s*;",
+        r"(\w{1,64})\s*=\s*(\w+)\s*=\s*(\w+)\s*=\s*new\s*\(\s*\)\s*;",
         r"\1 = new(); \2 = new(); \3 = new();",
         body,
     )
@@ -702,7 +721,7 @@ def repair_layered_sv_syntax(body: str) -> str:
         r"function\s+void\s+connect\s*\(", body, re.I
     ):
         m_sb = re.search(
-            r"(class\s+\w*scoreboard\w*\s*;[\s\S]*?)(\bendclass\b)", body, re.I
+            rf"(class\s+{ident_with('scoreboard')}\s*;[\s\S]*?)(\bendclass\b)", body, re.I
         )
         if m_sb:
             inject = (
@@ -728,7 +747,7 @@ def repair_layered_sv_syntax(body: str) -> str:
 
     # Class instantiated like a module: counter_rtl_test t(vif);
     body = re.sub(
-        r"^(\s*)(\w+_test)\s+(\w+)\s*\(\s*(\w+)\s*\)\s*;",
+        r"^([^\S\n]*)(\w+_test)\s+(\w+)\s*\(\s*(\w+)\s*\)\s*;",
         r"\1\2 \3;",
         body,
         flags=re.M,
@@ -874,13 +893,13 @@ def repair_class_sv_tb(
         r"constraint\s+\w+\s*\{\s*\}", body, re.I
     ):
         rands = re.findall(
-            r"\brand\s+(?:bit|logic|reg)?\s*(?:\[[^\]]+\]\s*)?(\w+)\s*;",
+            r"\brand\s+(?:(?:bit|logic|reg)\s*)?(?:\[[^\]]+\]\s*)?(\w+)\s*;",
             body,
             re.I,
         )
         field = rands[0] if rands else "enable"
         body = re.sub(
-            r"constraint\s+(\w+)\s*\{\s*(?:1\s*;)?\s*\}",
+            r"constraint\s+(\w+)\s*\{\s*(?:1\s*;\s*)?\}",
             rf"constraint \1 {{ {field} inside {{[0:1]}}; }}",
             body,
             count=1,
@@ -974,7 +993,7 @@ def repair_class_sv_tb(
     body = inject_fifo_size_clamps(body)
 
     body = re.sub(
-        r"(rst_n\s*=\s*(?:1'b1|1)\s*;\s*\n)(\s*for\s*\()",
+        r"(rst_n\s*=\s*(?:1'b1|1)\s*;(?:[^\S\n]*\n)+)([^\S\n]*for\s*\()",
         rf"\1    @(posedge {clk_name});\n\2",
         body,
         count=1,
@@ -1022,10 +1041,10 @@ def repair_class_sv_tb(
 
 def _active_low_reset_stuck(body: str, rst: str = "rst_n") -> bool:
     """True if last rst assignment before the stimulus for-loop holds reset."""
-    m = re.search(r"initial\s+begin([\s\S]*?)(\n\s*for\s*\()", body, re.I)
-    if not m:
+    span = initial_prologue(body)
+    if not span:
         return False
-    prefix = m.group(1)
+    prefix = body[span[0] : span[1]]
     assigns = list(re.finditer(rf"\b{re.escape(rst)}\s*=\s*(1'b[01]|[01])\s*;", prefix, re.I))
     if not assigns:
         return False
@@ -1066,10 +1085,11 @@ def fix_active_low_reset(body: str, *, clk_name: str = "clk", rst: str = "rst_n"
 
     # Generic: last rst assign before for-loop still holds reset → release
     if _active_low_reset_stuck(body, rst=rst):
-        m = re.search(r"(initial\s+begin[\s\S]*?)(\n\s*for\s*\()", body, re.I)
-        if m:
+        span = initial_prologue(body)
+        if span:
+            at = span[1]
             insert = f"\n    {rst} = 1;\n    @(posedge {clk_name});"
-            body = body[: m.start(2)] + insert + body[m.start(2) :]
+            body = body[:at] + insert + body[at:]
     return body
 
 
@@ -1114,14 +1134,14 @@ def strip_combo_invented_reset(
         return body
     # Drop reset-only statements; keep clocked stimulus (premium mux still clocks)
     body = re.sub(
-        r"[ \t]*rst_n\s*=\s*(?:1'b[01]|[01])\s*;\s*\n?",
+        rf"{_INDENT}rst_n\s*=\s*(?:1'b[01]|[01])\s*;\s*",
         "",
         body,
         flags=re.I,
     )
     body = re.sub(
-        r"[ \t]*repeat\s*\(\s*\d+\s*\)\s*@\s*\(\s*posedge\s+\w+\s*\)\s*;\s*\n?"
-        r"[ \t]*(?:rst_n\s*=\s*(?:1'b1|1)\s*;\s*)?@\s*\(\s*posedge\s+\w+\s*\)\s*;\s*\n?",
+        rf"{_INDENT}repeat\s*\(\s*\d+\s*\)\s*@\s*\(\s*posedge\s+\w+\s*\)\s*;\s*"
+        r"(?:rst_n\s*=\s*(?:1'b1|1)\s*;\s*)?@\s*\(\s*posedge\s+\w+\s*\)\s*;\s*",
         "",
         body,
         count=1,
@@ -1129,7 +1149,7 @@ def strip_combo_invented_reset(
     )
     # Drop invented post-reset '0 checks (combo DUT has no reset)
     body = re.sub(
-        r"[ \t]*if\s*\(\s*\w+\s*!==\s*'0\s*\)\s*(?:begin\s*)?errors\s*\+\+\s*;?(?:\s*end)?\s*\n?",
+        rf"{_INDENT}if\s*\(\s*\w+\s*!==\s*'0\s*\)\s*(?:begin\s*)?errors\s*\+\+\s*;?(?:\s*end)?\s*",
         "",
         body,
         count=1,
@@ -1161,8 +1181,8 @@ def strip_fifo_x_post_reset_rd_data(body: str) -> str:
     )
     # Standalone `if (rd_data !== '0) errors++;` after reset
     body = re.sub(
-        r"[ \t]*if\s*\(\s*rd_data\s*!==\s*(?:'0|1'b0|\d+'h0+|0)\s*\)\s*"
-        r"(?:begin\s*)?errors\s*(?:\+\+|= errors \+ 1)\s*;?(?:\s*end)?\s*\n?",
+        rf"{_INDENT}if\s*\(\s*rd_data\s*!==\s*(?:'0|1'b0|\d+'h0+|0)\s*\)\s*"
+        r"(?:begin\s*)?errors\s*(?:\+\+|= errors \+ 1)\s*;?(?:\s*end)?\s*",
         "",
         body,
         count=2,
@@ -1170,7 +1190,7 @@ def strip_fifo_x_post_reset_rd_data(body: str) -> str:
     )
     # Mechanical insert sometimes adds `if (empty !== '0)` — empty should be 1
     body = re.sub(
-        r"[ \t]*if\s*\(\s*empty\s*!==\s*'0\s*\)\s*errors\s*\+\+\s*;\s*\n?",
+        rf"{_INDENT}if\s*\(\s*empty\s*!==\s*'0\s*\)\s*errors\s*\+\+\s*;\s*",
         "    if (empty !== 1) errors++;\n",
         body,
         count=1,
@@ -1269,9 +1289,9 @@ def inject_mid_test_reset(
         f"    @(posedge {clk});\n"
         f"{check_txt}\n"
     )
-    m = re.search(r"[ \t]*if\s*\(\s*errors\s*==\s*0\s*\)", body)
+    m = re.search(rf"{_INDENT}if\s*\(\s*errors\s*==\s*0\s*\)", body)
     if not m:
-        m = re.search(r"[ \t]*\$display\s*\(\s*\"PASS", body)
+        m = re.search(rf"{_INDENT}\$display\s*\(\s*\"PASS", body)
     if not m:
         return body
     return body[: m.start()] + block + body[m.start() :]
@@ -1325,7 +1345,7 @@ def inject_fifo_size_clamps(body: str) -> str:
         "\n      if (sb.q.size() == 0) txn.rd_en = 0;"
     )
     return re.sub(
-        r"(assert\s*\(\s*txn\.randomize\s*\(\s*\)\s*\)[^;]*;)",
+        r"(assert\s*\(\s*txn\.randomize\s*\(\s*\)\s*\)[^;]{0,400};)",
         r"\1" + clamp,
         body,
         count=1,

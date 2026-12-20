@@ -5,6 +5,7 @@ import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from core.sv import port_bits, range_bits
+from core.sv_patterns import SCOREBOARD_CLASS, ident_with
 
 _FAKE_PUT = re.compile(r"\.\s*put\s*\(", re.I)
 _FAKE_CONFIGURE_VIF = re.compile(r"\.\s*configure\s*\(\s*vif\s*\)", re.I)
@@ -27,7 +28,7 @@ _UVM_OBJECT_BASES = re.compile(
     re.I,
 )
 _BUILD_PHASE = re.compile(
-    r"function\s+void\s+build_phase\s*\([^)]*\)\s*;([\s\S]*?)\bendfunction\b",
+    r"function\s+void\s+build_phase\s*\([^()]*\)\s*;([\s\S]*?)\bendfunction\b",
     re.I,
 )
 _IF_LOGIC_DECL = re.compile(
@@ -186,7 +187,7 @@ def lint_uvm_tb(
 
         # Driver seq_item_port must connect to sequencer, not monitor/SB
         if re.search(
-            r"seq_item_port\s*\.\s*connect\s*\([^)]*"
+            r"seq_item_port\s*\.\s*connect\s*\([^()]*"
             r"(?:monitor|analysis_export|scoreboard)",
             sv,
             re.I,
@@ -195,12 +196,12 @@ def lint_uvm_tb(
 
         # Monitor is a producer (uvm_monitor + analysis_port), not uvm_subscriber
         if re.search(
-            r"\bclass\s+\w*monitor\w*\s+extends\s+uvm_subscriber\b", sv, re.I
+            rf"\bclass\s+{ident_with('monitor')}\s+extends\s+uvm_subscriber\b", sv, re.I
         ):
             issues.append("uvm_monitor_is_subscriber")
 
         for mm in re.finditer(
-            r"\bclass\s+\w*monitor\w*\s+extends\s+uvm_monitor\b([\s\S]*?)\bendclass\b",
+            rf"\bclass\s+{ident_with('monitor')}\s+extends\s+uvm_monitor\b([\s\S]*?)\bendclass\b",
             sv,
             re.I,
         ):
@@ -226,7 +227,7 @@ def lint_uvm_tb(
 
         # Scoreboard write() is a function — time controls are a Pure SV run() leak
         for wm in re.finditer(
-            r"function\s+(?:void\s+)?write\s*\([^)]*\)\s*;([\s\S]*?)endfunction",
+            r"function\s+(?:void\s+)?write\s*\([^()]*\)\s*;([\s\S]*?)endfunction",
             sv,
             re.I,
         ):
@@ -252,14 +253,12 @@ def lint_uvm_tb(
 
         # Pure SV layered stack mixed into UVM (generator + mailboxes)
         if re.search(r"\bclass\s+\w*generator\b", sv, re.I) or re.search(
-            r"\bmailbox\s*(?:#\s*\([^)]*\))?\s*gen2drv\b", sv, re.I
+            r"\bmailbox(?:\s*#\s*\([^)]*\))?\s*gen2drv\b", sv, re.I
         ):
             issues.append("uvm_mixed_pure_sv")
 
         # Scoreboard sink: analysis_port.get / seq_item_port.get is wrong
-        sb = re.search(
-            r"\bclass\s+\w*scoreboard\w*\b[\s\S]*?\bendclass\b", sv, re.I
-        )
+        sb = SCOREBOARD_CLASS.search(sv)
         if sb:
             sb_body = sb.group(0)
             if re.search(r"\bseq_item_port\s*\.\s*get\s*\(", sb_body, re.I):
@@ -277,7 +276,7 @@ def lint_uvm_tb(
                     issues.append("uvm_missing_analysis_imp")
             # Empty / placeholder golden — not a real checker
             write_m = re.search(
-                r"function\s+void\s+write\s*\([^)]*\)\s*;([\s\S]*?)\bendfunction\b",
+                r"function\s+void\s+write\s*\([^()]*\)\s*;([\s\S]*?)\bendfunction\b",
                 sb_body,
                 re.I,
             )
@@ -313,8 +312,8 @@ def lint_uvm_tb(
 
         # Top must instantiate DUT (named port map; allow parameters)
         has_dut = bool(
-            re.search(r"\b\w+\s*(?:#\s*\([^;]*\))?\s+\w+\s*\(\s*\.", sv, re.S)
-            or re.search(r"\bdut\s*(?:#\s*\([^;]*\))?\s*\(", sv, re.I | re.S)
+            re.search(r"\b\w+(?:\s*#\s*\([^;]*\))?\s+\w+\s*\(\s*\.", sv, re.S)
+            or re.search(r"\bdut(?:\s*#\s*\([^;]*\))?\s*\(", sv, re.I | re.S)
         )
         if re.search(r"\bmodule\b", sv, re.I) and not has_dut:
             issues.append("uvm_missing_dut_instance")
@@ -567,11 +566,9 @@ def repair_uvm_tb(
             flags=re.I,
         ).rstrip()
         # Drop stale hint blocks
-        stripped = re.sub(
-            r"\n*// CHIP_SUTRA_UVM_HINTS[\s\S]*$",
-            "",
-            stripped,
-        ).rstrip()
+        cut = stripped.find("// CHIP_SUTRA_UVM_HINTS")
+        if cut >= 0:
+            stripped = stripped[:cut].rstrip()
         body = stripped + "\n\n" + top
 
     # Light TLM comment if SB still wrong but hierarchy kept

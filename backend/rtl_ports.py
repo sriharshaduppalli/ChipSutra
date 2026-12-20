@@ -10,6 +10,7 @@ import math
 import re
 from typing import Dict, List, Optional, Tuple
 
+from core.sv import sub_block_comments
 
 _DIRECTION = r"(?:input|output|inout)"
 _NETTYPE = r"(?:wire|reg|logic|bit|integer|int|signed|unsigned|tri|wand|wor)"
@@ -23,7 +24,7 @@ _ANSI_DECL = re.compile(
     re.IGNORECASE,
 )
 _MODULE_HDR = re.compile(
-    r"\bmodule\s+(\w+)\s*(?:#\s*\(([^;]*?)\))?\s*\((.*?)\);",
+    r"\bmodule\s+(\w+)(?:\s*#\s*\(([^;]*?)\))?\s*\((.*?)\);",
     re.IGNORECASE | re.DOTALL,
 )
 # Non-ANSI: module m(a,b); input a; output [7:0] b;
@@ -79,9 +80,8 @@ def extract_typedefs(text: str) -> Dict[str, Tuple[str, int]]:
 
 def _clean_port_list(body: str) -> str:
     # Strip // and /* */ comments roughly
-    body = re.sub(r"/\*.*?\*/", " ", body, flags=re.DOTALL)
-    body = re.sub(r"//.*?$", " ", body, flags=re.MULTILINE)
-    return body
+    body = sub_block_comments(body, lambda c: " ")
+    return re.sub(r"//[^\n]*", " ", body)
 
 
 def _clog2(n: int) -> int:
