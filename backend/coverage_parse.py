@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from core.errors import public_error
+
 
 _PCT = re.compile(r"([A-Za-z][A-Za-z _\-]{2,40})\s*[:=]\s*([0-9]{1,3}(?:\.[0-9]+)?)\s*%")
 
@@ -294,7 +296,10 @@ def summarize_coverage_dat(work_dir: str | Path) -> Optional[dict]:
             cwd=str(root),
         )
     except Exception as e:
-        return {"overall": 0.0, "metrics": [], "holes": [], "count": 0, "source": "coverage.dat", "note": str(e)}
+        return {
+            "overall": 0.0, "metrics": [], "holes": [], "count": 0, "source": "coverage.dat",
+            "note": public_error(e, "verilator_coverage annotate"),
+        }
     return parse_verilator_annotate(ann)
 
 

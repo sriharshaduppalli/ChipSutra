@@ -202,7 +202,10 @@ def embed(texts: List[str]) -> List[List[float]]:
                 return out
             except Exception as e:
                 global _NOTE
-                _NOTE = f"sentence-transformers encode failed ({e}); using hashed-tfidf"
+                _NOTE = (
+                    f"sentence-transformers encode failed (log ref {log_exception(e, 'sentence-transformers encode')}); "
+                    "using hashed-tfidf"
+                )
     dim = _hashed_dim()
     idf, default_idf = _build_idf(texts)
     return [_vectorize(t, idf, default_idf, dim) for t in texts]
@@ -263,7 +266,7 @@ def warm_index() -> dict:
             "ok": False,
             "chunks": 0,
             "backend": vector_backend(),
-            "error": str(e)[:240],
+            "error": f"index warm-up failed (log ref {log_exception(e, 'RAG vector warm-up')})",
             "warmed": True,
         }
     return dict(_WARM)
@@ -399,7 +402,7 @@ def _load_reranker():
         _RERANKER = CrossEncoder(mid)
     except Exception as e:
         _RERANKER_FAILED = True
-        _NOTE = f"reranker unavailable ({e}); using hybrid scores only"
+        _NOTE = f"reranker unavailable (log ref {log_exception(e, 'reranker load')}); using hybrid scores only"
         _RERANKER = None
     return _RERANKER
 
@@ -429,7 +432,7 @@ def _maybe_cross_rerank(query: str, candidates: List[dict], top_k: int) -> List[
         return out
     except Exception as e:
         global _NOTE
-        _NOTE = f"rerank failed ({e}); using hybrid scores only"
+        _NOTE = f"rerank failed (log ref {log_exception(e, 'rerank')}); using hybrid scores only"
         return candidates[: max(0, top_k)]
 
 

@@ -26,7 +26,7 @@ import shutil
 import subprocess
 from typing import Dict, List, Optional
 
-from core.errors import public_error
+from core.errors import log_exception, public_error
 
 # Defaults chosen to keep a normal build working while stopping runaway processes.
 # A Verilator build of a block-level DUT peaks well under 2 GB.
@@ -210,7 +210,7 @@ def sandbox_selftest(mode: Optional[str] = None) -> Dict[str, Any]:
             err = "" if ok else (((proc.stderr or "") + (proc.stdout or "")).strip()[-400:])
     except Exception as exc:
         ok = False
-        err = f"{type(exc).__name__}: {exc}"[:400]
+        err = f"probe failed (log ref {log_exception(exc, 'Sandbox self-test')})"
 
     _SELFTEST = {
         "ok": ok,

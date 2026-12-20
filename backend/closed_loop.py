@@ -8,6 +8,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
+from core.errors import public_error
+
 from debug_classify import classify_log, debug_prompt_block
 from dv_verify import verify_status_for_learning, verify_testbench, verilator_bin
 from evidence_pack import evidence_document
@@ -294,7 +296,7 @@ async def run_closed_loop(
                     max_mutants=mutation_max_mutants(),
                 )
         except Exception as e:
-            mut = {"skipped": True, "reason": str(e)[:200]}
+            mut = {"skipped": True, "reason": public_error(e, "Mutation run")}
         mut_compact = compact_mutation(mut)
         learning["mutation"] = mut_compact
         kr = (mut_compact or {}).get("kill_rate")
@@ -360,7 +362,7 @@ async def run_closed_loop(
             reproduce_command=reproduce_command,
         )
     except Exception as exc:  # evidence must never break generation
-        learning["signoff_record_error"] = str(exc)[:200]
+        learning["signoff_record_error"] = public_error(exc, "Sign-off evidence record")
 
     if rounds or engine == "skeleton_fallback":
         append_failfix(

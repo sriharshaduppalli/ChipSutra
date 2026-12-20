@@ -12,6 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from core.errors import public_error
+
 HOLE_THRESHOLD = 90.0
 _MAX_METRICS = 80
 _MAX_HOLES = 40
@@ -52,7 +54,7 @@ def merge_coverage_dats(dat_paths: List[str], out_path: str, timeout: int = 120)
     try:
         Path(out_path).parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        result["note"] = f"Cannot create output directory: {exc}"
+        result["note"] = public_error(exc, "Create coverage output directory")
         return result
 
     cmd = [binary, "-write", str(out_path), *existing]
@@ -62,7 +64,7 @@ def merge_coverage_dats(dat_paths: List[str], out_path: str, timeout: int = 120)
         result["note"] = f"verilator_coverage timed out after {timeout}s"
         return result
     except OSError as exc:
-        result["note"] = f"verilator_coverage failed to launch: {exc}"
+        result["note"] = public_error(exc, "verilator_coverage launch")
         return result
 
     result["stderr"] = (proc.stderr or "")[-4000:]
@@ -97,7 +99,7 @@ def annotate_merged(dat_path: str, annotate_dir: str, timeout: int = 120) -> dic
     try:
         Path(annotate_dir).mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        result["note"] = f"Cannot create annotate directory: {exc}"
+        result["note"] = public_error(exc, "Create coverage annotate directory")
         return result
 
     cmd = [binary, "--annotate", str(annotate_dir), str(dat_path)]
@@ -107,7 +109,7 @@ def annotate_merged(dat_path: str, annotate_dir: str, timeout: int = 120) -> dic
         result["note"] = f"verilator_coverage timed out after {timeout}s"
         return result
     except OSError as exc:
-        result["note"] = f"verilator_coverage failed to launch: {exc}"
+        result["note"] = public_error(exc, "verilator_coverage launch")
         return result
 
     result["stderr"] = (proc.stderr or "")[-4000:]

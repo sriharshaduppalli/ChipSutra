@@ -11,6 +11,8 @@ import subprocess
 from pathlib import Path
 from typing import Dict, Optional
 
+from core.errors import public_error
+
 ENGINE = "gtkwave-fst2vcd"
 
 INSTALL_NOTE = (
@@ -120,7 +122,7 @@ def convert_fst_to_vcd(fst_path: str | Path, out_vcd_path: str | Path, timeout: 
     try:
         dst.parent.mkdir(parents=True, exist_ok=True)
     except Exception as exc:
-        result["note"] = f"Cannot create output directory {dst.parent}: {exc}"
+        result["note"] = public_error(exc, "Create VCD output directory")
         return result
 
     cmd = [tool, str(src), "-o", str(dst)]
@@ -130,7 +132,7 @@ def convert_fst_to_vcd(fst_path: str | Path, out_vcd_path: str | Path, timeout: 
         result["note"] = f"fst2vcd timed out after {timeout}s on {src.name}"
         return result
     except Exception as exc:
-        result["note"] = f"fst2vcd failed to launch: {exc}"
+        result["note"] = public_error(exc, "fst2vcd launch")
         return result
 
     result["stderr"] = (proc.stderr or "")[:4000]

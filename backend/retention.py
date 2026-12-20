@@ -20,6 +20,8 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
+from core.errors import log_exception
+
 from storage_policy import RUN_COLLECTIONS
 
 logger = logging.getLogger("chipsutra.retention")
@@ -64,8 +66,7 @@ async def purge_file(db: Any, fdoc: Dict[str, Any], delete_blob) -> Dict[str, An
     try:
         result["blob_deleted"] = bool(await delete_blob(path))
     except Exception as exc:
-        result["kept_reason"] = f"delete_failed: {str(exc)[:120]}"
-        logger.warning("blob delete failed for %s: %s", path, exc)
+        result["kept_reason"] = f"delete_failed (log ref {log_exception(exc, f'Blob delete {path}', log=logger)})"
     return result
 
 
