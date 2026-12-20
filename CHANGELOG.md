@@ -26,6 +26,11 @@ All notable changes to ChipSutra are recorded here. Format follows
 - PR diff review now finds HDL files in CRLF diffs (the path used to keep a trailing `\r`).
 
 ### Security
+- Backend dependencies patched for open advisories: FastAPI 0.168.3 / Starlette 1.11.2,
+  PyMongo 4.20.3 / Motor 3.7.1, PyJWT 2.15.0, cryptography 50.0.2, urllib3 2.8.0, certifi
+  2026.10.18, dnspython 2.9.2. Unused `python-jose`, `ecdsa`, `rsa` and `pyasn1` removed (two of
+  their advisories have no fix). `backend/requirements.txt` now points at `requirements-oss.txt`
+  instead of a stale snapshot of packages the app never installs.
 - Linters and parsers that read user-supplied SV, specs, prompts and diffs no longer backtrack
   super-linearly (CodeQL `py/redos` and `py/polynomial-redos`, 68 alerts, one of them exponential).
   Crafted 20 kB inputs that took 1.5 to 6 s per call now take about 20 ms, and `opener … closer`
