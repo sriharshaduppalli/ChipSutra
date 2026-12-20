@@ -1,11 +1,36 @@
 """OpenTitan/reggen HJSON → ChipSutra csr_list (no FuseSoC ralgen)."""
 from pathlib import Path
 
+import pytest
+
+from core.paths import DV_FILE_ROOTS_ENV
 from dv_user_config import parse_dv_config
 from reg_hjson import csr_list_from_hjson_path, loads_hjson, registers_from_ip_hjson
 from tb_ral import normalize_csr_list, render_sv_reg_model, render_uvm_ral_block
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_uart.hjson"
+
+
+@pytest.fixture(autouse=True)
+def _fixture_root(monkeypatch):
+    monkeypatch.setenv(DV_FILE_ROOTS_ENV, str(FIXTURE.parent))
+
+
+def test_hjson_outside_dv_roots_is_not_read(monkeypatch, tmp_path):
+    outside = tmp_path / "secret.hjson"
+    outside.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    for raw in (str(outside), str(FIXTURE.parent / ".." / "fixtures" / ".." / "conftest.py")):
+        cfg = parse_dv_config({"ip_hjson": raw, "enable_ral": True}, env=False)
+        assert cfg["csr_list"] == [] and not cfg["hjson_imported"], raw
+    monkeypatch.delenv(DV_FILE_ROOTS_ENV)
+    cfg = parse_dv_config({"ip_hjson": str(FIXTURE)}, env=False)
+    assert cfg["csr_list"] == []
+    assert parse_dv_config(str(outside), env=False).get("csr_list") == []
+
+
+def test_relative_hjson_name_resolves_inside_root():
+    cfg = parse_dv_config({"ip_hjson": FIXTURE.name}, env=False)
+    assert "CTRL" in [c["name"] for c in cfg["csr_list"]]
 
 
 def test_hjson_subset_parses_bare_keys():

@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from core.errors import public_error
+
 
 def verilator_bin() -> Optional[str]:
     """Resolve Verilator: PATH first, then a platform-appropriate local shim.
@@ -258,7 +260,7 @@ def verify_sv_sources(
                     sim_pass = bool(sproc_res.get("ok")) and printed_pass and not printed_fail
                 except Exception as exc:
                     sim_pass = False
-                    sim_log = f"simulation error: {exc}"[:400]
+                    sim_log = public_error(exc, "Simulation")
                 ok = bool(sim_pass)
 
             # Coverage data is written during the run and lives inside the temp
@@ -310,14 +312,15 @@ def verify_sv_sources(
                 "top_module": top,
             }
         except Exception as e:
+            note = public_error(e, "Verilator")
             return {
                 "ok": False,
                 "skipped": False,
                 "engine": "verilator",
                 "mode": mode,
                 "reason": "exec_error",
-                "log": str(e)[:500],
-                "errors": [str(e)[:200]],
+                "log": note,
+                "errors": [note],
                 "top_module": top,
             }
 

@@ -26,6 +26,17 @@ All notable changes to ChipSutra are recorded here. Format follows
 - PR diff review now finds HDL files in CRLF diffs (the path used to keep a trailing `\r`).
 
 ### Security
+- File paths taken from requests stay inside a known root (CodeQL `py/path-injection`). DV config
+  `ip_hjson` / `top_hjson` / config-file paths are read only from directories listed in the new
+  `CHIPSUTRA_DV_FILE_ROOTS` (unset = no file is read from a path; inline JSON still works). This is
+  a behaviour change for setups that pointed these at arbitrary server paths. Storage keys, CI-review
+  file names and golden imports go through `core.paths.contained_path`.
+- API responses no longer carry exception text (CodeQL `py/stack-trace-exposure`). Unexpected
+  errors in generation, EDA steps, CDC, CI review, learning status and project purge return
+  `internal error (ref <id>)`; the traceback is logged under the same id by `core.errors.public_error`.
+  This now holds in lab mode too, not only `PUBLIC_MODE`. `/health` reports Mongo failures as
+  `unreachable` or `tls_handshake_failed` instead of the driver message.
+- `scripts/test_mongo_connect.py` refuses TLS below 1.2.
 - Backend dependencies patched for open advisories: FastAPI 0.168.3 / Starlette 1.11.2,
   PyMongo 4.20.3 / Motor 3.7.1, PyJWT 2.15.0, cryptography 50.0.2, urllib3 2.8.0, certifi
   2026.10.18, dnspython 2.9.2. Unused `python-jose`, `ecdsa`, `rsa` and `pyasn1` removed (two of

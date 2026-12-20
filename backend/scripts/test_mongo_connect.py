@@ -44,6 +44,7 @@ def main() -> int:
     if shard_host:
         print("Testing raw TLS to", shard_host)
         ctx = ssl.create_default_context(cafile=certifi.where())
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         try:
             with socket.create_connection((shard_host, 27017), timeout=15) as sock:
                 with ctx.wrap_socket(sock, server_hostname=shard_host) as ss:

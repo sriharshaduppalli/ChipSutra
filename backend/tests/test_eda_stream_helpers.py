@@ -7,6 +7,8 @@ import os
 import sys
 import tempfile
 
+import pytest
+
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017")
 os.environ.setdefault("DB_NAME", "chipsutra_test")
 
@@ -102,15 +104,23 @@ def test_eda_stream_reports_busy_with_run_id(monkeypatch):
     assert updates == [({"id": "r1"}, {"$set": {"status": "error", "log": server._COMPUTE_BUSY_MSG}})]
 
 
-def test_client_error_hides_unexpected_detail_in_public_mode(monkeypatch):
+@pytest.mark.parametrize("public_mode", [True, False])
+def test_client_error_never_echoes_unexpected_detail(monkeypatch, caplog, public_mode):
     authored = server.RunInputError("No readable RTL files")
     leak = OSError("/tmp/chipsutra_synth_x/secret.v: permission denied")
-    monkeypatch.setattr(server, "PUBLIC_MODE", True)
+    monkeypatch.setattr(server, "PUBLIC_MODE", public_mode)
     assert server._client_error(authored, "[synth]") == "[synth]: No readable RTL files"
-    public = server._client_error(leak, "[synth]")
-    assert "/tmp" not in public and "OSError" in public
-    monkeypatch.setattr(server, "PUBLIC_MODE", False)
-    assert "/tmp/chipsutra_synth_x" in server._client_error(leak, "[synth]")
+    with caplog.at_level("WARNING"):
+        public = server._client_error(leak, "[synth]")
+    assert "/tmp" not in public and "OSError" not in public
+    ref = public.split("(ref ")[1].split(")")[0]
+    assert any(ref in r.getMessage() and r.exc_info for r in caplog.records)
+
+
+def test_generation_error_names_timeouts_and_hides_the_rest():
+    assert "timed out" in server._generation_error(asyncio.TimeoutError())
+    out = server._generation_error(RuntimeError("connect to 10.0.0.5:27017 refused"))
+    assert "10.0.0.5" not in out and "internal error (ref " in out
 
 
 def test_every_eda_stream_route_is_compute_guarded():
