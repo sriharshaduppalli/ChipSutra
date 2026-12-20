@@ -4,7 +4,8 @@ Used by render_class_sv_tb / UVM kind detect. Goldens are independent of DUT out
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.sv import port_bits, sv_field
 from tb_sv_sections import compact_generator_class, env_test_class, generator_class
@@ -888,26 +889,73 @@ def render_fsm_class_tb(module: dict, fsm: dict, *, cycles: int = 24, seed: int 
     )
 
 
-def render_generic_combo_class_tb(module: dict, *, cycles: int = 32, seed: int = 1) -> str:
-    """Unproven bench for a clockless DUT: random stimulus, no invented expected values.
+_MODEL_CHECK_HEAD_RE = re.compile(r"\bfunction\s+bit\s+check\s*\(")
+
+
+def _model_predictor_check(
+    scoreboard_fill: Optional[dict], drive: List[dict], outs: List[dict]
+) -> Optional[Tuple[List[str], str]]:
+    """Scoreboard lines + call args that run a model predict()/check() per beat."""
+    pf = list((scoreboard_fill or {}).get("predict_fn") or [])
+    cf = list((scoreboard_fill or {}).get("check_fn") or [])
+    if not pf or not cf or not drive or not outs:
+        return None
+    renamed = [_MODEL_CHECK_HEAD_RE.sub("function bit check_out(", ln, count=1) for ln in cf]
+    if renamed == cf:
+        return None
+    out0 = outs[0]
+    in_decls = ", ".join(f"{sv_type(p.get('width', ''), p)} {p['name']}" for p in drive)
+    in_names = ", ".join(p["name"] for p in drive)
+    lines = [
+        "  // model predictor (promoted only after a clean PASS plus a mutant kill)",
+        f"  {sv_type(out0.get('width', ''), out0)} expected;",
+        *pf,
+        *renamed,
+        f"  function bit check({in_decls}, {sv_type(out0.get('width', ''), out0)} {out0['name']});",
+        f"    predict({in_names});",
+        f"    return check_out({out0['name']});",
+        "  endfunction",
+    ]
+    args = ", ".join([f"t.{p['name']}" for p in drive] + [f"p.{out0['name']}"])
+    return lines, args
+
+
+def render_generic_combo_class_tb(
+    module: dict,
+    *,
+    cycles: int = 32,
+    seed: int = 1,
+    scoreboard_fill: Optional[dict] = None,
+) -> str:
+    """Bench for a clockless DUT with no built-in model.
 
     Drives through module nets (the virtual-interface path does not converge on
-    combinational DUTs under Verilator) and only checks that outputs are not X.
-    A PASS here means "ran without X", which is what the `unproven` label says.
+    combinational DUTs under Verilator). Without `scoreboard_fill` it only
+    checks that outputs are not X: a PASS means "ran without X", which is what
+    the `unproven` label says. With a model predictor every beat is compared
+    against predict(), so the bench can fail on a functional bug.
     """
     ports = [dict(p) for p in (module.get("ports") or [])]
     drive = [p for p in ports if (p.get("direction") or "").lower() == "input"]
     outs = [p for p in ports if (p.get("direction") or "").lower() in ("output", "inout")]
     txn_fields = [f"  rand {sv_type(p.get('width', ''), p)} {p['name']};" for p in drive]
-    check_args = ", ".join(f"p.{p['name']}" for p in outs)
-    fn_args = ", ".join(f"{sv_type(p.get('width', ''), p)} {p['name']}" for p in outs)
-    x_terms = " && ".join(f"!$isunknown({p['name']})" for p in outs) or "1'b1"
-    check_fn = [
-        "  // unproven: no reference model for this DUT; only X-propagation is checked.",
-        f"  function bit check({fn_args});",
-        f"    return ({x_terms});",
-        "  endfunction",
-    ]
+    model = _model_predictor_check(scoreboard_fill, drive, outs)
+    if model:
+        check_fn, check_args = model
+        tag = "model-predictor combo"
+        fail_line = '        $display("[%0t] FAIL: output differs from model predictor", $time);'
+    else:
+        check_args = ", ".join(f"p.{p['name']}" for p in outs)
+        fn_args = ", ".join(f"{sv_type(p.get('width', ''), p)} {p['name']}" for p in outs)
+        x_terms = " && ".join(f"!$isunknown({p['name']})" for p in outs) or "1'b1"
+        check_fn = [
+            "  // unproven: no reference model for this DUT; only X-propagation is checked.",
+            f"  function bit check({fn_args});",
+            f"    return ({x_terms});",
+            "  endfunction",
+        ]
+        tag = "unproven combo"
+        fail_line = '        $display("[%0t] X on an output (unproven combo bench)", $time);'
     return render_combo_layered_tb(
         module,
         txn_fields=txn_fields,
@@ -918,8 +966,8 @@ def render_generic_combo_class_tb(module: dict, *, cycles: int = 32, seed: int =
         check_args=check_args,
         cycles=cycles,
         seed=seed,
-        tag="unproven combo",
-        mismatch_display='        $display("[%0t] X on an output (unproven combo bench)", $time);',
+        tag=tag,
+        mismatch_display=fail_line,
         drive_via_modnet=True,
     )
 

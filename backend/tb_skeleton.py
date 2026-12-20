@@ -1571,7 +1571,11 @@ def render_class_sv_tb(
         try:
             from tb_dut_goldens import render_generic_combo_class_tb
 
-            return _finish(render_generic_combo_class_tb(module, cycles=cycles, seed=seed))
+            return _finish(
+                render_generic_combo_class_tb(
+                    module, cycles=cycles, seed=seed, scoreboard_fill=scoreboard_fill
+                )
+            )
         except Exception:
             pass
     clk_name = clk["name"] if clk else "clk"

@@ -14,15 +14,35 @@ import {
   FileCheck2,
 } from "lucide-react";
 import { toast } from "sonner";
+import VerifyStrategyPicker, {
+  DEFAULT_STRATEGY,
+  strategyRequestFields,
+} from "@/components/VerifyStrategyPicker";
 
+// Optional stages only appear when the selected strategy plan runs them.
 const STAGES = [
-  { id: "analyze", label: "1. RTL & Protocol" },
-  { id: "testbench", label: "2. Auto Testbench" },
-  { id: "formal", label: "3. Auto Formal SVA" },
-  { id: "simulate", label: "4. Sim + Cov + Mutate" },
-  { id: "cdc", label: "5. Deep CDC" },
-  { id: "signoff", label: "6. Stamp & Review" },
+  { id: "analyze", label: "RTL & Protocol" },
+  { id: "plan", label: "Strategy Plan" },
+  { id: "testbench", label: "Auto Testbench" },
+  { id: "formal", label: "Auto Formal SVA" },
+  { id: "exhaustive", label: "Exhaustive", optional: true },
+  { id: "equivalence", label: "Equivalence", optional: true },
+  { id: "closure", label: "Coverage Closure", optional: true },
+  { id: "regression", label: "Seed Regression", optional: true },
+  { id: "simulate", label: "Sim + Cov + Mutate" },
+  { id: "cdc", label: "Deep CDC" },
+  { id: "signoff", label: "Stamp & Review" },
 ];
+
+const FINDING_LABEL = {
+  exhaustive: "Exhaustive enumeration",
+  equivalence: "RTL-vs-RTL equivalence",
+  constrained_random: "Seed regression",
+  coverage_closure: "Coverage closure",
+  cover_reachability: "Cover reachability",
+  formal_prove: "k-induction prove",
+  best_of_n: "Best-of-N bench selection",
+};
 
 export default function SignoffPanel({
   project,
@@ -43,6 +63,9 @@ export default function SignoffPanel({
   const [specNote, setSpecNote] = useState("");
   const [stageMap, setStageMap] = useState({});
   const [liveMsg, setLiveMsg] = useState("");
+  const [strategy, setStrategy] = useState(DEFAULT_STRATEGY);
+  const [runFindings, setRunFindings] = useState(null);
+  const [runPlan, setRunPlan] = useState(null);
 
   // Sign & Waiver controls
   const [signedBy, setSignedBy] = useState(
@@ -92,6 +115,8 @@ export default function SignoffPanel({
   const runAutoVerify = async () => {
     setRunningAuto(true);
     setStageMap({});
+    setRunFindings(null);
+    setRunPlan(null);
     setLiveMsg("Starting 1-Click Auto-Verify pipeline…");
     try {
       const res = await fetch(`${API}/projects/${project.id}/auto-verify/stream`, {
@@ -106,6 +131,7 @@ export default function SignoffPanel({
           profile,
           level: "block",
           use_llm: useLlm,
+          ...strategyRequestFields(strategy),
         }),
       });
       if (!res.ok || !res.body) {
@@ -131,10 +157,13 @@ export default function SignoffPanel({
               if (ev.message) setLiveMsg(ev.message);
             } else if (ev.type === "progress" && ev.message) {
               setLiveMsg(ev.message);
+            } else if (ev.type === "plan" && ev.plan) {
+              setRunPlan(ev.plan);
             } else if (ev.type === "error") {
               toast.error(ev.message || "Auto-Verify stage error");
             } else if (ev.type === "done") {
               if (ev.analysis) setAnalysis(ev.analysis);
+              if (ev.findings) setRunFindings(ev.findings);
               if (ev.status === "done") {
                 toast.success(
                   ev.ready_to_sign
@@ -287,6 +316,8 @@ export default function SignoffPanel({
   const gates = analysis?.gate_breakdown || [];
   const readyToSign = Boolean(analysis?.ready_to_sign);
   const alreadySigned = Boolean(analysis?.already_signed);
+  const findings = runFindings || activeRecord?.runs?.strategies || [];
+  const visibleStages = STAGES.filter((s) => !s.optional || stageMap[s.id]);
 
   return (
     <div
@@ -394,10 +425,26 @@ export default function SignoffPanel({
             data-testid="signoff-spec-input"
           />
 
+          <VerifyStrategyPicker
+            project={project}
+            rtlFiles={rtlFiles}
+            chosenRtlIds={chosenRtlIds}
+            specNote={specNote}
+            useLlm={useLlm}
+            value={strategy}
+            onChange={setStrategy}
+            disabled={runningAuto}
+          />
+
           {(runningAuto || Object.keys(stageMap).length > 0) && (
             <div className="space-y-2 pt-1">
+              {runPlan && (
+                <div className="font-mono text-[10px] text-cyan-300" data-testid="auto-verify-plan-line">
+                  Plan: {runPlan.label} · {runPlan.run_ids.join(", ")}
+                </div>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-1.5">
-                {STAGES.map((s) => {
+                {visibleStages.map((s, i) => {
                   const st = stageMap[s.id];
                   const cls =
                     st === "done"
@@ -412,7 +459,7 @@ export default function SignoffPanel({
                       key={s.id}
                       className={`border px-2 py-1 font-mono text-[10px] truncate ${cls}`}
                     >
-                      {s.label}
+                      {i + 1}. {s.label}
                     </div>
                   );
                 })}
@@ -573,7 +620,57 @@ export default function SignoffPanel({
                 </div>
               )}
 
-              {/* 7-Gate Evidence Matrix */}
+              {findings.length > 0 && (
+                <div className="space-y-2" data-testid="strategy-findings">
+                  <div className="font-mono text-xs uppercase tracking-widest text-slate-400">
+                    Verification Algorithm Results
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {findings.map((f) => (
+                      <div
+                        key={f.id}
+                        className={`border p-2.5 bg-[#0B0E14] ${
+                          f.blocking ? "border-red-500/50" : "border-[#1E293B]"
+                        }`}
+                        data-testid={`finding-${f.id}`}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs font-semibold text-slate-100">
+                            {FINDING_LABEL[f.id] || f.id}
+                          </span>
+                          <span className="pin-badge text-[10px] text-slate-300 border-slate-600">
+                            {f.status}
+                          </span>
+                          {f.proof ? (
+                            <span className="pin-badge text-[10px] text-emerald-300 border-emerald-500/50">
+                              proof
+                            </span>
+                          ) : (
+                            <span className="pin-badge text-[10px] text-slate-400 border-slate-700">
+                              evidence, not a proof
+                            </span>
+                          )}
+                          {f.blocking && (
+                            <span className="pin-badge text-[10px] text-red-300 border-red-500/50">
+                              blocks sign-off
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-500 mt-1">
+                          {f.engine ? `${f.engine}${f.proof_kind ? ` · ${f.proof_kind}` : ""}` : ""}
+                        </div>
+                        {f.detail && (
+                          <div className="font-mono text-[11px] text-slate-300 mt-1 break-words">
+                            {f.detail}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Evidence Gate Matrix */}
               {gates.length > 0 && (
                 <div className="space-y-2">
                   <div className="font-mono text-xs uppercase tracking-widest text-slate-400">

@@ -228,6 +228,7 @@ async def stream_chat(
     num_ctx: Optional[int] = None,
     module: str = "",
     cancel_check=None,
+    temperature: Optional[float] = None,
 ) -> AsyncIterator[str]:
     """Yield text deltas from the chosen LLM provider.
 
@@ -238,6 +239,8 @@ async def stream_chat(
 
     cancel_check: optional async callable returning True to abort early
     (used when the HTTP client disconnects mid-stream).
+    temperature: Ollama-only override of OLLAMA_TEMPERATURE, so best-of-N
+    sampling can draw diverse candidates without changing the default.
     """
     prov = (provider or "ollama").lower().strip()
 
@@ -278,7 +281,9 @@ async def stream_chat(
             "options": {
                 **ollama_runtime_options(num_predict=int(num_predict)),
                 "num_ctx": int(num_ctx if num_ctx is not None else ollama_num_ctx_for_module(module)),
-                "temperature": float(os.environ.get("OLLAMA_TEMPERATURE", "0.08")),
+                "temperature": float(
+                    temperature if temperature is not None else os.environ.get("OLLAMA_TEMPERATURE", "0.08")
+                ),
                 "repeat_penalty": ollama_repeat_penalty(),
                 "top_p": float(os.environ.get("OLLAMA_TOP_P", "0.85")),
                 # Cut prose after valid SV (G10). Avoid bare ``` — it can truncate mid-fence.

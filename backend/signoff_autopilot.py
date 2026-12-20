@@ -15,25 +15,30 @@ Honesty invariants (non-negotiable):
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from bench_claim import admit_tb_source, public_claim
+from best_of_n import candidate_temperature, select_best_testbench
 from cdc import analyze_rtl_texts
 from cdc_deep import analyze_deep
 from closed_loop import run_closed_loop
 from core.errors import public_error
 from design_analyze import analyze_design
-from dv_mutation import first_killing_mutant
+from dv_mutation import first_killing_mutant, mutation_test
 from dv_verify import verilator_bin, verify_testbench
 from eda_tools import tool_versions
-from formal_verify import enrich_sva_with_llm, run_formal_verification
+from equiv_check import rename_modules, run_equivalence
+from exhaustive_tb import run_exhaustive
+from formal_verify import enrich_sva_with_llm, run_formal_modes
 from rtl_ports import extract_modules
 from signoff_evidence import PROFILE_READINESS, PROFILE_SIGNOFF, verify_record
 from tb_class_lint import lint_class_sv_tb, repair_class_sv_tb, score_class_sv_competitive
 from tb_lint import extract_sv, stamp_tb_header
 from tb_model_fill import ScoreboardFillError, build_fill_prompt, scoreboard_from_reply
 from tb_skeleton import render_class_sv_tb
+from verify_strategies import PROFILES, advise_plan, build_plan, design_traits, plan_runs
 
 GATE_METADATA: Dict[str, Dict[str, str]] = {
     "g_compile": {
@@ -70,6 +75,11 @@ GATE_METADATA: Dict[str, Dict[str, str]] = {
         "label": "Formal / SVA Property Verification",
         "category": "Formal",
         "remediation": "Run Auto-Formal (SymbiYosys BMC or Verilator --assert SVA) and resolve any counterexample violations.",
+    },
+    "g_strategies": {
+        "label": "Selected Verification Algorithms",
+        "category": "Strategy",
+        "remediation": "Reproduce the blocking finding (failing seed, exhaustive vector, or equivalence counterexample) and fix the RTL or bench.",
     },
 }
 
@@ -293,6 +303,38 @@ async def analyze_signoff_with_llm(
     return analysis
 
 
+_RESEED_RE = re.compile(r"void'\(\$urandom\(\s*\d+\s*\)\)")
+_RERENDERABLE_ENGINES = ("golden_class_sv", "auto_class_sv", "chipsutra_vlsi_promoted_tb")
+
+
+def reseed_tb(tb_sv: str, seed: int) -> Optional[str]:
+    """Swap the bench's seeding call; None when the bench has no seed hook."""
+    if not _RESEED_RE.search(tb_sv or ""):
+        return None
+    return _RESEED_RE.sub(f"void'($urandom({int(seed)}))", tb_sv, count=1)
+
+
+def _finding(
+    sid: str,
+    status: str,
+    *,
+    engine: Optional[str] = None,
+    proof_kind: Optional[str] = None,
+    proof: bool = False,
+    blocking: bool = False,
+    detail: str = "",
+) -> Dict[str, Any]:
+    return {
+        "id": sid,
+        "status": status,
+        "engine": engine,
+        "proof_kind": proof_kind,
+        "proof": bool(proof),
+        "blocking": bool(blocking),
+        "detail": detail[:300],
+    }
+
+
 async def run_auto_verify_pipeline(
     *,
     project_id: str,
@@ -309,21 +351,34 @@ async def run_auto_verify_pipeline(
     llm_sva_complete: Optional[Callable[[str], Awaitable[str]]] = None,
     llm_review_complete: Optional[Callable[[str], Awaitable[str]]] = None,
     model_label: str = "chipsutra-vlsi",
+    strategy_profile: str = "standard",
+    strategy_goal: Optional[str] = None,
+    budget: str = "standard",
+    enable_strategies: Sequence[str] = (),
+    disable_strategies: Sequence[str] = (),
+    knob_overrides: Optional[Dict[str, Any]] = None,
+    reference_sources: Optional[List[Tuple[str, str]]] = None,
+    llm_candidate_complete: Optional[Callable[[str, float], Awaitable[str]]] = None,
+    llm_advisor_complete: Optional[Callable[[str], Awaitable[str]]] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
-    """End-to-end 1-Click Auto-Verify async generator yielding structured events.
+    """End-to-end Auto-Verify async generator yielding structured events.
+
+    `strategy_profile` selects the verification algorithms (see
+    `verify_strategies.PROFILES`); ``"auto"`` lets the deterministic recommender
+    pick from measured design traits. The default ``"standard"`` profile is the
+    original 6-stage flow.
 
     Final yielded item has `type == "pipeline_result"` with all artifacts (`tb_sv`,
-    `sva_sv`, `formal_result`, `cdc_result`, `learning`, `signoff_record`, `analysis`)
-    ready for DB persistence by `server.py`.
+    `sva_sv`, `formal_result`, `cdc_result`, `learning`, `signoff_record`,
+    `analysis`, `plan`, `strategy_results`) ready for DB persistence by `server.py`.
     """
-    prof = profile if profile in (PROFILE_READINESS, PROFILE_SIGNOFF) else PROFILE_READINESS
     clean_rtl = [(n or f"dut_{i}.sv", b) for i, (n, b) in enumerate(rtl_sources or []) if (b or "").strip()]
     if not clean_rtl:
         yield {"type": "error", "stage": "analyze", "message": "No readable RTL sources in project."}
         return
+    ref_rtl = [(n or f"ref_{i}.sv", b) for i, (n, b) in enumerate(reference_sources or []) if (b or "").strip()]
 
     rtl_blob = "\n\n".join(b for _, b in clean_rtl)
-    rtl_names = [n for n, _ in clean_rtl]
 
     # ---- Stage 1: Design & Protocol Intelligence ----
     yield {"type": "stage", "stage": "analyze", "status": "running", "message": "Analyzing RTL ports, clocks/resets, and protocol contracts…"}
@@ -350,12 +405,62 @@ async def run_auto_verify_pipeline(
         "claim": claim_label,
     }
 
+    # ---- Stage 1b: Verification Strategy Plan ----
+    yield {"type": "stage", "stage": "plan", "status": "running", "message": "Selecting verification algorithms for this design…"}
+    knobs_in: Dict[str, Any] = {}
+    if (strategy_profile or "standard") == "standard" and not strategy_goal:
+        knobs_in.update(
+            {"seeds": list(seeds or (1,)), "cycles": int(cycles), "signoff_profile": profile}
+        )
+    knobs_in.update(knob_overrides or {})
+    if not use_llm:
+        knobs_in["use_llm"] = False
+    traits = design_traits(
+        mod0,
+        rtl_text=rtl_blob,
+        analysis=design_analysis,
+        claim=claim_label,
+        has_reference=bool(ref_rtl),
+        max_bits=int((knob_overrides or {}).get("exhaustive_max_bits") or 16),
+    )
+    plan = build_plan(
+        traits,
+        profile=None if (strategy_profile or "") == "auto" else (strategy_profile or "standard"),
+        goal=strategy_goal,
+        budget=budget,
+        enable=enable_strategies,
+        disable=disable_strategies,
+        knobs=knobs_in,
+    )
+    knobs = plan["knobs"]
+    use_llm_eff = bool(use_llm and knobs.get("use_llm"))
+    if use_llm_eff and llm_advisor_complete:
+        plan = await advise_plan(plan, spec_text=spec_text, llm_complete=llm_advisor_complete, model_name=model_label)
+        knobs = plan["knobs"]
+    # A strict sign-off request from the caller is a floor no profile may relax.
+    prof = PROFILE_SIGNOFF if PROFILE_SIGNOFF in (profile, knobs.get("signoff_profile")) else PROFILE_READINESS
+    run_seeds = [int(s) for s in (knobs.get("seeds") or [1])] or [1]
+    run_cycles = int(knobs.get("cycles") or cycles)
+    yield {"type": "plan", "plan": plan}
+    yield {
+        "type": "stage",
+        "stage": "plan",
+        "status": "done",
+        "message": (
+            f"Profile `{plan['label']}`: {len(plan['run_ids'])} algorithm(s) selected "
+            f"({', '.join(plan['run_ids'])})"
+        ),
+    }
+    findings: List[Dict[str, Any]] = []
+    strategy_results: Dict[str, Any] = {}
+
     # ---- Stage 2: Automatic Layered Testbench Synthesis ----
     yield {"type": "stage", "stage": "testbench", "status": "running", "message": f"Synthesizing layered SystemVerilog testbench for `{dut_name}`…"}
-    seed0 = int(seeds[0]) if seeds else 1
-    skeleton_sv = render_class_sv_tb(mod0, cycles=cycles, seed=seed0)
+    seed0 = run_seeds[0]
+    skeleton_sv = render_class_sv_tb(mod0, cycles=run_cycles, seed=seed0)
     tb_sv = skeleton_sv
     tb_engine = "golden_class_sv" if claim_label == "golden" else "auto_class_sv"
+    promoted_fill: Optional[dict] = None
 
     port_specs = mod0.get("ports") or []
     req_ports = [p["name"] for p in port_specs if p.get("name")]
@@ -364,9 +469,118 @@ async def run_auto_verify_pipeline(
         for p in port_specs
         if p.get("name") and (p.get("direction") or "").lower() in ("output", "out", "inout")
     ]
+    out_name = str(dut_outs[0]) if dut_outs else "y"
 
-    # 2a. If custom/unknown DUT (`unproven`) and LLM fill callback available, synthesize scoreboard + prove mutant kill!
-    if claim_label == "unproven" and use_llm and llm_fill_complete:
+    def _score(sv: str) -> int:
+        return int(
+            score_class_sv_competitive(
+                sv, required_ports=req_ports, dut_outputs=dut_outs, protocol=proto, port_specs=port_specs
+            ).get("score")
+            or 0
+        )
+
+    def _assemble_llm_tb(raw: str) -> Optional[str]:
+        cand = extract_sv(raw or "")
+        if not cand:
+            return None
+        cand = repair_class_sv_tb(
+            cand, dut_name=dut_name, required_ports=req_ports, dut_outputs=dut_outs,
+            protocol=proto, port_specs=port_specs,
+        )
+        ok_cls, _ = lint_class_sv_tb(
+            cand, dut_name=dut_name, required_ports=req_ports, dut_outputs=dut_outs,
+            protocol=proto, port_specs=port_specs,
+        )
+        sc = score_class_sv_competitive(
+            cand, required_ports=req_ports, dut_outputs=dut_outs, protocol=proto, port_specs=port_specs
+        )
+        return cand if ok_cls and sc.get("premium_bar") else None
+
+    async def _first_candidate_fill(p: str) -> str:
+        return await llm_candidate_complete(p, candidate_temperature(0))
+
+    fill_complete = llm_fill_complete or (_first_candidate_fill if llm_candidate_complete else None)
+
+    bon_n = int(knobs.get("best_of_n") or 0)
+    can_bon = plan_runs(plan, "best_of_n") and use_llm_eff and bon_n > 0 and (
+        (claim_label == "unproven" and (llm_candidate_complete or fill_complete))
+        or (claim_label != "unproven" and llm_tb_complete)
+    )
+
+    if can_bon:
+        fills: Dict[int, dict] = {}
+        yield {
+            "type": "log", "stage": "testbench", "level": "info",
+            "line": f"[best-of-{bon_n}] Drafting {bon_n} candidate bench(es) with {model_label}; the simulator picks the winner",
+        }
+
+        async def _draft(i: int) -> Optional[str]:
+            if claim_label == "unproven":
+                prompt = build_fill_prompt(module=mod0, rtl=rtl_blob[:4000], protocol=proto) + (
+                    f"\nIndependent attempt {i + 1} of {bon_n}: re-derive the function from the source.\n"
+                )
+                if llm_candidate_complete:
+                    reply = await llm_candidate_complete(prompt, candidate_temperature(i))
+                else:
+                    reply = await fill_complete(prompt)
+                fill = scoreboard_from_reply(reply or "", out_name=out_name)
+                fills[i] = fill
+                return render_class_sv_tb(mod0, cycles=run_cycles, seed=seed0, scoreboard_fill=fill)
+            raw, _m = await llm_tb_complete(rtl_blob, mod0, design_analysis)
+            return _assemble_llm_tb(raw)
+
+        bon = await select_best_testbench(
+            n=bon_n,
+            rtl_sources=clean_rtl,
+            tb_name=f"{dut_name}_tb.sv",
+            baseline_tb=skeleton_sv,
+            baseline_label=tb_engine,
+            draft=_draft,
+            score=_score,
+            baseline_can_win=claim_label != "unproven",
+        )
+        winner = bon["winner"]
+        for row in bon["candidates"]:
+            sim_txt = {True: "PASS", False: "FAIL"}.get(row.get("sim_pass"), "n/a")
+            yield {
+                "type": "log", "stage": "testbench", "level": "info",
+                "line": (
+                    f"[best-of-{bon_n}] {row['label']}: sim={sim_txt}"
+                    f", mutant_kill={'yes' if row.get('mutant_killed') else 'no'}, score={row.get('score', 0)}"
+                    + (f", error={row['error']}" if row.get("error") else "")
+                ),
+            }
+        promoted = False
+        if winner.get("origin") == "llm" and winner.get("sim_pass"):
+            if claim_label == "unproven":
+                if winner.get("mutant_killed"):
+                    tb_sv = winner["tb_sv"]
+                    promoted_fill = fills.get(int(winner.get("index", -1)))
+                    tb_engine = "chipsutra_vlsi_promoted_tb"
+                    claim_label = "promoted"
+                    checker_source = "model_from_rtl"
+                    promoted = True
+            else:
+                tb_sv = winner["tb_sv"]
+                tb_engine = f"llm:best_of_{bon_n}"
+                promoted = True
+        strategy_results["best_of_n"] = {k: v for k, v in bon.items() if k != "winner"}
+        strategy_results["best_of_n"]["winner"] = winner.get("label")
+        findings.append(
+            _finding(
+                "best_of_n",
+                "improved" if promoted else "baseline_kept",
+                engine="verilator",
+                detail=f"winner {winner.get('label')} of {len(bon['candidates'])} judged by sim PASS + mutant kill",
+            )
+        )
+        yield {
+            "type": "log", "stage": "testbench", "level": "success" if promoted else "info",
+            "line": f"[best-of-{bon_n}] Winner: {winner.get('label')}" + (" — claim promoted" if claim_label == "promoted" and promoted else ""),
+        }
+
+    # 2a. Single-shot predictor synthesis for custom DUTs, promoted only on mutant kill.
+    elif claim_label == "unproven" and use_llm_eff and fill_complete and plan_runs(plan, "llm_scoreboard"):
         yield {
             "type": "log",
             "stage": "testbench",
@@ -375,10 +589,9 @@ async def run_auto_verify_pipeline(
         }
         try:
             fill_prompt = build_fill_prompt(module=mod0, rtl=rtl_blob[:4000], protocol=proto)
-            fill_reply = await llm_fill_complete(fill_prompt)
-            out_name = dut_outs[0] if dut_outs else "y"
-            filled = scoreboard_from_reply(fill_reply or "", out_name=str(out_name))
-            cand_fill_tb = render_class_sv_tb(mod0, cycles=cycles, seed=seed0, scoreboard_fill=filled)
+            fill_reply = await fill_complete(fill_prompt)
+            filled = scoreboard_from_reply(fill_reply or "", out_name=out_name)
+            cand_fill_tb = render_class_sv_tb(mod0, cycles=run_cycles, seed=seed0, scoreboard_fill=filled)
             if verilator_bin():
                 v_clean = await asyncio.to_thread(
                     verify_testbench, clean_rtl, cand_fill_tb, tb_name=f"{dut_name}_tb.sv", mode="run"
@@ -389,6 +602,7 @@ async def run_auto_verify_pipeline(
                     )
                     if kill_chk.get("killed"):
                         tb_sv = cand_fill_tb
+                        promoted_fill = filled
                         tb_engine = "chipsutra_vlsi_promoted_tb"
                         claim_label = "promoted"
                         checker_source = "model_from_rtl"
@@ -403,38 +617,14 @@ async def run_auto_verify_pipeline(
         except Exception as exc:
             yield {"type": "log", "stage": "testbench", "level": "warn", "line": public_error(exc, "Scoreboard synthesis")}
 
-    # 2b. Optional full LLM layered TB generation when requested & golden not needed/comparable
-    elif use_llm and llm_tb_complete:
+    # 2b. Optional full LLM layered TB generation when requested.
+    elif use_llm_eff and llm_tb_complete:
         try:
             cand_raw, used_model = await llm_tb_complete(rtl_blob, mod0, design_analysis)
-            cand_sv = extract_sv(cand_raw or "")
+            cand_sv = _assemble_llm_tb(cand_raw)
             if cand_sv:
-                cand_sv = repair_class_sv_tb(
-                    cand_sv,
-                    dut_name=dut_name,
-                    required_ports=req_ports,
-                    dut_outputs=dut_outs,
-                    protocol=proto,
-                    port_specs=port_specs,
-                )
-                ok_cls, _ = lint_class_sv_tb(
-                    cand_sv,
-                    dut_name=dut_name,
-                    required_ports=req_ports,
-                    dut_outputs=dut_outs,
-                    protocol=proto,
-                    port_specs=port_specs,
-                )
-                sc_cand = score_class_sv_competitive(
-                    cand_sv,
-                    required_ports=req_ports,
-                    dut_outputs=dut_outs,
-                    protocol=proto,
-                    port_specs=port_specs,
-                )
-                if ok_cls and sc_cand.get("premium_bar"):
-                    tb_sv = cand_sv
-                    tb_engine = f"llm:{used_model}"
+                tb_sv = cand_sv
+                tb_engine = f"llm:{used_model}"
         except Exception as exc:
             yield {"type": "log", "stage": "testbench", "level": "warn", "line": public_error(exc, "LLM TB draft fallback to golden engine")}
 
@@ -445,7 +635,6 @@ async def run_auto_verify_pipeline(
         protocol=proto,
         port_specs=port_specs,
     )
-    tb_sv = stamp_tb_header(tb_sv, engine=tb_engine, model=model_label, protocol=proto)
     yield {
         "type": "stage",
         "stage": "testbench",
@@ -456,36 +645,218 @@ async def run_auto_verify_pipeline(
     }
 
     # ---- Stage 3: Auto Formal / SVA Property Synthesis & Verification ----
-    yield {"type": "stage", "stage": "formal", "status": "running", "message": f"Synthesizing & proving formal SVA properties for `{dut_name}`…"}
+    formal_modes = list(knobs.get("formal_modes") or []) or ["bmc"]
+    formal_depth = int(knobs.get("formal_depth") or 20)
+    yield {
+        "type": "stage", "stage": "formal", "status": "running",
+        "message": f"Synthesizing & checking formal SVA properties for `{dut_name}` (modes: {', '.join(formal_modes)})…",
+    }
     sva_pack = await enrich_sva_with_llm(
         rtl_text=rtl_blob,
         spec_text=spec_text,
         dut=dut_name,
-        depth=20,
-        llm_complete=llm_sva_complete if use_llm else None,
+        depth=formal_depth,
+        llm_complete=llm_sva_complete if (use_llm_eff and plan_runs(plan, "llm_sva_enrichment")) else None,
     )
     formal_res = await asyncio.to_thread(
-        run_formal_verification,
+        run_formal_modes,
         clean_rtl,
+        modes=formal_modes,
         spec_text=spec_text,
         top_module=dut_name,
-        depth=20,
+        depth=formal_depth,
         sva_override=sva_pack.get("sva"),
         tb_sources=[(f"{dut_name}_tb.sv", tb_sv)],
-        seeds=tuple(seeds or (1,)),
+        seeds=tuple(run_seeds),
     )
     f_stat = "done" if formal_res.get("ok") else "error"
+    cov_sum = formal_res.get("cover_summary") or {}
     yield {
         "type": "stage",
         "stage": "formal",
         "status": f_stat,
         "message": (
             f"Formal SVA {str(formal_res.get('status') or '').upper()} via `{formal_res.get('engine')}` "
-            f"({len(formal_res.get('properties') or [])} properties)"
+            f"({len(formal_res.get('properties') or [])} properties"
+            + (f", covers reached {cov_sum.get('reached')}/{cov_sum.get('total')}" if cov_sum.get("total") else "")
+            + ")"
         ),
         "engine": formal_res.get("engine"),
         "property_count": len(formal_res.get("properties") or []),
     }
+    if plan_runs(plan, "formal_prove"):
+        pr = (formal_res.get("mode_results") or {}).get("prove") or {}
+        findings.append(
+            _finding(
+                "formal_prove",
+                str(pr.get("status") or "unknown"),
+                engine=pr.get("engine"),
+                proof_kind=pr.get("proof_kind"),
+                proof=bool(pr.get("is_unbounded_proof")),
+                blocking=pr.get("status") == "fail",
+                detail=pr.get("note") or ("unbounded k-induction proof" if pr.get("is_unbounded_proof") else ""),
+            )
+        )
+    if plan_runs(plan, "cover_reachability") and cov_sum.get("total"):
+        findings.append(
+            _finding(
+                "cover_reachability",
+                "all_reached" if not cov_sum.get("unreached") else "holes_found",
+                engine=formal_res.get("engine"),
+                detail=(
+                    f"{cov_sum.get('reached')}/{cov_sum.get('total')} covers reached"
+                    + (f"; unreached: {', '.join(cov_sum.get('unreached') or [])}" if cov_sum.get("unreached") else "")
+                ),
+            )
+        )
+
+    # ---- Stage 3b: Exhaustive input-space enumeration ----
+    if plan_runs(plan, "exhaustive"):
+        yield {"type": "stage", "stage": "exhaustive", "status": "running", "message": f"Enumerating every input vector of `{dut_name}`…"}
+        ref_named, ref_map = rename_modules(ref_rtl, "__ref") if ref_rtl else ([], {})
+        exh = await asyncio.to_thread(
+            run_exhaustive,
+            clean_rtl,
+            mod0,
+            scoreboard_fill=promoted_fill,
+            reference_sources=ref_named if dut_name in ref_map else None,
+            reference_top=ref_map.get(dut_name),
+            max_bits=int(knobs.get("exhaustive_max_bits") or 16),
+        )
+        strategy_results["exhaustive"] = {k: v for k, v in exh.items() if k not in ("tb_sv", "log")}
+        findings.append(
+            _finding(
+                "exhaustive",
+                str(exh.get("status")),
+                engine="verilator",
+                proof_kind=f"exhaustive_{exh.get('checker')}",
+                proof=bool(exh.get("is_proof")),
+                blocking=exh.get("status") == "fail",
+                detail=f"{exh.get('vectors')} vectors, checker={exh.get('checker')}; " + (exh.get("note") or "; ".join(exh.get("failures") or [])[:200]),
+            )
+        )
+        yield {
+            "type": "stage", "stage": "exhaustive",
+            "status": "done" if exh.get("status") in ("pass", "not_applicable", "skipped") else "error",
+            "message": (
+                f"Exhaustive {str(exh.get('status')).upper()}: {exh.get('vectors')} vectors, checker `{exh.get('checker')}`"
+                + (" — complete proof for this input space" if exh.get("is_proof") else "")
+            ),
+        }
+
+    # ---- Stage 3c: RTL-vs-RTL equivalence ----
+    if plan_runs(plan, "equivalence") and ref_rtl:
+        yield {"type": "stage", "stage": "equivalence", "status": "running", "message": f"Checking `{dut_name}` against the reference RTL…"}
+        eq = await asyncio.to_thread(
+            run_equivalence,
+            ref_rtl,
+            clean_rtl,
+            top=dut_name,
+            depth=formal_depth,
+            seeds=tuple(run_seeds),
+            max_exhaustive_bits=int(knobs.get("exhaustive_max_bits") or 16),
+        )
+        strategy_results["equivalence"] = {k: v for k, v in eq.items() if k != "log"}
+        findings.append(
+            _finding(
+                "equivalence",
+                str(eq.get("status")),
+                engine=eq.get("engine"),
+                proof_kind=eq.get("proof_kind"),
+                proof=bool(eq.get("is_proof")),
+                blocking=eq.get("status") in ("not_equivalent", "interface_mismatch"),
+                detail=(eq.get("note") or "") + (" " + "; ".join(eq.get("counterexample") or [])[:200] if eq.get("counterexample") else ""),
+            )
+        )
+        yield {
+            "type": "stage", "stage": "equivalence",
+            "status": "done" if eq.get("ok") else "error",
+            "message": f"Equivalence {str(eq.get('status')).upper()} via `{eq.get('engine')}`" + (" (proof)" if eq.get("is_proof") else ""),
+        }
+
+    have_v = bool(verilator_bin())
+
+    # ---- Stage 3d: Coverage-driven closure (re-renders deterministic benches only) ----
+    if plan_runs(plan, "coverage_closure") and have_v:
+        target = float(knobs.get("coverage_target") or 70.0)
+        iters = int(knobs.get("closure_iterations") or 0)
+        yield {"type": "stage", "stage": "closure", "status": "running", "message": f"Coverage closure toward {target:.0f}%…"}
+        if tb_engine not in _RERENDERABLE_ENGINES:
+            findings.append(_finding("coverage_closure", "skipped", detail=f"bench engine `{tb_engine}` cannot be re-rendered with more stimulus"))
+            yield {"type": "stage", "stage": "closure", "status": "done", "message": "Closure skipped: model-written bench cannot be re-rendered"}
+        else:
+            history: List[Dict[str, Any]] = []
+            best = None
+            for it in range(iters + 1):
+                c_cycles = min(run_cycles * (2 ** it), 1024)
+                c_seed = run_seeds[it % len(run_seeds)] if it else seed0
+                cand = tb_sv if it == 0 else render_class_sv_tb(
+                    mod0, cycles=c_cycles, seed=c_seed, scoreboard_fill=promoted_fill
+                )
+                v = await asyncio.to_thread(
+                    verify_testbench, clean_rtl, cand, tb_name=f"{dut_name}_tb.sv", mode="run", coverage=True
+                )
+                pct = ((v.get("coverage") or {}).get("overall")) if v.get("ok") else None
+                history.append({"iteration": it, "cycles": c_cycles, "seed": c_seed, "sim_pass": bool(v.get("ok")), "coverage": pct})
+                yield {
+                    "type": "log", "stage": "closure", "level": "info",
+                    "line": f"[closure] iteration {it}: cycles={c_cycles} seed={c_seed} sim={'PASS' if v.get('ok') else 'FAIL'} coverage={pct}",
+                }
+                if pct is not None and (best is None or pct > best["coverage"]):
+                    best = {"coverage": float(pct), "tb": cand, "cycles": c_cycles}
+                if pct is not None and float(pct) >= target:
+                    break
+            start = history[0].get("coverage") if history else None
+            if best and best["tb"] is not tb_sv and (start is None or best["coverage"] > float(start)):
+                tb_sv = best["tb"]
+                run_cycles = best["cycles"]
+            met = bool(best and best["coverage"] >= target)
+            strategy_results["coverage_closure"] = {"target": target, "history": history, "adopted_cycles": run_cycles}
+            findings.append(
+                _finding(
+                    "coverage_closure",
+                    "not_measured" if best is None else "target_met" if met else "below_target",
+                    engine="verilator",
+                    detail=f"coverage {start} -> {best['coverage'] if best else None}% (target {target:.0f}%) over {len(history)} run(s)",
+                )
+            )
+            yield {
+                "type": "stage", "stage": "closure", "status": "done",
+                "message": f"Coverage {start}% → {best['coverage'] if best else 'n/a'}% (target {target:.0f}%, {'met' if met else 'not met'})",
+            }
+
+    # ---- Stage 3e: Constrained-random multi-seed regression ----
+    if plan_runs(plan, "constrained_random") and have_v and len(run_seeds) > 1:
+        yield {"type": "stage", "stage": "regression", "status": "running", "message": f"Regressing {len(run_seeds)} seeds…"}
+        rows: List[Dict[str, Any]] = []
+        for sd in run_seeds:
+            cand = reseed_tb(tb_sv, sd)
+            if cand is None:
+                rows = []
+                break
+            v = await asyncio.to_thread(verify_testbench, clean_rtl, cand, tb_name=f"{dut_name}_tb.sv", mode="run")
+            rows.append({"seed": sd, "pass": bool(v.get("ok")), "reason": v.get("reason")})
+        if not rows:
+            findings.append(_finding("constrained_random", "skipped", detail="bench has no seed hook to re-seed"))
+            yield {"type": "stage", "stage": "regression", "status": "done", "message": "Regression skipped: bench has no seed hook"}
+        else:
+            failing = [r["seed"] for r in rows if not r["pass"]]
+            strategy_results["constrained_random"] = {"seeds": rows}
+            findings.append(
+                _finding(
+                    "constrained_random",
+                    "fail" if failing else "pass",
+                    engine="verilator",
+                    blocking=bool(failing),
+                    detail=f"{len(rows) - len(failing)}/{len(rows)} seeds pass" + (f"; failing seeds {failing}" if failing else ""),
+                )
+            )
+            yield {
+                "type": "stage", "stage": "regression", "status": "error" if failing else "done",
+                "message": f"Regression {len(rows) - len(failing)}/{len(rows)} seeds PASS" + (f" — reproduce with seed {failing[0]}" if failing else ""),
+            }
+
+    tb_sv = stamp_tb_header(tb_sv, engine=tb_engine, model=model_label, protocol=proto)
 
     # ---- Stage 4: Closed-Loop Simulation, Coverage & Parallel Mutation ----
     yield {"type": "stage", "stage": "simulate", "status": "running", "message": "Running Verilator simulation, line/toggle coverage, and parallel mutation fault injection…"}
@@ -502,6 +873,24 @@ async def run_auto_verify_pipeline(
         f"{dut_name}.sv",
         f"{dut_name}_tb.sv",
     ]
+    mut_max = int(knobs.get("mutation_max") or 4)
+    mut_explicit = "mutation_max" in (knob_overrides or {}) or "mutation_max" in (
+        PROFILES.get(plan["profile"], {}).get("knobs") or {}
+    )
+
+    def _mutation_sized(rtl_text: str, bench: str) -> Dict[str, Any]:
+        return mutation_test(
+            rtl_text, bench, rtl_name=clean_rtl[0][0], tb_name=f"{dut_name}_tb.sv", max_mutants=mut_max
+        )
+
+    def _mutation_off(rtl_text: str, bench: str) -> Dict[str, Any]:
+        return {"skipped": True, "reason": "mutation not selected in strategy profile"}
+
+    if not plan_runs(plan, "mutation"):
+        mutation_fn: Optional[Callable[..., Dict[str, Any]]] = _mutation_off
+    else:
+        mutation_fn = _mutation_sized if mut_explicit else None
+
     loop = await run_closed_loop(
         tb_sv=tb_sv,
         rtl_sources=clean_rtl,
@@ -520,10 +909,11 @@ async def run_auto_verify_pipeline(
             protocol=proto,
             port_specs=port_specs,
         ),
+        mutation_fn=mutation_fn,
         analysis=design_analysis,
         tool_versions=tvers,
         model=model_label,
-        seeds=list(seeds or [1]),
+        seeds=list(run_seeds),
         claim_label=claim_label,
         level=level,
         profile=prof,
@@ -533,6 +923,7 @@ async def run_auto_verify_pipeline(
         generation_id=generation_id,
         formal=formal_res.get("signoff_formal"),
         sva_source=formal_res.get("sva") or sva_pack.get("sva") or "",
+        strategies=findings or None,
     )
     for ev in loop.events:
         yield ev
@@ -550,7 +941,17 @@ async def run_auto_verify_pipeline(
         "proof_kind": formal_res.get("proof_kind"),
         "property_count": len(formal_res.get("properties") or []),
         "llm_enriched": bool(sva_pack.get("llm_enriched")),
+        "modes": formal_res.get("mode_results"),
+        "cover_summary": formal_res.get("cover_summary"),
     }
+    learning["strategy_plan"] = {
+        "profile": plan["profile"],
+        "label": plan["label"],
+        "run_ids": plan["run_ids"],
+        "knobs": {k: v for k, v in knobs.items() if k != "formal_modes"},
+        "advisor": plan.get("advisor"),
+    }
+    learning["strategy_findings"] = findings
     sim_ok = bool(learning.get("sim_pass"))
     mut_info = learning.get("mutation") or {}
     yield {
@@ -604,9 +1005,10 @@ async def run_auto_verify_pipeline(
         recs,
         formal_runs=[formal_res],
         cdc_runs=[cdc_result],
-        llm_complete=llm_review_complete if use_llm else None,
+        llm_complete=llm_review_complete if (use_llm_eff and plan_runs(plan, "llm_signoff_review")) else None,
         model_name=model_label,
     )
+    analysis["strategy_findings"] = findings
     learning["signoff_analysis"] = analysis
     yield {
         "type": "stage",
@@ -627,4 +1029,7 @@ async def run_auto_verify_pipeline(
         "learning": learning,
         "signoff_record": signoff_rec,
         "analysis": analysis,
+        "plan": plan,
+        "strategy_results": strategy_results,
+        "findings": findings,
     }

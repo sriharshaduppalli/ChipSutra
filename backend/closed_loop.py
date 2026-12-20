@@ -111,6 +111,7 @@ async def run_closed_loop(
     generation_id: Optional[str] = None,
     formal: Optional[Dict[str, Any]] = None,
     sva_source: str = "",
+    strategies: Optional[List[Dict[str, Any]]] = None,
 ) -> ClosedLoopResult:
     """Sim-run gate with bounded repair, then mutation + evidence on PASS."""
     verify = verify_fn or verify_testbench
@@ -410,6 +411,7 @@ async def run_closed_loop(
             coverage=(vrun.get("coverage") if coverage else None),
             formal=formal_doc,
             reproduce_command=reproduce_command,
+            strategies=strategies,
         )
     except Exception as exc:  # evidence must never break generation
         learning["signoff_record_error"] = public_error(exc, "Sign-off evidence record")
