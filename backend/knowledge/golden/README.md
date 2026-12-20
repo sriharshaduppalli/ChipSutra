@@ -1,25 +1,43 @@
 # Golden reference DUTs
 
-Hand-written, known-good RTL used as **fixtures** for ChipSutra's regression and
-accuracy checks — not RAG corpus (`rag.py` only chunks `knowledge/*.txt`, so nothing
-in this folder is ever injected into a prompt).
+Hand-written, known-good RTL and testbenches. They serve four purposes:
 
-They give the pipeline a stable baseline: if lint, simulation, VCD capture, coverage
-or synthesis regresses, these files fail first and the cause is the tool wiring, not a
-model hallucination. They also serve as the "expected quality bar" when scoring
-generated RTL/testbenches.
+- **Regression fixtures.** If lint, simulation, VCD capture, coverage or synthesis
+  regresses, these files fail first and the cause is the tool wiring, not a model
+  hallucination. `tests/test_reference_tbs.py` simulates every `*_tb.sv` here against
+  the DUT it instantiates.
+- **Prompt style references.** `rag.py` only chunks `knowledge/*.txt`, but
+  `generation_rules.GOLDEN_REF_BY_PROTOCOL` injects `axi_lite_class_sv_tb.sv` (AXI-Lite)
+  and `apb_smoke_sv_tb.sv` (APB) into bus-protocol TB prompts.
+- **Fine-tuning targets.** `scripts/export_lora_dataset.py` exports each testbench
+  as a clean target, paired with the DUT it instantiates.
+- **Importable examples.** `POST /api/projects/{id}/import-golden` copies them into a
+  project; the descriptions below are what the UI shows.
+
+Some testbenches target eval-suite DUTs (`scripts/eval_suite/duts/`): `counter_class_sv_tb.sv`
+needs `counter_en.sv`, `apb_smoke_sv_tb.sv` needs `apb_regs.sv`, and `parity_class_sv_tb.sv`
+needs `sample_parity.sv`.
 
 | File | What it is |
 |------|------------|
 | `counter.sv` | 8-bit counter — smallest possible lint/sim smoke test |
 | `fifo.sv` | Parameterized synchronous FIFO (`WIDTH`, `DEPTH`) with `full`/`empty`/`count`, wrap-around pointers, overflow/underflow protection |
 | `fifo_tb.sv` | Self-checking TB: reset state, underflow, fill-to-full, overflow, FIFO-order drain, pointer wrap, interleaved access |
+| `sync_fifo_class_sv_tb.sv` | Class-based Pure SV TB for `fifo.sv`: transaction class, queue reference model, scoreboard |
 | `axi_lite_slave.sv` | AXI4-Lite slave, four 32-bit registers in a 16-byte aperture, registered AW/W/B/AR/R handshakes, byte strobes, `OKAY` responses |
 | `axi_lite_slave_tb.sv` | Self-checking TB: reset values, write-then-read every register, register independence, byte-enable write, `BRESP`/`RRESP` == `OKAY` |
+| `axi_lite_smoke_sv_tb.sv` | Compact Pure SV AXI-Lite 4-register smoke with a `model_reg` scoreboard |
+| `axi_lite_class_sv_tb.sv` | Class-based Pure SV AXI4-Lite TB (transaction + scoreboard classes); AXI-Lite prompt style reference |
+| `apb_smoke_sv_tb.sv` | Procedural APB SETUP/ACCESS smoke with a `model_reg` scoreboard (DUT: `apb_regs.sv`); APB prompt style reference |
+| `counter_class_sv_tb.sv` | Layered Pure SV TB (interface, generator, driver, monitor, scoreboard, env, test) for `counter_en.sv` |
+| `mux_4to1.sv` | 4:1 single-bit multiplexer |
+| `mux_4to1_class_sv_tb.sv` | Combinational-safe class TB for `mux_4to1.sv` (no clocked VIF sampling) |
+| `parity_class_sv_tb.sv` | Class-based Pure SV TB for `sample_parity.sv` |
 
-Every testbench calls `$dumpfile("dump.vcd")` / `$dumpvars` so ChipSutra's waveform
-path is exercised, prints exactly `TEST PASSED` or `TEST FAILED (<n> errors)`, ends
-with `$finish`, and carries a watchdog so a stalled handshake cannot hang a run.
+`fifo_tb.sv` and `axi_lite_slave_tb.sv` call `$dumpfile("dump.vcd")` / `$dumpvars` so ChipSutra's
+waveform path is exercised, print exactly `TEST PASSED` or `TEST FAILED (<n> errors)`, end
+with `$finish`, and carry a watchdog so a stalled handshake cannot hang a run. The other
+testbenches print `PASS:` / `FAIL:` lines; ChipSutra's simulation verdict accepts both forms.
 
 ## Running them in ChipSutra
 

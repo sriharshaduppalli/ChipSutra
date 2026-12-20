@@ -59,11 +59,6 @@ def is_class_methodology(methodology: str) -> bool:
     return normalize_methodology(methodology) in ("uvm", "ovm", "vmm")
 
 
-def wants_oop_tb(methodology: str) -> bool:
-    """True when generated TB should use classes (Pure SV OOP or UVM/OVM/VMM)."""
-    return normalize_methodology(methodology) in METHODOLOGIES
-
-
 def methodology_prompt_block(methodology: str) -> str:
     m = normalize_methodology(methodology)
     if m == "sv":

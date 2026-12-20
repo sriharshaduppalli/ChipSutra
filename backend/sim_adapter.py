@@ -7,7 +7,6 @@ Questa/VCS/Xcelium stay Enterprise stubs — ChipSutra does not claim vendor UVM
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -119,7 +118,7 @@ ADAPTERS = {
 }
 
 
-def resolve_adapter(name: Optional[str] = None) -> Any:
+def resolve_adapter(name: Optional[str] = None) -> SimulatorAdapter:
     raw = (name or os.environ.get("CHIPSUTRA_SIM_ADAPTER") or "verilator").strip().lower()
     factory = ADAPTERS.get(raw) or ADAPTERS["verilator"]
     return factory() if callable(factory) else factory

@@ -8,10 +8,10 @@ ChipSutra Community Edition is **MIT licensed** (with UI attribution). Anyone ca
 |------|----------|
 | Application source | This repo |
 | Local LLM (no tokens) | [ChipSutra-VLSI-LLM](https://github.com/sriharshaduppalli/ChipSutra-VLSI-LLM) + `models/chipsutra-vlsi/` |
-| Feature maturity | [docs/SUPPORTED_FEATURES.md](./docs/SUPPORTED_FEATURES.md) |
-| Roadmap | [ROADMAP.md](./ROADMAP.md) |
+| Feature maturity | [docs/SUPPORTED_FEATURES.md](SUPPORTED_FEATURES.md) |
+| Roadmap | [ROADMAP.md](../ROADMAP.md) |
 | Self-host guide | [SELF_HOST.md](../SELF_HOST.md) (GHCR overlay: `docker-compose.ghcr.yml`) |
-| Contributing | [docs/CONTRIBUTOR_GUIDE.md](./docs/CONTRIBUTOR_GUIDE.md) |
+| Contributing | [docs/CONTRIBUTOR_GUIDE.md](CONTRIBUTOR_GUIDE.md) |
 
 ## Production self-host checklist
 
@@ -35,7 +35,7 @@ ChipSutra Community Edition is **MIT licensed** (with UI attribution). Anyone ca
 
 Production compose: **`docker-compose.prod.yml`** — [docs/PRODUCTION.md](./PRODUCTION.md).
 
-See also **[docs/AUTOMATED_SETUP.md](./docs/AUTOMATED_SETUP.md)** (what Git installs vs one-time OS tools).
+See also **[docs/AUTOMATED_SETUP.md](AUTOMATED_SETUP.md)** (what Git installs vs one-time OS tools).
 
 ## Editions
 

@@ -50,6 +50,18 @@ Manual fallback (same script CI runs):
 cd /opt/chipsutra && ./scripts/deploy-prod.sh main
 ```
 
+## GCE helper scripts
+
+Run on the VM from `/opt/chipsutra`. They edit `backend/.env` in place and mask existing secret values;
+`gce-finish-env.sh` prints a newly generated admin password once, so run it in a private terminal.
+
+| Script | Use |
+|--------|-----|
+| `deploy/gce-startup.sh` | VM startup script: installs Docker, Compose v2 and git |
+| `deploy/gce-finish-env.sh` | Fills a generated `JWT_SECRET` / `ADMIN_PASSWORD` if still placeholders, then lists the keys set |
+| `deploy/gce-enable-ip.sh <public-ip>` | Serves the app on a bare IP before DNS exists: sets `PUBLIC_*_URL`, `CORS_ORIGINS`, `FRONTEND_URL` and rebuilds |
+| `deploy/gce-start-compose.sh` | Adds the public-mode flags if missing and starts `docker-compose.prod.yml` in the background |
+
 ## Caddy notes
 
 - First request may take a minute while ACME certificates issue.

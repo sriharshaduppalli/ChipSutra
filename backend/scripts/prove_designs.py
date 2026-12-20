@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 from core.layout import EVAL_SUITE_DIR  # noqa: E402
 
 from bench_claim import admit_tb_source, dut_stub_sv  # noqa: E402
-from dv_mutation import generate_mutants  # noqa: E402
+from dv_mutation import first_killing_mutant  # noqa: E402
 from dv_verify import verilator_bin, verify_testbench  # noqa: E402
 from rtl_ports import extract_modules  # noqa: E402
 from tb_skeleton import render_class_sv_tb  # noqa: E402
@@ -58,20 +58,6 @@ NEGATIVE_EXPECT = {
 STYLE_GOLDEN = {"legacy_1995_counter", "sync_rst_counter_2001"}
 # Styles that must be flagged as needing user VIP.
 STYLE_VIP = {"axi4_burst_stub"}
-
-
-def _one_kill(rtl: str, tb: str, rtl_name: str, tb_name: str) -> dict:
-    tried = []
-    for name, mutated in generate_mutants(rtl):
-        tried.append(name)
-        r = verify_testbench(
-            [(rtl_name, mutated)], tb, tb_name=tb_name, mode="run", timeout_s=90.0
-        )
-        if r.get("reason") == "verilator_failed" and r.get("sim_pass") is None:
-            continue
-        if not r.get("ok"):
-            return {"killed": True, "mutant": name, "tried": tried}
-    return {"killed": False, "mutant": None, "tried": tried}
 
 
 def prove_one(path: Path) -> dict:
@@ -110,7 +96,7 @@ def prove_one(path: Path) -> dict:
         tail = (base.get("sim_log") or base.get("log") or "")[-300:]
         row["log_tail"] = tail
         return row
-    kill = _one_kill(rtl, tb, path.name, tb_name)
+    kill = first_killing_mutant(rtl, tb, path.name, tb_name)
     row["mutant_killed"] = bool(kill["killed"])
     row["mutant"] = kill.get("mutant")
     row["mutants_tried"] = kill.get("tried")

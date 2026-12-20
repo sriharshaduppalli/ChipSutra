@@ -7,11 +7,11 @@ that provider-specific scanners skip. Placeholders such as `<db_password>` are a
 from __future__ import annotations
 
 import re
-import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_files import ROOT, tracked_files  # noqa: E402
 
 PATTERNS = {
     "AWS access key": re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
@@ -44,11 +44,6 @@ FORBIDDEN_NAME = re.compile(
 
 SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".pdf", ".zip", ".gz")
 SKIP_FILES = {"frontend/package-lock.json", "frontend/yarn.lock", "scripts/check_secrets.py"}
-
-
-def tracked_files() -> list[str]:
-    res = subprocess.run(["git", "ls-files"], cwd=str(ROOT), capture_output=True, text=True, check=True)
-    return [line.strip().replace("\\", "/") for line in res.stdout.splitlines() if line.strip()]
 
 
 def scan_text(path: str, text: str) -> list[str]:

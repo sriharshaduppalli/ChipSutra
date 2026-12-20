@@ -64,6 +64,19 @@ def verilator_build_jobs() -> int:
     return max(1, min(4, os.cpu_count() or 2))
 
 
+_PASS_RE = re.compile(r"\bPASS(?:ED)?\b")
+_FAIL_RE = re.compile(r"\bFAIL\b|%Error|\$fatal|mismatch", re.I)
+_FAILED_RE = re.compile(r"\bFAILED\b")
+
+
+def sim_log_verdict(sim_log: str) -> bool:
+    """True when the simulation log prints PASS/PASSED and nothing that reads as a failure."""
+    log = sim_log or ""
+    if _FAIL_RE.search(log) or _FAILED_RE.search(log):
+        return False
+    return bool(_PASS_RE.search(log))
+
+
 def _sim_exec_cmd(vbin: str, top: str) -> List[str]:
     """Command to execute the built sim binary from the temp cwd.
 
@@ -225,11 +238,7 @@ def verify_sv_sources(
                     sim_log = (
                         (sproc_res.get("stdout") or "") + "\n" + (sproc_res.get("stderr") or "")
                     ).strip()
-                    printed_pass = bool(re.search(r"\bPASS\b", sim_log))
-                    printed_fail = bool(
-                        re.search(r"\bFAIL\b|%Error|\$fatal|mismatch", sim_log, re.I)
-                    )
-                    sim_pass = bool(sproc_res.get("ok")) and printed_pass and not printed_fail
+                    sim_pass = bool(sproc_res.get("ok")) and sim_log_verdict(sim_log)
                 except Exception as exc:
                     sim_pass = False
                     sim_log = public_error(exc, "Simulation")

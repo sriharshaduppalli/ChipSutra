@@ -106,7 +106,7 @@ endmodule
 def test_gold_passes_premium_bar():
     gold = GOLD.read_text(encoding="utf-8")
     ok, issues = lint_class_sv_tb(
-        gold, dut_name="counter_rtl", required_ports=PORTS, dut_outputs=["count"]
+        gold, dut_name="counter_en", required_ports=PORTS, dut_outputs=["count"]
     )
     assert ok, issues
     score = score_class_sv_competitive(gold, required_ports=PORTS, dut_outputs=["count"])

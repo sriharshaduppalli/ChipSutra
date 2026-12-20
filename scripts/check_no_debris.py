@@ -1,11 +1,11 @@
 """CI guard: fail if scratch logs, root debris, or secrets are tracked in git."""
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_files import tracked_files  # noqa: E402
 
 FORBIDDEN_EXACT = {
     "test_result.md",
@@ -18,17 +18,6 @@ FORBIDDEN_EXACT = {
 FORBIDDEN_PREFIXES = (
     "backend/storage/",
 )
-
-
-def tracked_files() -> list[str]:
-    res = subprocess.run(
-        ["git", "ls-files"],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return [line.strip().replace("\\", "/") for line in res.stdout.splitlines() if line.strip()]
 
 
 def find_violations(paths: list[str]) -> list[str]:

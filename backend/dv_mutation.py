@@ -195,6 +195,23 @@ def _classify_mutant_run(mname: str, r: Dict) -> Dict:
     }
 
 
+def first_killing_mutant(rtl: str, tb_sv: str, rtl_name: str, tb_name: str, timeout_s: float = 90.0) -> Dict:
+    """Run mutants serially and stop at the first one the TB fails.
+
+    Mutants that do not elaborate (verilator_failed with no sim verdict) are skipped,
+    not counted as kills. Returns ``{"killed", "mutant", "tried"}``.
+    """
+    tried: List[str] = []
+    for name, mutated in generate_mutants(rtl):
+        tried.append(name)
+        r = verify_testbench([(rtl_name, mutated)], tb_sv, tb_name=tb_name, mode="run", timeout_s=timeout_s)
+        if r.get("reason") == "verilator_failed" and r.get("sim_pass") is None:
+            continue
+        if not r.get("ok"):
+            return {"killed": True, "mutant": name, "tried": tried}
+    return {"killed": False, "mutant": None, "tried": tried}
+
+
 def _run_one_mutant(
     mname: str,
     mutated: str,

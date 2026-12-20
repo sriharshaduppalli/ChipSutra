@@ -35,6 +35,33 @@ SYSTEM = (
 )
 
 
+_MODULE_RE = re.compile(r"^\s*module\s+([A-Za-z_]\w*)", re.M)
+_INSTANCE_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?:#\s*\([^;]*?\)\s*)?[A-Za-z_]\w*\s*\(", re.M)
+
+
+def _rtl_by_module() -> dict:
+    """Module name -> RTL text for every eval-suite and golden DUT (eval suite wins)."""
+    index: dict = {}
+    for folder in (GOLDEN, SUITE / "duts"):
+        if not folder.is_dir():
+            continue
+        for p in sorted(folder.glob("*.sv")):
+            if p.stem.endswith("_tb"):
+                continue
+            text = p.read_text(encoding="utf-8", errors="replace")
+            for name in _MODULE_RE.findall(text):
+                index[name] = text
+    return index
+
+
+def _instantiated_rtl(tb_text: str, rtl_index: dict) -> str | None:
+    """RTL of the first known DUT module the testbench instantiates, if any."""
+    for name in _INSTANCE_RE.findall(tb_text):
+        if name in rtl_index:
+            return rtl_index[name]
+    return None
+
+
 def _pair(user: str, assistant: str, tag: str) -> dict:
     return {
         "tag": tag,
@@ -388,23 +415,20 @@ def main() -> int:
                     )
             rows.append(_pair(user, repaired[:6000], f"final:{name}"))
 
-    # 2) golden + premium refs as clean targets
+    # 2) golden + premium refs as clean targets, each paired with the DUT it instantiates
+    rtl_index = _rtl_by_module()
+    seen_refs: set = set()
     for folder, tag_prefix in ((GOLDEN, "golden"), (SUITE / "premium_refs", "premium")):
         if not folder.is_dir():
             continue
         for p in sorted(folder.glob("*tb*.sv")):
             text = p.read_text(encoding="utf-8", errors="replace")
-            # Try to find matching DUT by stem heuristics
+            key = text.replace("\r\n", "\n").strip()
+            if key in seen_refs:
+                continue
+            seen_refs.add(key)
             stem = p.stem.replace("_tb", "").replace("_smoke_sv", "").replace("_class_sv", "")
-            dut = None
-            for cand in (
-                SUITE / "duts" / f"{stem}.sv",
-                GOLDEN / f"{stem}.sv",
-                GOLDEN / "axi_lite_slave.sv" if "axi" in stem else None,
-            ):
-                if cand and cand.exists():
-                    dut = cand.read_text(encoding="utf-8", errors="replace")
-                    break
+            dut = _instantiated_rtl(text, rtl_index)
             user = (
                 f"Generate a Pure SV testbench matching this gold style for:\n\n{dut}"
                 if dut

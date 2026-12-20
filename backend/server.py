@@ -13,10 +13,8 @@ import json
 import logging
 import asyncio
 import contextvars
-import io
-import shutil
 from datetime import datetime, timezone, timedelta
-from typing import Any, Callable, List, Optional, Sequence
+from typing import Callable, List, Optional, Sequence
 
 import bcrypt
 import jwt
@@ -29,7 +27,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 
 from core.errors import PublicError, public_error
-from core.layout import GOLDEN_DIR, MODELFILES_DIR, VENV_DIR
+from core.layout import GOLDEN_DIR, MODELFILES_DIR, VENV_DIR, shown_path
 from core.toolchain import BACKEND_PORT, MODEL_DEFAULT, PYTHON_VERSION, find_tool, has_tool
 
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
@@ -67,7 +65,6 @@ from yosys_flow import (
 from cocotb_scaffold import render_cocotb_scaffold
 from cocotb_runner import cocotb_available, pick_scaffold_files, build_make_cmd, parse_cocotb_log
 from tb_skeleton import (
-    should_use_tb_skeleton,
     render_randomized_tb,
     render_class_sv_tb,
 )
@@ -1608,7 +1605,7 @@ async def get_file_content(pid: str, file_id: str, user=Depends(get_current_user
         return {"content": doc["inline_content"], "filename": doc["original_filename"], "ext": doc["ext"]}
     if doc.get("storage_path"):
         try:
-            data, ct = await aget_object(doc["storage_path"])
+            data, _ = await aget_object(doc["storage_path"])
             text = data.decode("utf-8", errors="ignore")
             return {"content": text, "filename": doc["original_filename"], "ext": doc["ext"]}
         except Exception as e:
@@ -2082,7 +2079,6 @@ async def generate_stream(
     # Product intent: ALWAYS call the LLM for testbench. Templates are STYLE HINTS only.
     # UVM: DUT-correct smoke skeleton is also the lint fallback when LLM fails hard.
     skeleton_sv = ""
-    template_engine = ""
     ref_tb = ""
     hint_tb = ""
     gen_mode_l = (inp.gen_mode or "auto").lower().strip()
@@ -2200,8 +2196,6 @@ async def generate_stream(
     )
     resolved_provider = route.get("provider") or inp.model_provider
     resolved_model = route.get("model") or inp.model_name
-    emit_engine = "llm"
-    emit_model = resolved_model
     gen_doc = {
         "id": gen_id,
         "project_id": inp.project_id,
@@ -2753,7 +2747,7 @@ async def generate_stream(
                             session_id=session_id,
                         )
                         if ok_stream and repaired_raw:
-                            final2, eng2, issues2 = choose_testbench_output(
+                            final2, _, issues2 = choose_testbench_output(
                                 repaired_raw,
                                 skeleton=skeleton_sv,
                                 dut_name=(parsed_modules[0].get("name") if parsed_modules else None),
@@ -2922,7 +2916,6 @@ async def generate_stream(
                 model=resolved_model or "llm",
                 protocol=f"{protocol_pack}/{tb_meth}" if inp.module == "testbench" else protocol_pack,
             )
-            gen_doc_engine = stamp_engine
             accumulated = [final]
             yield _sse({
                 "type": "replace",
@@ -3537,7 +3530,7 @@ async def resume_generation_stream(
     event it missed, then live events until the job finishes. This is what makes
     closing the tab safe: the producer kept running.
     """
-    from job_events import events_after, job_finished, tail_events
+    from job_events import tail_events
 
     doc = await db.generations.find_one({"id": gen_id}, {"_id": 0})
     if not doc:
@@ -4634,8 +4627,6 @@ async def parse_project_waveform(inp: WaveformProjectIn, user=Depends(get_curren
 # =========================
 # Verilator simulation
 # =========================
-import shutil
-import subprocess
 import tempfile
 
 VERILATOR_BIN = find_tool("verilator")
@@ -4671,14 +4662,6 @@ async def _project_lint_policy(project_id: str) -> dict:
 def _extract_top_module(sv_text: str) -> Optional[str]:
     m = re.search(r"\bmodule\s+([A-Za-z_]\w*)", sv_text or "")
     return m.group(1) if m else None
-
-async def _aiter(stream):
-    """Yield each line from an asyncio stream."""
-    while True:
-        line = await stream.readline()
-        if not line:
-            break
-        yield line
 
 async def _stream_with_timeout(proc, timeout_s: float):
     """Yield (line, elapsed) from proc.stdout until process ends or timeout."""
@@ -4887,7 +4870,7 @@ def _write_file_docs(fdocs: Sequence[dict], work_dir: str) -> List[tuple]:
 
 @api.post("/simulate/stream")
 async def simulate_stream(inp: SimulateIn, user=Depends(get_current_user)):
-    proj = await require_project(inp.project_id, user["id"], "editor")
+    await require_project(inp.project_id, user["id"], "editor")
 
     all_ids = list(inp.rtl_file_ids)
     if inp.tb_file_id and inp.tb_file_id not in all_ids:
@@ -5654,7 +5637,7 @@ def _golden_kind(name: str) -> str:
 @api.get("/golden-duts")
 async def list_golden_duts():
     """Known-good reference RTL/testbenches shipped with ChipSutra."""
-    return {"files": _golden_entries(), "dir": str(GOLDEN_DIR)}
+    return {"files": _golden_entries(), "dir": shown_path(GOLDEN_DIR)}
 
 
 class ImportGoldenIn(BaseModel):

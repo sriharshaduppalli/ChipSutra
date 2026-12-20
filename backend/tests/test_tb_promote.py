@@ -80,6 +80,7 @@ def test_mutant_survived_is_not_promoted(tmp_path, monkeypatch):
         return {"ok": True, "reason": "ok", "sim_pass": True}
 
     monkeypatch.setattr("dv_verify.verify_testbench", fake_verify)
+    monkeypatch.setattr("dv_mutation.verify_testbench", fake_verify)
     monkeypatch.setattr(
         "dv_mutation.generate_mutants",
         lambda rtl: [("xor_to_or", rtl.replace("^", "|"))],
@@ -101,6 +102,7 @@ def test_mutant_kill_saves_and_rerenders(tmp_path, monkeypatch):
         return {"ok": False, "reason": "sim_failed", "sim_pass": False}
 
     monkeypatch.setattr("dv_verify.verify_testbench", fake_verify)
+    monkeypatch.setattr("dv_mutation.verify_testbench", fake_verify)
     monkeypatch.setattr(
         "dv_mutation.generate_mutants",
         lambda rtl: [("xor_to_or", rtl.replace("^", "|"))],

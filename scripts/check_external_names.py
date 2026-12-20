@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import codecs
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Callable, Iterable, List
 
-ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_files import ROOT, tracked_files  # noqa: E402
 
 # ROT13 so this guard does not itself carry the names it forbids.
 _ENCODED = (
@@ -28,11 +28,6 @@ FORBIDDEN = re.compile(
 SKIP_FILES = {"scripts/check_external_names.py"}
 SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".pdf", ".zip", ".gz")
 MAX_BYTES = 2_000_000
-
-
-def tracked_files() -> List[str]:
-    res = subprocess.run(["git", "ls-files"], cwd=str(ROOT), capture_output=True, text=True, check=True)
-    return [line.strip().replace("\\", "/") for line in res.stdout.splitlines() if line.strip()]
 
 
 def _read(path: str) -> str:

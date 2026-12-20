@@ -59,17 +59,6 @@ CHECKER_SOURCES = {
 }
 
 
-def claim_with_checker(label: str, checker_source: str) -> Dict[str, str]:
-    """Attach the checker-provenance honesty note to a label."""
-    note = CHECKER_SOURCES.get(checker_source, "")
-    base = LABEL_NOTES.get(label, "")
-    return {
-        "label": label,
-        "checker_source": checker_source,
-        "note": (base + (" " + note if note else "")).strip(),
-    }
-
-
 def checker_is_independent(checker_source: str) -> bool:
     """True when the expected-value model did not come from this RTL.
 

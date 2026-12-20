@@ -435,50 +435,6 @@ def should_use_tb_skeleton(
     return False
 
 
-def resolve_skeleton_emit(
-    *,
-    module: str,
-    ref_tb: str,
-    gen_mode: str = "auto",
-    prompt: str = "",
-    tool_log: Optional[str] = None,
-    tb_methodology: str = "sv",
-    use_skeleton: Optional[bool] = None,
-    modules: Optional[List[dict]] = None,
-) -> str:
-    """Return skeleton SV to emit as final output, or '' to force LLM.
-
-    Hard rule: UVM/OVM/VMM never get the Pure-SV Fast-random template as the answer.
-    """
-    from tb_methodology import is_class_methodology, normalize_methodology
-
-    if module != "testbench" or not (ref_tb or "").strip():
-        return ""
-    meth = normalize_methodology(tb_methodology, prompt=prompt or "")
-    if is_class_methodology(meth):
-        return ""
-    if use_skeleton is None:
-        use_skeleton = should_use_tb_skeleton(
-            module=module,
-            prompt=prompt,
-            modules=modules,
-            gen_mode=gen_mode,
-            tool_log=tool_log,
-            tb_methodology=meth,
-        )
-    if use_skeleton:
-        return ref_tb
-    mode = (gen_mode or "auto").lower().strip()
-    # Explicit smoke only — never auto-emit procedural template for class-SV / UVM paths.
-    if mode in ("skeleton", "fast", "template"):
-        if (tool_log or "").strip():
-            return ""
-        if _FORCE_LLM_RE.search(prompt or ""):
-            return ""
-        return ref_tb
-    return ""
-
-
 def _emit_counter_loop(
     *,
     roles: Dict[str, Any],
@@ -1343,20 +1299,6 @@ def render_mux_class_tb(
             f"    return ({y_n} === {pn}[{sel_n} * {lane_w} +: {lane_w}]);",
             "  endfunction",
         ]
-        check_call = f"      if (!sb.check({sel_n}, {pn}, {y_n})) errors++;"
-        drives = [f"      {sel_n} = t.{sel_n};", f"      {pn} = t.{pn};"]
-        decls = [
-            "  logic clk;",
-            f"  {sel_t} {sel_n};",
-            f"  {pt} {pn};",
-            f"  {y_t} {y_n};",
-        ]
-        dut_ports = [
-            f"    .{sel_n}({sel_n})",
-            f"    .{pn}({pn})",
-            f"    .{y_n}({y_n})",
-        ]
-        zeros = f"    {sel_n} = '0; {pn} = '0;"
     elif mux.get("kind") == "2to1" and mux.get("a") and mux.get("b"):
         a_n, b_n = mux["a"]["name"], mux["b"]["name"]
         check_body = [
@@ -1365,22 +1307,6 @@ def render_mux_class_tb(
             f"    return ({y_n} === ({sel_n} ? {b_n} : {a_n}));",
             "  endfunction",
         ]
-        check_call = f"      if (!sb.check({sel_n}, {a_n}, {b_n}, {y_n})) errors++;"
-        drives = [f"      {sel_n} = t.{sel_n};", f"      {a_n} = t.{a_n};", f"      {b_n} = t.{b_n};"]
-        decls = [
-            "  logic clk;",
-            f"  {sel_t} {sel_n};",
-            f"  {sv_type(mux['a'].get('width', ''), mux['a'])} {a_n};",
-            f"  {sv_type(mux['b'].get('width', ''), mux['b'])} {b_n};",
-            f"  {y_t} {y_n};",
-        ]
-        dut_ports = [
-            f"    .{sel_n}({sel_n})",
-            f"    .{a_n}({a_n})",
-            f"    .{b_n}({b_n})",
-            f"    .{y_n}({y_n})",
-        ]
-        zeros = f"    {sel_n} = '0; {a_n} = '0; {b_n} = '0;"
     else:
         args = [f"{sel_t} {sel_n}"] + [
             f"{sv_type(p.get('width',''), p)} {p['name']}" for p in data
@@ -1398,20 +1324,6 @@ def render_mux_class_tb(
             f"    return ({y_n} === exp);",
             "  endfunction",
         ]
-        call_args = ", ".join([sel_n] + [p["name"] for p in data] + [y_n])
-        check_call = f"      if (!sb.check({call_args})) errors++;"
-        drives = [f"      {sel_n} = t.{sel_n};"] + [
-            f"      {p['name']} = t.{p['name']};" for p in data
-        ]
-        decls = [f"  logic clk;", f"  {sel_t} {sel_n};"] + [
-            f"  {sv_type(p.get('width',''), p)} {p['name']};" for p in data
-        ] + [f"  {y_t} {y_n};"]
-        dut_ports = [f"    .{sel_n}({sel_n})"] + [
-            f"    .{p['name']}({p['name']})" for p in data
-        ] + [f"    .{y_n}({y_n})"]
-        zeros = "    " + " ".join(
-            [f"{sel_n} = '0;"] + [f"{p['name']} = '0;" for p in data]
-        )
 
     dut_ports_vif = [f"    .{sel_n}(vif.{sel_n})"] + [
         f"    .{p['name']}(vif.{p['name']})" for p in data
@@ -1765,8 +1677,6 @@ def render_class_sv_tb(
         + [f"      p.{p['name']} = vif.{p['name']};" for p in outs]
     ) or "      ;"
     zero_drives = "\n".join(f"    vif.{p['name']} = '0;" for p in stim_inputs) or "    ;"
-    # keep indentation stable inside tasks
-    zero_drives_2 = "\n".join(f"      vif.{p['name']} = '0;" for p in stim_inputs) or "      ;"
 
     # scoreboard predict/check bodies
     if mux:
@@ -2583,40 +2493,3 @@ endmodule
         return _finish(apply_scale_emit(lines, module))
     except Exception:
         return _finish(lines)
-
-
-def resolve_tb_emit(
-    *,
-    module: str,
-    mod: Optional[dict],
-    gen_mode: str = "auto",
-    prompt: str = "",
-    tool_log: Optional[str] = None,
-    tb_methodology: str = "sv",
-    cycles: int = 32,
-    seed: int = 1,
-) -> Tuple[str, str]:
-    """Return (sv_text, engine_tag).
-
-    engine_tag: '' (call LLM) | 'skeleton' (procedural smoke) | 'class_sv' (Pure SV OOP template)
-    """
-    from tb_methodology import is_class_methodology, normalize_methodology
-
-    if module != "testbench" or not mod or not mod.get("ports"):
-        return "", ""
-    meth = normalize_methodology(tb_methodology, prompt=prompt or "")
-    mode = (gen_mode or "auto").lower().strip()
-
-    # UVM/OVM/VMM → always LLM
-    if is_class_methodology(meth):
-        return "", ""
-
-    # Explicit procedural smoke
-    if mode in ("skeleton", "fast", "template"):
-        return render_randomized_tb(mod, cycles=max(cycles, 48), seed=seed), "skeleton"
-
-    # Default Pure SV = deterministic class-based template (guaranteed OOP structure)
-    if meth == "sv" and mode in ("auto", "llm", "model", "class", "oop", ""):
-        return render_class_sv_tb(mod, cycles=cycles, seed=seed), "class_sv"
-
-    return "", ""

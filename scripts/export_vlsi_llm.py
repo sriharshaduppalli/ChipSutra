@@ -1,17 +1,12 @@
 """Export the canonical ChipSutra-VLSI model files into the public LLM repo.
 
-Why the direction is inverted
------------------------------
-`docs/LLM_SYNC.md` and `.github/workflows/sync-vlsi-modelfiles.yml` both assume
-ChipSutra-VLSI-LLM is canonical and copy repo -> ChipSutra. Reality diverged:
-the architecture work (slim SYSTEM, one layered TB shape, num_ctx 4096,
-repeat_penalty 1.05, baked few-shot) happened in `models/chipsutra-vlsi/` and is
-now at v1.8.1, while the repo is still v1.2.1. Running the old sync would have
-regressed the product, including back to `repeat_penalty 1.18` — a known defect
-that punished repeated port names.
-
-So ChipSutra is canonical and the repo is a published mirror. This script
-exports ChipSutra -> repo, and `--check` fails when the two drift.
+Direction
+---------
+ChipSutra is canonical: the model work (slim SYSTEM, one layered TB shape, num_ctx 4096,
+repeat_penalty 1.05, baked few-shot) lives in `models/chipsutra-vlsi/`, and
+ChipSutra-VLSI-LLM is a published mirror. This script exports ChipSutra -> repo, and
+`--check` fails when the two drift. `.github/workflows/sync-vlsi-modelfiles.yml` runs
+`--check` only; it never writes to either repo.
 
 Usage
 -----

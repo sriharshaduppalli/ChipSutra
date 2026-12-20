@@ -2,24 +2,16 @@
 
 Goal: local `chipsutra-vlsi` TB generation matches or nearly matches Claude/GPT first-pass quality for Pure SV / UVM on common DUTs.
 
-## Active improvements (v1.4.0)
+## Shipped foundations
 
-- Port-width–aware lint/repair from parsed DUT ports
-- Semantic golden checks (counter/fifo/parity)
-- UVM fake-API lint + hint comments
-- Parity + AXI-Lite gold few-shots / RAG goldens
-- Verilator lint **auto** when installed (`CHIPSUTRA_VERIFY_TB=auto`)
-- TB RAG `top_k=3`; Ollama tags cache for faster `/health`
-- Prefer 7B; skip LLM repair when mechanical clears premium bar
+1. **Gold few-shot** in the Modelfile (layered class-based Pure SV counter): teaches shape, not tutorial dumps.
+2. **Class-SV lint + mechanical repair** (`tb_class_lint.py`): clock, `logic` stimulus, `function bit check`, `new()`, `errors`, NBA→blocking in the model. Port-width–aware from parsed DUT ports.
+3. **Generate path** keeps LLM output (no smoke-template replace), stamps `llm` / `llm_repaired`, and reports a `competitive` score in learning. LLM repair is skipped when mechanical repair already clears the premium bar.
+4. **Semantic golden checks** (counter/fifo/parity/AXI-Lite) and UVM fake-API lint with hint comments.
+5. **RAG curriculum** + methodology routing (SV class / procedural / UVM / OVM / VMM); TB RAG `top_k=3`; AXI-Lite and APB goldens injected for bus-protocol prompts.
+6. **Verilator lint auto** when installed (`CHIPSUTRA_VERIFY_TB=auto`); Ollama tags cache for a fast `/health`.
 
-## Already in place (v1.3.x+)
-
-1. **Gold few-shot** in Modelfile (counter class-based Pure SV) — teaches shape, not tutorial dumps alone.
-2. **Class-SV lint + mechanical repair** (`tb_class_lint.py`) — clock, `logic` stimulus, `function bit check`, `new()`, `errors`, NBA→blocking in model.
-3. **Generate path** keeps LLM output (no smoke-template replace); stamps `llm` / `llm_repaired`; reports `competitive` score in learning.
-4. **RAG curriculum** + methodology routing (SV class / procedural / UVM / OVM / VMM).
-
-## What still moves the needle vs Claude/GPT (v1.8.0)
+## Gap tracker vs Claude/GPT (G1–G13)
 
 Status: **20-DUT** eval suite + nightly report (`scripts/run_nightly_bench.py`).
 G1–G13 scaffolding shipped through v1.8.0 (LoRA export + 14B Modelfile ready for GPU train/create).
