@@ -18,9 +18,10 @@ import tb_architecture
 import tb_class_lint as cl
 import tb_lint
 import tb_semantic
+import tb_uvm_lint as ul
 from core.numbers import _SV_LIT
 from core.sv import sub_block_comments
-from core.sv_patterns import CIRCULAR_GOLDEN, SCOREBOARD_CLASS, initial_prologue
+from core.sv_patterns import CIRCULAR_GOLDEN, SCOREBOARD_CLASS, initial_prologue, iter_blocks
 from spec_ir import _PORT_KV
 
 RUNS = 4000
@@ -30,6 +31,10 @@ WS = (" ", "\n", "\t")
 def _old_prologue(s):
     m = re.search(r"initial\s+begin([\s\S]*?)\n\s*for\s*\(", s, re.I)
     return (m.start(1), m.end(1)) if m else None
+
+
+def _bodies(s, opener, closer):
+    return [s[o.end() : c.start()] for o, c in iter_blocks(s, opener, closer)]
 
 
 def _old_header(line):
@@ -127,8 +132,8 @@ CASES = {
         lambda s: re.findall(
             r"\bmodule\s+(\w+)\s*(?:#\s*\(([^;]*?)\))?\s*\((.*?)\);", s, re.I | re.S
         ),
-        rtl_ports._MODULE_HDR.findall,
-        ("module", "m", "#", "(", ")", ");", ";", "a", ",") + WS,
+        lambda s: [(n, p or "", b) for n, p, b, _end in rtl_ports._module_headers(s)],
+        ("module", "module", "m", "#", "(", ")", ");", ";", "a", ",") + WS,
     ),
     "tautology": (
         lambda s: bool(re.search(r"\|[=-]>\s*\(?\s*1(?:'b1)?\s*\)?", s, re.I)),
@@ -151,10 +156,34 @@ CASES = {
         _PORT_KV.findall,
         ("\n", "\n", " ", "- ", "clk", ":", "-", "input", "clock", ",", "[7:0]", "8", "bit"),
     ),
-    "rst_settle_lint": (
-        lambda s: bool(re.search(r"rst_n\s*=\s*(?:1'b1|1)\s*;\s*(?:\n\s*)*for\s*\(", s, re.I)),
-        lambda s: bool(re.search(r"rst_n\s*=\s*(?:1'b1|1)\s*;\s*for\s*\(", s, re.I)),
-        ("rst_n", "=", "1", "1'b1", ";", "for", "(", "x") + WS + WS,
+    "build_phase_blocks": (
+        lambda s: re.findall(
+            r"function\s+void\s+build_phase\s*\([^()]*\)\s*;([\s\S]*?)\bendfunction\b", s, re.I
+        ),
+        lambda s: _bodies(s, ul._BUILD_PHASE_OPEN, ul._ENDFUNCTION),
+        ("function", "void", "build_phase", "(", ")", ";", "endfunction", "x") + WS,
+    ),
+    "write_blocks": (
+        lambda s: re.findall(
+            r"function\s+(?:void\s+)?write\s*\([^()]*\)\s*;([\s\S]*?)endfunction", s, re.I
+        ),
+        lambda s: _bodies(s, ul._WRITE_OPEN, ul._ENDFUNCTION_ANY),
+        ("function", "void", "write", "(", ")", ";", "endfunction", "_", "x") + WS,
+    ),
+    "braces_to_endfunction": (
+        lambda s: re.sub(
+            r"function\s+void\s+(\w+)\s*\(([^()]*)\)\s*\{([\s\S]*?)\}",
+            r"function void \1(\2);\n\3\nendfunction",
+            re.sub(
+                r"function\s+(new)\s*\(([^()]*)\)\s*\{([\s\S]*?)\}",
+                r"function \1(\2);\n\3\nendfunction",
+                s,
+                flags=re.I,
+            ),
+            flags=re.I,
+        ),
+        cl._braces_to_endfunction,
+        ("function", "void", "new", "f", "(", ")", "{", "}", "x") + WS,
     ),
     "rst_settle_repair": (
         lambda s: re.sub(
@@ -186,7 +215,9 @@ SEEDS = {
     "expected_count_arith": "expected_count = expected_count + 1",
     "module_hdr": "module m #(W = 8) (input a, output b);",
     "predict_fn": "function automatic void bit predict(x)",
-    "rst_settle_lint": "rst_n = 1'b1;\n\n  for (",
+    "build_phase_blocks": "function void build_phase(x); a.connect(b); endfunction",
+    "write_blocks": "function write(t x); #1; endfunction",
+    "braces_to_endfunction": "function new(x) { a } function void f() { b }",
     "rst_settle_repair": "rst_n = 1;\n \n  for (",
     "scoreboard_class": "class my_scoreboard;\n endclass",
     "circular_golden": "expected = rd_data_q + 1",

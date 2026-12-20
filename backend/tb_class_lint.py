@@ -10,7 +10,7 @@ import re
 from typing import List, Optional, Sequence, Tuple
 
 from core.sv_patterns import SCOREBOARD_CLASS as _SCOREBOARD_CLASS
-from core.sv_patterns import ident_with, initial_prologue
+from core.sv_patterns import ident_with, initial_prologue, sub_blocks
 from tb_lint import (
     _GOOD_CLOCK,
     _HAS_DUMP,
@@ -643,23 +643,30 @@ _ENDTASK = re.compile(r"\bendtask\b", re.I)
 _ENDFUNCTION = re.compile(r"\bendfunction\b", re.I)
 
 
+_C_NEW_OPEN = re.compile(r"function\s+(new)\s*\(([^()]*)\)\s*\{", re.I)
+_C_VOID_OPEN = re.compile(r"function\s+void\s+(\w+)\s*\(([^()]*)\)\s*\{", re.I)
+_C_CLOSE = re.compile(r"\}")
+
+
 def _swap_ender(body: str, opener: re.Pattern, ender: re.Pattern, new_ender: str) -> str:
-    """`re.sub(rf"({opener}[\\s\\S]*?){ender}", rf"\\1{new_ender}", body)` without the
-    rescan-to-EOF from every opener when no ender follows."""
-    out: List[str] = []
-    i = 0
-    while True:
-        o = opener.search(body, i)
-        if not o:
-            break
-        e = ender.search(body, o.end())
-        if not e:
-            break
-        out.append(body[i : e.start()])
-        out.append(new_ender)
-        i = e.end()
-    out.append(body[i:])
-    return "".join(out)
+    """`re.sub(rf"({opener}[\\s\\S]*?){ender}", rf"\\1{new_ender}", body)`, linear."""
+    return sub_blocks(body, opener, ender, lambda o, mid, _e: o.group(0) + mid + new_ender)
+
+
+def _braces_to_endfunction(body: str) -> str:
+    """C-style `function new(...) { ... }` / `function void f(...) { ... }` → SV."""
+    body = sub_blocks(
+        body,
+        _C_NEW_OPEN,
+        _C_CLOSE,
+        lambda o, mid, _c: f"function {o.group(1)}({o.group(2)});\n{mid}\nendfunction",
+    )
+    return sub_blocks(
+        body,
+        _C_VOID_OPEN,
+        _C_CLOSE,
+        lambda o, mid, _c: f"function void {o.group(1)}({o.group(2)});\n{mid}\nendfunction",
+    )
 
 
 def repair_layered_sv_syntax(body: str) -> str:
@@ -671,19 +678,7 @@ def repair_layered_sv_syntax(body: str) -> str:
     body = _swap_ender(body, _TASK_OPEN, _ENDFUNCTION, "endtask")
     body = _swap_ender(body, _FUNCTION_OPEN, _ENDTASK, "endfunction")
 
-    # C-style braces on function/task → SV begin/end style
-    body = re.sub(
-        r"function\s+(new)\s*\(([^()]*)\)\s*\{([\s\S]*?)\}",
-        r"function \1(\2);\n\3\nendfunction",
-        body,
-        flags=re.I,
-    )
-    body = re.sub(
-        r"function\s+void\s+(\w+)\s*\(([^()]*)\)\s*\{([\s\S]*?)\}",
-        r"function void \1(\2);\n\3\nendfunction",
-        body,
-        flags=re.I,
-    )
+    body = _braces_to_endfunction(body)
 
     # Shared mailbox new(): a=b=c=new() → three independent mailboxes
     body = re.sub(

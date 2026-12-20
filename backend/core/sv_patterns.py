@@ -6,7 +6,7 @@ identifier wildcards are bounded and multi-line searches use plain scans.
 from __future__ import annotations
 
 import re
-from typing import Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple
 
 IDENT_MAX = 64
 
@@ -31,6 +31,43 @@ CIRCULAR_GOLDEN = re.compile(
     rf"(?!(?:exp|expected|golden)){ident_with('(?:count|q|data_out|rd_data)')}\s*\+",
     re.I,
 )
+
+def iter_blocks(
+    text: str, opener: re.Pattern, closer: re.Pattern
+) -> Iterator[Tuple[re.Match, re.Match]]:
+    """(open, close) for each `re.finditer(opener + r"[\\s\\S]*?" + closer)` match.
+
+    The combined regex rescans to EOF from every opener once no closer follows;
+    here the first such opener ends the scan, since no later one can match.
+    """
+    i = 0
+    while True:
+        o = opener.search(text, i)
+        if not o:
+            return
+        c = closer.search(text, o.end())
+        if not c:
+            return
+        yield o, c
+        i = c.end()
+
+
+def sub_blocks(
+    text: str,
+    opener: re.Pattern,
+    closer: re.Pattern,
+    repl: Callable[[re.Match, str, re.Match], str],
+) -> str:
+    """`re.sub` form of `iter_blocks`; `repl(open, body, close)` gives the replacement."""
+    out: List[str] = []
+    i = 0
+    for o, c in iter_blocks(text, opener, closer):
+        out.append(text[i : o.start()])
+        out.append(repl(o, text[o.end() : c.start()], c))
+        i = c.end()
+    out.append(text[i:])
+    return "".join(out)
+
 
 _INITIAL_BEGIN = re.compile(r"initial\s+begin", re.I)
 _FOR_OPEN = re.compile(r"for\s*\(", re.I)

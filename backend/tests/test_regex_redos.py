@@ -73,6 +73,13 @@ ATTACKS = [
     ("", "interface i "),
     ("", "initial begin "),
     ("", "/* "),
+    ("", "module m ("),
+    ("", "module m #("),
+    ("module m #(", ") ("),
+    ("", "function new() { "),
+    ("", "function void f() { "),
+    ("", "function void build_phase(); "),
+    ("", "function write(); "),
 ]
 
 # Guards that make the lint/repair passes reach their regexes.

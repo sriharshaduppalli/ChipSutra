@@ -41,7 +41,7 @@ sent back in review.
 |---|---|
 | SV identifier, file basename | `core.names`: `sv_ident`, `safe_basename`, `safe_source_name` |
 | Port widths, names, declarations, comment stripping | `core.sv`: `width_bits`, `port_bits`, `sv_type`, `sv_field`, `raw_decl`, `port_names`, `module_port_names`, `strip_sv_comments`, `sub_block_comments` |
-| Lint patterns: scoreboard class, circular golden, identifier containing a word, reset prologue | `core.sv_patterns`: `SCOREBOARD_CLASS`, `CIRCULAR_GOLDEN`, `ident_with`, `initial_prologue` |
+| Lint patterns: scoreboard class, circular golden, identifier containing a word, reset prologue | `core.sv_patterns`: `SCOREBOARD_CLASS`, `CIRCULAR_GOLDEN`, `ident_with`, `initial_prologue`, `iter_blocks` / `sub_blocks` (opener … closer) |
 | Tolerant int / SV literal parsing | `core.numbers.as_int` |
 | Layered Pure SV generator / test classes | `tb_sv_sections` |
 | Run an EDA tool from an API route | `server._ToolRun` (sandboxed, timeout, SSE log) inside `server._eda_stream` (compute slot) |
@@ -63,7 +63,8 @@ time. CodeQL (`py/redos`, `py/polynomial-redos`) checks this on every PR, and
 | `\w*word\w*` | `core.sv_patterns.ident_with("word")` |
 | `^\s*` with `re.M` (spans blank lines) | `^[^\S\n]*` |
 | Unanchored leading `[ \t]*` or `\w+` | a bounded `[ \t]{0,64}`, or start the pattern at a literal |
-| `open[^)]*` / `open[\s\S]*?close` with many unclosed openers | `[^()]*`, a bounded `{0,N}` window, or a `str.find` scan |
+| `open[^)]*` | `[^()]*` or a bounded `{0,N}` window |
+| `open[\s\S]*?close` (rescans to EOF from every unclosed opener) | `core.sv_patterns.iter_blocks` / `sub_blocks` |
 
 When replacing a regex, add a case to `backend/tests/test_regex_equivalence.py` that compares the old
 pattern with the new code.

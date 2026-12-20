@@ -28,7 +28,8 @@ All notable changes to ChipSutra are recorded here. Format follows
 ### Security
 - Linters and parsers that read user-supplied SV, specs, prompts and diffs no longer backtrack
   super-linearly (CodeQL `py/redos` and `py/polynomial-redos`, 68 alerts, one of them exponential).
-  Crafted 20 kB inputs that took 1.5 to 6 s per call now take about 20 ms. Covered by
+  Crafted 20 kB inputs that took 1.5 to 6 s per call now take about 20 ms, and `opener … closer`
+  blocks (module headers, `build_phase`, `write`, C-style braces) are scanned in one pass. Covered by
   `test_regex_redos.py` (timing) and `test_regex_equivalence.py`, which checks each rewrite against
   the original regex on random inputs. All generated outputs are unchanged (snapshot pin). The only
   differences in what gets matched are on extreme input, from deliberate bounds:

@@ -4,8 +4,8 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from core.sv import port_bits, range_bits
-from core.sv_patterns import SCOREBOARD_CLASS, ident_with
+from core.sv import port_bits, range_bits, sub_block_comments
+from core.sv_patterns import SCOREBOARD_CLASS, ident_with, iter_blocks
 
 _FAKE_PUT = re.compile(r"\.\s*put\s*\(", re.I)
 _FAKE_CONFIGURE_VIF = re.compile(r"\.\s*configure\s*\(\s*vif\s*\)", re.I)
@@ -27,10 +27,11 @@ _UVM_OBJECT_BASES = re.compile(
     r"uvm_(?:object|sequence_item|sequence)\b",
     re.I,
 )
-_BUILD_PHASE = re.compile(
-    r"function\s+void\s+build_phase\s*\([^()]*\)\s*;([\s\S]*?)\bendfunction\b",
-    re.I,
-)
+_BUILD_PHASE_OPEN = re.compile(r"function\s+void\s+build_phase\s*\([^()]*\)\s*;", re.I)
+_WRITE_OPEN = re.compile(r"function\s+(?:void\s+)?write\s*\([^()]*\)\s*;", re.I)
+_VOID_WRITE_OPEN = re.compile(r"function\s+void\s+write\s*\([^()]*\)\s*;", re.I)
+_ENDFUNCTION = re.compile(r"\bendfunction\b", re.I)
+_ENDFUNCTION_ANY = re.compile(r"endfunction", re.I)
 _IF_LOGIC_DECL = re.compile(
     r"\b(?:logic|wire|bit|reg)\s+(?:(?:signed|unsigned)\s+)?(?:(\[[^\]]+\])\s+)?([^;]+);",
     re.I,
@@ -162,8 +163,8 @@ def lint_uvm_tb(
                 issues.append("uvm_missing_object_utils")
 
         # TLM .connect only belongs in connect_phase (not build_phase)
-        for m in _BUILD_PHASE.finditer(sv):
-            if re.search(r"\.\s*connect\s*\(", m.group(1)):
+        for o, c in iter_blocks(sv, _BUILD_PHASE_OPEN, _ENDFUNCTION):
+            if re.search(r"\.\s*connect\s*\(", sv[o.end() : c.start()]):
                 issues.append("uvm_connect_in_build")
                 break
 
@@ -226,13 +227,9 @@ def lint_uvm_tb(
             issues.append("uvm_generic_seq_new")
 
         # Scoreboard write() is a function — time controls are a Pure SV run() leak
-        for wm in re.finditer(
-            r"function\s+(?:void\s+)?write\s*\([^()]*\)\s*;([\s\S]*?)endfunction",
-            sv,
-            re.I,
-        ):
-            wbody = re.sub(r"//[^\n]*", "", wm.group(1))
-            wbody = re.sub(r"/\*[\s\S]*?\*/", "", wbody)
+        for o, c in iter_blocks(sv, _WRITE_OPEN, _ENDFUNCTION_ANY):
+            wbody = re.sub(r"//[^\n]*", "", sv[o.end() : c.start()])
+            wbody = sub_block_comments(wbody, lambda _c: "")
             if re.search(
                 r"@\s*\(?\s*(?:posedge|negedge)|(?<![\w`])#\s*\d+",
                 wbody,
@@ -275,13 +272,9 @@ def lint_uvm_tb(
                 ):
                     issues.append("uvm_missing_analysis_imp")
             # Empty / placeholder golden — not a real checker
-            write_m = re.search(
-                r"function\s+void\s+write\s*\([^()]*\)\s*;([\s\S]*?)\bendfunction\b",
-                sb_body,
-                re.I,
-            )
+            write_m = next(iter_blocks(sb_body, _VOID_WRITE_OPEN, _ENDFUNCTION), None)
             if write_m:
-                wbody = write_m.group(1)
+                wbody = sb_body[write_m[0].end() : write_m[1].start()]
                 placeholder = bool(
                     re.search(
                         r"predict/check goes here|Independent predict",
