@@ -12,6 +12,8 @@ import json as _json
 from typing import AsyncIterator, List, Optional
 import httpx
 
+from core.errors import public_error
+
 logger = logging.getLogger("chipsutra.llm")
 
 # --- Feature detection ---
@@ -127,7 +129,7 @@ def ollama_status() -> dict:
         if not out["ready"] and names:
             out["installed"] = names[:8]
     except Exception as e:
-        out["error"] = str(e)[:240]
+        out["error"] = public_error(e, "Ollama status")
     nt = ollama_runtime_options()
     if "num_thread" in nt:
         out["num_thread"] = nt["num_thread"]

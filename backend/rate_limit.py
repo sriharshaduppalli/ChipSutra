@@ -16,6 +16,8 @@ import threading
 import time
 from typing import Dict, List, Optional
 
+from core.errors import log_exception
+
 try:  # fastapi is a hard dependency of the server, but keep this module importable standalone
     from fastapi import HTTPException
 except Exception:  # pragma: no cover - only hit in a stripped environment
@@ -69,7 +71,7 @@ def redis_client():
     except ImportError:
         _note = "redis package not installed; using in-memory limiter"
     except Exception as e:
-        _note = f"redis unreachable ({e}); using in-memory limiter"
+        _note = f"redis unreachable (log ref {log_exception(e, 'Redis connect')}); using in-memory limiter"
     return _redis
 
 
@@ -162,7 +164,10 @@ def check_rate_limit(key: str, max_calls: int = 10, window_s: float = 60.0) -> d
         try:
             return _check_redis(client, key, max_calls, window_s)
         except Exception as e:
-            _note = f"redis call failed ({e}); fell back to in-memory limiter"
+            _note = (
+                f"redis call failed (log ref {log_exception(e, 'Redis call')}); "
+                "fell back to in-memory limiter"
+            )
             _redis = None
             _redis_healthy = False
             result = _check_memory(key, max_calls, window_s)

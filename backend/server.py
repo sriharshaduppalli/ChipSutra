@@ -27,7 +27,7 @@ from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 
-from core.errors import public_error
+from core.errors import PublicError, public_error
 
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
 from eda_exec import sandboxed_exec
@@ -2507,11 +2507,11 @@ async def generate_stream(
                     final = skeleton_sv
                     engine_tag = "skeleton_fallback"
                     learning["checker_source"] = "x_check_only"
-                    learning["fill_rejected"] = str(rej)[:200]
+                    learning["fill_rejected"] = rej.public[:200]
                     yield _sse({
                         "type": "progress",
                         "stage": "skeleton",
-                        "message": f"Spec checker rejected ({rej}); using X-check skeleton.",
+                        "message": f"Spec checker rejected ({rej.public}); using X-check skeleton.",
                     })
                 raw = final
             elif scaffold_fill and parsed_modules:
@@ -2589,12 +2589,12 @@ async def generate_stream(
                     final = skeleton_sv
                     engine_tag = "skeleton_fallback"
                     learning["checker_source"] = "x_check_only"
-                    learning["fill_rejected"] = str(rej)[:200]
+                    learning["fill_rejected"] = rej.public[:200]
                     yield _sse({
                         "type": "progress",
                         "stage": "skeleton",
                         "message": (
-                            f"Model scoreboard rejected ({rej}); using X-check skeleton."
+                            f"Model scoreboard rejected ({rej.public}); using X-check skeleton."
                         ),
                     })
                 raw = final
@@ -4739,7 +4739,7 @@ def _generation_error(exc: BaseException) -> str:
     return public_error(exc, "Generation", log=logger)
 
 
-class RunInputError(RuntimeError):
+class RunInputError(PublicError, RuntimeError):
     """An EDA run failed for a reason ChipSutra wrote itself (missing files, no top). Safe to show."""
 
 
@@ -4749,8 +4749,8 @@ def _client_error(exc: BaseException, ctx: str) -> str:
     Authored `RunInputError` text is shown as is. Other exceptions are logged
     server-side and the client gets a generic note with the log reference.
     """
-    if isinstance(exc, RunInputError):
-        return f"{ctx}: {exc}"
+    if isinstance(exc, PublicError):
+        return f"{ctx}: {exc.public}"
     return public_error(exc, ctx, log=logger)
 
 
@@ -6948,8 +6948,8 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                         written_paths.append(p)
                     try:
                         cmd = build_make_cmd(inp.sim or "verilator")
-                    except RuntimeError as e:
-                        raise RunInputError(str(e))
+                    except RuntimeError:
+                        raise RunInputError("make not found on PATH (cocotb needs GNU make)") from None
                     manifest = build_manifest(
                         engine="cocotb",
                         mode="make",

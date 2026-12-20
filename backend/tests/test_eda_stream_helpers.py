@@ -117,6 +117,14 @@ def test_client_error_never_echoes_unexpected_detail(monkeypatch, caplog, public
     assert any(ref in r.getMessage() and r.exc_info for r in caplog.records)
 
 
+def test_authored_errors_carry_their_public_text():
+    from tb_model_fill import ScoreboardFillError
+
+    rej = ScoreboardFillError("predict() is empty")
+    assert rej.public == str(rej) == "predict() is empty" and isinstance(rej, ValueError)
+    assert server._client_error(rej, "[fill]") == "[fill]: predict() is empty"
+
+
 def test_generation_error_names_timeouts_and_hides_the_rest():
     assert "timed out" in server._generation_error(asyncio.TimeoutError())
     out = server._generation_error(RuntimeError("connect to 10.0.0.5:27017 refused"))

@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.errors import public_error
+
 
 def looks_like_tb(filename: str) -> bool:
     low = (filename or "").lower()
@@ -164,7 +166,7 @@ def run_verible_lint(
                 timeout=timeout_s,
             )
         except Exception as e:
-            return {"status": "error", "ok": False, "note": str(e)[:200], "log": ""}
+            return {"status": "error", "ok": False, "note": public_error(e, "Lab flow tool"), "log": ""}
         log = ((p.stdout or "") + "\n" + (p.stderr or "")).strip()
         ok = p.returncode == 0
         return {
