@@ -30,7 +30,7 @@ from urllib.parse import urlparse
 HERE = Path(__file__).resolve().parent
 EXCLUDE = {"README.md", "build_site.py", "make_og.py"}
 
-# Static client-side routes of the portal (frontend/src/App.js). Each gets its own
+# Static client-side routes of the portal (frontend/src/App.jsx). Each gets its own
 # index.html so GitHub Pages serves the SPA instead of the site 404.
 PORTAL_ROUTES = [
     "login", "signup", "docs", "app", "app/projects", "app/coverage",
@@ -73,7 +73,7 @@ def check(out: Path, site_url: str) -> list[str]:
     for html in out.rglob("*.html"):
         rel = html.relative_to(out)
         if rel.parts and rel.parts[0] == "portal":
-            continue  # built by CRA; not ours to lint
+            continue  # built by Vite; not ours to lint
         text = html.read_text(encoding="utf-8")
         if PLACEHOLDER.search(text) or "<!--app-->" in text or "<!--noapp-->" in text:
             problems.append(f"{rel}: unresolved template placeholder")
