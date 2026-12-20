@@ -107,6 +107,10 @@ async def run_closed_loop(
     profile: str = "readiness",
     reproduce_command: Optional[List[str]] = None,
     coverage: bool = False,
+    project_id: str = "",
+    generation_id: Optional[str] = None,
+    formal: Optional[Dict[str, Any]] = None,
+    sva_source: str = "",
 ) -> ClosedLoopResult:
     """Sim-run gate with bounded repair, then mutation + evidence on PASS."""
     verify = verify_fn or verify_testbench
@@ -311,6 +315,47 @@ async def run_closed_loop(
         elif (mut_compact or {}).get("skipped"):
             events.append(_progress("mutation", "Mutation skipped"))
 
+    formal_doc = formal
+    sva_art_body = sva_source or ""
+    if (
+        formal_doc is None
+        and verify_fn is None
+        and sim_pass
+        and has_v
+        and env_enabled("CHIPSUTRA_AUTO_FORMAL", "auto", tool_present=has_v)
+    ):
+        try:
+            import asyncio as _aio
+            from formal_verify import run_formal_verification
+
+            events.append(_progress("formal", "Auto-formal SVA verification…"))
+            fres = await _aio.to_thread(
+                run_formal_verification,
+                rtl_sources,
+                top_module=dut_name or None,
+                tb_sources=[(tb_name or "dut_tb.sv", tb)] if (tb or "").strip() else None,
+                seeds=(1,),
+            )
+            formal_doc = fres.get("signoff_formal")
+            sva_art_body = fres.get("sva") or ""
+            learning["formal_verify"] = {
+                "ok": fres.get("ok"),
+                "status": fres.get("status"),
+                "engine": fres.get("engine"),
+                "proof_kind": fres.get("proof_kind"),
+                "property_count": len(fres.get("properties") or []),
+                "failed_properties": fres.get("failed_properties") or [],
+            }
+            events.append(
+                _progress(
+                    "formal",
+                    f"Auto-formal {str(fres.get('status') or 'done').upper()} via {fres.get('engine')} "
+                    f"({len(fres.get('properties') or [])} properties)",
+                )
+            )
+        except Exception as exc:
+            learning["formal_verify_error"] = public_error(exc, "Auto-formal SVA run")
+
     evidence = evidence_document(
         dut_name=dut_name or "dut",
         protocol=proto,
@@ -339,7 +384,11 @@ async def run_closed_loop(
             arts["rtl"] = rtl_arts
         if (tb or "").strip():
             arts["tb"] = [artifact_entry(tb_name or "dut_tb.sv", tb)]
+        if sva_art_body.strip():
+            arts["sva"] = [artifact_entry(f"{dut_name or 'dut'}_sva.sv", sva_art_body)]
         learning["signoff_record"] = build_record(
+            project_id=project_id,
+            generation_id=generation_id,
             dut_name=dut_name or "dut",
             top_module=dut_name or None,
             level=level,
@@ -359,6 +408,7 @@ async def run_closed_loop(
             sim_log=(vrun.get("sim_log") or ""),
             mutation=mut_compact,
             coverage=(vrun.get("coverage") if coverage else None),
+            formal=formal_doc,
             reproduce_command=reproduce_command,
         )
     except Exception as exc:  # evidence must never break generation

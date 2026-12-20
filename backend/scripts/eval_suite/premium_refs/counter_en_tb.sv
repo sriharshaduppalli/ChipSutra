@@ -21,7 +21,7 @@ module counter_en_tb;
     int i, errors;
     $dumpfile("counter_en_tb.vcd"); $dumpvars(0, counter_en_tb);
     errors = 0; clk = 0; rst_n = 0; enable = 0;
-    repeat (4) @(posedge clk); rst_n = 1; @(posedge clk);
+    repeat (4) @(posedge clk); rst_n = 1; @(posedge clk); #1;
     for (i = 0; i < 32; i++) begin
       assert(txn.randomize()) else $fatal(1, "randomize failed");
       enable = txn.enable; @(posedge clk); #1;

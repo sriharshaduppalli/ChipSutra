@@ -1,5 +1,16 @@
-// ChipSutra Pure SV class TB for mux (combo-safe; avoids VIF converge bugs)
+// ChipSutra Pure SV layered class TB for mux_4to1 (combo-safe; no VIF handles)
+// Components: interface, generator, driver, monitor, scoreboard, env, test + covergroup
 `timescale 1ns / 1ps
+
+interface mux_4to1_if;
+  logic [1:0] sel;
+  logic       d0;
+  logic       d1;
+  logic       d2;
+  logic       d3;
+  logic       y;
+endinterface
+
 class mux_4to1_txn;
   rand bit [1:0] sel;
   rand bit d0;
@@ -11,7 +22,87 @@ class mux_4to1_txn;
   }
 endclass
 
+class mux_4to1_mon_pkt;
+  logic [1:0] sel;
+  logic       d0;
+  logic       d1;
+  logic       d2;
+  logic       d3;
+  logic       y;
+endclass
+
+class mux_4to1_generator;
+  mailbox #(mux_4to1_txn) gen2drv;
+  int n_txns;
+  function new(mailbox #(mux_4to1_txn) mb, int n);
+    gen2drv = mb;
+    n_txns = n;
+  endfunction
+  task run();
+    mux_4to1_txn t;
+    repeat (n_txns) begin
+      t = new();
+      assert(t.randomize()) else $fatal(1, "mux randomize failed");
+      gen2drv.put(t);
+    end
+  endtask
+endclass
+
+class mux_4to1_driver;
+  mailbox #(mux_4to1_txn) gen2drv;
+  mailbox #(mux_4to1_txn) drv2sb;
+  function new(mailbox #(mux_4to1_txn) gen2drv, mailbox #(mux_4to1_txn) drv2sb);
+    this.gen2drv = gen2drv;
+    this.drv2sb = drv2sb;
+  endfunction
+  task run(int n);
+    mux_4to1_txn t;
+    repeat (n) begin
+      gen2drv.get(t);
+      mux_4to1_tb.vif.sel = t.sel;
+      mux_4to1_tb.vif.d0  = t.d0;
+      mux_4to1_tb.vif.d1  = t.d1;
+      mux_4to1_tb.vif.d2  = t.d2;
+      mux_4to1_tb.vif.d3  = t.d3;
+      drv2sb.put(t);
+      @(posedge mux_4to1_tb.clk);
+    end
+  endtask
+endclass
+
+class mux_4to1_monitor;
+  mailbox #(mux_4to1_mon_pkt) mon2sb;
+  function new(mailbox #(mux_4to1_mon_pkt) mb);
+    mon2sb = mb;
+  endfunction
+  task run(int n);
+    mux_4to1_mon_pkt p;
+    repeat (n) begin
+      @(posedge mux_4to1_tb.clk);
+      #1;
+      p = new();
+      p.sel = mux_4to1_tb.vif.sel;
+      p.d0  = mux_4to1_tb.vif.d0;
+      p.d1  = mux_4to1_tb.vif.d1;
+      p.d2  = mux_4to1_tb.vif.d2;
+      p.d3  = mux_4to1_tb.vif.d3;
+      p.y   = mux_4to1_tb.vif.y;
+      mon2sb.put(p);
+    end
+  endtask
+endclass
+
 class mux_4to1_scoreboard;
+  mailbox #(mux_4to1_txn) drv2sb;
+  mailbox #(mux_4to1_mon_pkt) mon2sb;
+  int errors;
+  function new();
+    errors = 0;
+  endfunction
+  function void connect(mailbox #(mux_4to1_txn) d2s, mailbox #(mux_4to1_mon_pkt) m2s);
+    drv2sb = d2s;
+    mon2sb = m2s;
+  endfunction
   function bit check(logic [1:0] sel, logic d0, logic d1, logic d2, logic d3, logic y);
     logic exp;
     case (sel)
@@ -23,53 +114,99 @@ class mux_4to1_scoreboard;
     endcase
     return (y === exp);
   endfunction
+  task run(int n);
+    mux_4to1_txn t;
+    mux_4to1_mon_pkt p;
+    repeat (n) begin
+      drv2sb.get(t);
+      mon2sb.get(p);
+      if (!check(p.sel, p.d0, p.d1, p.d2, p.d3, p.y)) begin
+        $error("[%0t] mux_4to1 mismatch sel=%0d y=%b", $time, p.sel, p.y);
+        errors++;
+      end
+    end
+  endtask
+endclass
+
+class mux_4to1_env;
+  mailbox #(mux_4to1_txn) gen2drv;
+  mailbox #(mux_4to1_txn) drv2sb;
+  mailbox #(mux_4to1_mon_pkt) mon2sb;
+  mux_4to1_generator gen;
+  mux_4to1_driver drv;
+  mux_4to1_monitor mon;
+  mux_4to1_scoreboard sb;
+  function void build(int n);
+    gen2drv = new();
+    drv2sb = new();
+    mon2sb = new();
+    gen = new(gen2drv, n);
+    drv = new(gen2drv, drv2sb);
+    mon = new(mon2sb);
+    sb = new();
+    sb.connect(drv2sb, mon2sb);
+  endfunction
+  task run(int n);
+    fork
+      gen.run();
+      drv.run(n);
+      mon.run(n);
+      sb.run(n);
+    join
+  endtask
+  function void report();
+    if (sb.errors == 0)
+      $display("PASS: mux_4to1_tb mux class SV OK");
+    else
+      $display("FAIL: mux_4to1_tb - %0d error(s)", sb.errors);
+  endfunction
+endclass
+
+class mux_4to1_test;
+  mux_4to1_env env;
+  function new();
+    env = new();
+  endfunction
+  task run(int n = 32);
+    env.build(n);
+    env.run(n);
+    env.report();
+  endtask
 endclass
 
 module mux_4to1_tb;
   logic clk;
-  logic [1:0] sel;
-  logic d0;
-  logic d1;
-  logic d2;
-  logic d3;
-  logic y;
+  mux_4to1_if vif();
 
   mux_4to1 dut (
-    .sel(sel),
-    .d0(d0),
-    .d1(d1),
-    .d2(d2),
-    .d3(d3),
-    .y(y)
+    .sel(vif.sel),
+    .d0(vif.d0),
+    .d1(vif.d1),
+    .d2(vif.d2),
+    .d3(vif.d3),
+    .y(vif.y)
   );
 
   always #5 clk = ~clk;
 
+`ifndef VERILATOR
+  covergroup cg_mux @(posedge clk);
+    cp_sel: coverpoint vif.sel { bins s[] = {[0:3]}; }
+    cp_y:   coverpoint vif.y;
+    cx_sel_y: cross cp_sel, cp_y;
+  endgroup
+  cg_mux cg = new();
+`endif
+
   initial begin
-    automatic mux_4to1_txn t = new();
-    automatic mux_4to1_scoreboard sb = new();
-    int i, errors;
+    mux_4to1_test t;
     $dumpfile("mux_4to1_tb.vcd");
     $dumpvars(0, mux_4to1_tb);
-    errors = 0;
-    clk = 0;
-    sel = '0; d0 = '0; d1 = '0; d2 = '0; d3 = '0;
     void'($urandom(1));
-    for (i = 0; i < 32; i++) begin
-      assert(t.randomize()) else $fatal(1, "randomize failed");
-      sel = t.sel;
-      d0 = t.d0;
-      d1 = t.d1;
-      d2 = t.d2;
-      d3 = t.d3;
-      @(posedge clk);
-      #1;
-      if (!sb.check(sel, d0, d1, d2, d3, y)) errors++;
-    end
-    if (errors == 0)
-      $display("PASS: mux_4to1_tb mux class SV OK");
-    else
-      $display("FAIL: mux_4to1_tb - %0d error(s)", errors);
+    clk = 0;
+    vif.sel = '0; vif.d0 = '0; vif.d1 = '0; vif.d2 = '0; vif.d3 = '0;
+    t = new();
+    t.run(32);
     $finish;
   end
 endmodule

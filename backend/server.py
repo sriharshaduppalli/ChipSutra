@@ -47,6 +47,7 @@ from coverage_merge import merge_summary_points
 from coverage_loop import rank_holes, build_closure_prompt, suggest_resim_plan, closure_status, render_hole_sequence
 from formal_parse import parse_sby_log, find_cex_vcds
 from formal_props import build_auto_formal, rtl_has_sva
+from formal_verify import enrich_sva_with_llm, run_formal_verification, select_formal_engine
 from cdc import analyze_rtl_texts
 from cdc_netlist import analyze_yosys_json, merge_cdc_results
 from cdc_deep import analyze_deep, merge_deep
@@ -114,6 +115,11 @@ from learning_loop import (
 from exemplar_memory import exemplar_prompt_block
 from evidence_pack import evidence_zip_bytes
 from signoff import build_signoff_board
+from signoff_autopilot import (
+    analyze_signoff_with_llm,
+    build_signoff_analysis,
+    run_auto_verify_pipeline,
+)
 import orgs as org_model
 from signoff_evidence import (
     aggregate_project_verdict,
@@ -3279,6 +3285,8 @@ async def generate_stream(
                                 # every record, which is the whole reason it
                                 # existed but never passed.
                                 coverage=_coverage_enabled(),
+                                project_id=inp.project_id,
+                                generation_id=gen_id,
                                 reproduce_command=[
                                     "verilator", "--binary", "--timing", "--assert",
                                     "--x-initial", "unique", "--top-module",
@@ -3649,17 +3657,347 @@ async def project_signoff(pid: str, user=Depends(get_current_user)):
     )
     board["project_id"] = pid
 
-    # Per-design records: only generations that reached a simulation run have one.
-    records = []
+    # Per-design records: keep the newest record per DUT so fixing & re-verifying
+    # a design supersedes its earlier failed draft while multi-DUT projects still
+    # evaluate every design ("worst design decides").
+    dedup_pairs = []
+    seen_duts = set()
     for g in gens:
         rec = await _generation_signoff_record(g)
-        if rec:
-            records.append(rec)
+        if not rec:
+            continue
+        dut_key = str(((rec.get("design") or {}).get("dut") or g.get("id") or "dut")).lower()
+        if dut_key in seen_duts:
+            continue
+        seen_duts.add(dut_key)
+        dedup_pairs.append((g, rec))
+
+    records = [rec for _g, rec in dedup_pairs]
     verdict = aggregate_project_verdict(records, board=board)
     verdict["project_id"] = pid
     verdict["readiness_score"] = board.get("score")
     verdict["not_vendor_signoff"] = True
+    verdict["records"] = [
+        {
+            "generation_id": g.get("id"),
+            "dut": (rec.get("design") or {}).get("dut"),
+            "record": rec,
+            "integrity": verify_record(rec),
+        }
+        for g, rec in dedup_pairs
+    ]
+    verdict["analysis"] = build_signoff_analysis(
+        verdict, records, formal_runs=formals, cdc_runs=cdcs
+    )
     return verdict
+
+
+async def _llm_complete_once(
+    prompt: str,
+    *,
+    system: str = "You are ChipSutra-VLSI, a principal SystemVerilog and formal verification engineer.",
+    provider: str = "ollama",
+    model: str = "",
+    tier: str = "7b",
+    module: str = "signoff",
+    num_predict: int = 512,
+) -> tuple[str, str]:
+    route = resolve_model(provider=provider or "ollama", requested_model=model or "", model_tier=tier)
+    prov = route.get("provider") or provider or "ollama"
+    mod = route.get("model") or model or "chipsutra-vlsi:7b"
+    chunks: List[str] = []
+    async for delta in llm_stream_chat(
+        provider=prov,
+        model=mod,
+        system=system,
+        user_text=prompt,
+        session_id=str(uuid.uuid4()),
+        num_predict=num_predict,
+        module=module,
+    ):
+        chunks.append(delta)
+    return "".join(chunks), mod
+
+
+class SignoffAnalyzeIn(BaseModel):
+    model_provider: str = "ollama"
+    model_name: str = ""
+    use_llm: bool = True
+
+
+@api.post("/projects/{pid}/signoff/analyze")
+async def project_signoff_analyze(
+    pid: str, inp: SignoffAnalyzeIn, user=Depends(get_current_user)
+):
+    """Run ChipSutra-VLSI DV Sign-Off Analyst over stamped project evidence."""
+    verdict = await project_signoff(pid, user=user)
+    records = [item["record"] for item in (verdict.get("records") or []) if item.get("record")]
+    formals = await db.formal_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(5)
+    cdcs = await db.cdc_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(5)
+
+    used_model = "deterministic"
+
+    async def _complete(p: str) -> str:
+        nonlocal used_model
+        txt, m = await _llm_complete_once(
+            p,
+            provider=inp.model_provider,
+            model=inp.model_name,
+            tier="7b",
+            module="signoff",
+            num_predict=420,
+        )
+        used_model = m
+        return txt
+
+    analysis = await analyze_signoff_with_llm(
+        verdict,
+        records,
+        formal_runs=formals,
+        cdc_runs=cdcs,
+        llm_complete=_complete if inp.use_llm else None,
+        model_name=inp.model_name or "chipsutra-vlsi",
+    )
+    if analysis.get("llm_review"):
+        analysis["llm_model"] = used_model
+    return analysis
+
+
+class AutoVerifyIn(BaseModel):
+    rtl_file_ids: List[str] = Field(default_factory=list)
+    spec: str = ""
+    profile: str = "readiness"
+    level: str = "block"
+    cycles: int = 48
+    seeds: List[int] = Field(default_factory=lambda: [1, 7])
+    use_llm: bool = True
+    model_provider: str = "ollama"
+    model_name: str = ""
+
+
+@api.post("/projects/{pid}/auto-verify/stream")
+async def project_auto_verify_stream(
+    pid: str, inp: AutoVerifyIn, user=Depends(get_current_user)
+):
+    """1-Click Auto-Verify SSE pipeline: Auto TB + Auto Formal SVA + Sim/Coverage/Mutation + CDC + Sign-Off Stamp."""
+    await require_project(pid, user["id"], "editor", api_key=user.get("_api_key"))
+
+    query: Dict[str, Any] = {"project_id": pid, "is_deleted": {"$ne": True}}
+    if inp.rtl_file_ids:
+        query["id"] = {"$in": inp.rtl_file_ids[:20]}
+    else:
+        query["kind"] = "rtl"
+
+    fdocs = await db.files.find(query, {"_id": 0}).to_list(20)
+    if not fdocs and not inp.rtl_file_ids:
+        # Fallback: pick any .sv/.v file that does not look like a testbench or SVA file
+        all_docs = await db.files.find({"project_id": pid, "is_deleted": {"$ne": True}}, {"_id": 0}).to_list(30)
+        fdocs = [
+            f
+            for f in all_docs
+            if str(f.get("original_filename") or "").lower().endswith((".sv", ".v"))
+            and not str(f.get("original_filename") or "").lower().endswith(("_tb.sv", "_tb.v", "_sva.sv", "_formal.sv"))
+        ]
+    rtl_sources: list[tuple[str, str]] = []
+    used_file_ids: List[str] = []
+    for f in fdocs:
+        txt = _get_file_text(f)
+        if (txt or "").strip():
+            rtl_sources.append((f.get("original_filename") or f["id"], txt))
+            if f.get("id"):
+                used_file_ids.append(f["id"])
+
+    if not rtl_sources:
+        raise HTTPException(400, "No readable RTL files found in this project. Upload or create an RTL file first.")
+
+    route = resolve_model(
+        provider=inp.model_provider or "ollama",
+        requested_model=inp.model_name or "",
+        model_tier="7b",
+    )
+    resolved_provider = route.get("provider") or inp.model_provider or "ollama"
+    resolved_model = route.get("model") or inp.model_name or "chipsutra-vlsi:7b"
+    gen_id = str(uuid.uuid4())
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    await db.generations.insert_one(
+        {
+            "id": gen_id,
+            "project_id": pid,
+            "user_id": user["id"],
+            "module": "testbench",
+            "provider": resolved_provider,
+            "model": resolved_model,
+            "prompt": inp.spec or "[1-Click Auto-Verify]",
+            "file_ids": used_file_ids,
+            "output": "",
+            "status": "streaming",
+            "engine": "auto_verify",
+            "created_at": now_iso,
+        }
+    )
+
+    async def _fill_cb(prompt_txt: str) -> str:
+        txt, _ = await _llm_complete_once(
+            prompt_txt,
+            system="You are a VLSI verification engineer. Output only the two SystemVerilog functions requested, nothing else.",
+            provider=resolved_provider,
+            model=resolved_model,
+            module="testbench",
+            num_predict=320,
+        )
+        return txt
+
+    async def _sva_cb(prompt_txt: str) -> str:
+        txt, _ = await _llm_complete_once(
+            prompt_txt,
+            provider=resolved_provider,
+            model=resolved_model,
+            module="formal_hints",
+            num_predict=700,
+        )
+        return txt
+
+    async def _review_cb(prompt_txt: str) -> str:
+        txt, _ = await _llm_complete_once(
+            prompt_txt,
+            provider=resolved_provider,
+            model=resolved_model,
+            module="signoff",
+            num_predict=420,
+        )
+        return txt
+
+    async def evgen():
+        yield _sse({"type": "meta", "generation_id": gen_id, "model": resolved_model, "provider": resolved_provider})
+        final_res: Optional[Dict[str, Any]] = None
+        try:
+            async for ev in run_auto_verify_pipeline(
+                project_id=pid,
+                generation_id=gen_id,
+                rtl_sources=rtl_sources,
+                spec_text=inp.spec or "",
+                profile=inp.profile or "readiness",
+                level=inp.level or "block",
+                seeds=inp.seeds or [1, 7],
+                cycles=max(16, min(int(inp.cycles or 48), 256)),
+                use_llm=bool(inp.use_llm),
+                llm_fill_complete=_fill_cb if inp.use_llm else None,
+                llm_sva_complete=_sva_cb if inp.use_llm else None,
+                llm_review_complete=_review_cb if inp.use_llm else None,
+                model_label=resolved_model,
+            ):
+                if ev.get("type") == "pipeline_result":
+                    final_res = ev
+                else:
+                    yield _sse(ev)
+
+            if not final_res:
+                await db.generations.update_one(
+                    {"id": gen_id},
+                    {"$set": {"status": "error", "completed_at": datetime.now(timezone.utc).isoformat()}},
+                )
+                yield _sse({"type": "done", "status": "error", "generation_id": gen_id})
+                return
+
+            dut_name = final_res.get("dut_name") or "dut"
+            tb_sv = final_res.get("tb_sv") or ""
+            sva_sv = final_res.get("sva_sv") or ""
+            fres = final_res.get("formal_result") or {}
+            cdc_res = final_res.get("cdc_result") or {}
+            learning = dict(final_res.get("learning") or {})
+            signoff_rec = final_res.get("signoff_record")
+            analysis = final_res.get("analysis") or {}
+
+            saved_tb = await _persist_generation_output(
+                project_id=pid,
+                module="testbench",
+                content=tb_sv,
+                dut_name=dut_name,
+                methodology="class_sv",
+            )
+            saved_sva = None
+            if sva_sv.strip():
+                saved_sva = await _persist_generation_output(
+                    project_id=pid,
+                    module="formal_hints",
+                    content=sva_sv,
+                    dut_name=dut_name,
+                )
+            if saved_tb:
+                learning["saved_file"] = {
+                    "id": saved_tb.get("id"),
+                    "name": saved_tb.get("original_filename"),
+                    "kind": saved_tb.get("kind"),
+                }
+
+            formal_id = str(uuid.uuid4())
+            await db.formal_runs.insert_one(
+                {
+                    "id": formal_id,
+                    "project_id": pid,
+                    "user_id": user["id"],
+                    "engine": fres.get("engine") or "static_sva",
+                    "status": "done" if fres.get("ok") else "error",
+                    "mode": "bmc",
+                    "depth": fres.get("depth") or 20,
+                    "properties": fres.get("properties") or [],
+                    "manifest": fres.get("manifest"),
+                    "log": fres.get("log") or "",
+                    "created_at": now_iso,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            await db.cdc_runs.insert_one(
+                {
+                    "id": str(uuid.uuid4()),
+                    "project_id": pid,
+                    "user_id": user["id"],
+                    "engine": "deep",
+                    "status": "done",
+                    "summary": cdc_res.get("summary") or {},
+                    "heuristic": cdc_res.get("heuristic"),
+                    "created_at": now_iso,
+                }
+            )
+            await db.generations.update_one(
+                {"id": gen_id},
+                {
+                    "$set": {
+                        "output": tb_sv,
+                        "status": "done",
+                        "engine": final_res.get("tb_engine") or "auto_verify",
+                        "claim": learning.get("claim"),
+                        "learning": learning,
+                        "completed_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                },
+            )
+            yield _sse(
+                {
+                    "type": "done",
+                    "status": "done",
+                    "generation_id": gen_id,
+                    "formal_id": formal_id,
+                    "dut": dut_name,
+                    "saved_tb": {"id": saved_tb.get("id"), "name": saved_tb.get("original_filename")} if saved_tb else None,
+                    "saved_sva": {"id": saved_sva.get("id"), "name": saved_sva.get("original_filename")} if saved_sva else None,
+                    "record_id": (signoff_rec or {}).get("record_id"),
+                    "decision": ((signoff_rec or {}).get("decision") or {}).get("status"),
+                    "ready_to_sign": bool(analysis.get("ready_to_sign")),
+                    "analysis": analysis,
+                }
+            )
+        except Exception as exc:
+            err_msg = _client_error(exc, "Auto-Verify failed")
+            await db.generations.update_one(
+                {"id": gen_id},
+                {"$set": {"status": "error", "error": err_msg, "completed_at": datetime.now(timezone.utc).isoformat()}},
+            )
+            yield _sse({"type": "error", "stage": "auto_verify", "message": err_msg})
+            yield _sse({"type": "done", "status": "error", "generation_id": gen_id})
+
+    return StreamingResponse(evgen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @api.get("/projects/{pid}/signoff.zip")
@@ -6285,6 +6623,7 @@ class FormalIn(BaseModel):
     mode: str = "prove"  # prove | bmc
     auto_props: bool = True
     spec: str = ""
+    use_llm: bool = False
 
 @api.post("/formal/stream")
 async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
@@ -6296,30 +6635,76 @@ async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
     if not fdocs:
         raise HTTPException(400, "No readable RTL files")
 
+    fallback_eng = "verilator_sva" if verilator_bin() else "static_sva"
+    active_engine = "sby" if SBY_BIN else fallback_eng
     formal_id = str(uuid.uuid4())
     await db.formal_runs.insert_one({
         "id": formal_id, "project_id": inp.project_id, "user_id": user["id"],
-        "engine": "sby" if SBY_BIN else "mock",
+        "engine": active_engine,
         "status": "streaming", "mode": inp.mode, "depth": inp.depth,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
 
     async def evgen():
-        yield _sse({'type': 'meta', 'formal_id': formal_id, 'engine': 'sby' if SBY_BIN else 'mock'})
+        yield _sse({'type': 'meta', 'formal_id': formal_id, 'engine': active_engine})
         logs = []
         def log(line: str, lvl: str = "info"):
             logs.append(line)
             return _sse_log(line, lvl)
 
         if not SBY_BIN:
-            yield log("[mock] SymbiYosys not available — running LLM-only formal hint mode", "warn")
-            yield log("[mock] Parsing assertions ...")
-            await asyncio.sleep(0.3)
-            for f in fdocs:
-                yield log(f"[mock] scanning {f['original_filename']} for `assert`/`assume`/`cover` properties")
-                await asyncio.sleep(0.2)
-            yield log("[mock] No SAT solver invoked. Use the LLM Formal Suggestions module for property drafts.", "info")
-            status = "done"
+            try:
+                rtl_pairs = [
+                    (f.get("original_filename") or f["id"], _get_file_text(f))
+                    for f in fdocs
+                    if (_get_file_text(f) or "").strip()
+                ]
+                rtl_blob = "\n\n".join(t for _, t in rtl_pairs)
+                top = inp.top_module or (_extract_top_module(rtl_pairs[0][1]) if rtl_pairs else "dut") or "dut"
+                sva_override = None
+                if inp.use_llm and inp.auto_props and rtl_blob.strip():
+                    yield log("[auto-formal] Enriching SVA invariants via ChipSutra-VLSI LLM (zero-trust lint gated)…")
+                    async def _sva_llm(p: str) -> str:
+                        txt, _ = await _llm_complete_once(p, module="formal_hints", num_predict=700)
+                        return txt
+                    enriched = await enrich_sva_with_llm(
+                        rtl_text=rtl_blob, spec_text=inp.spec or "", dut=top, depth=inp.depth, llm_complete=_sva_llm
+                    )
+                    sva_override = enriched.get("sva")
+                    if enriched.get("llm_enriched"):
+                        yield log("[auto-formal] ✓ ChipSutra-VLSI LLM SVA passed zero-trust lint & elaboration", "success")
+
+                fres = await asyncio.to_thread(
+                    run_formal_verification,
+                    rtl_pairs,
+                    spec_text=inp.spec or "",
+                    top_module=top,
+                    mode=inp.mode,
+                    depth=inp.depth,
+                    auto_props=inp.auto_props,
+                    sva_override=sva_override,
+                )
+                for ln in (fres.get("log") or "").splitlines():
+                    lvl = "error" if ("FAIL" in ln or "%Error" in ln) else ("success" if "PASS" in ln else "info")
+                    yield log(ln, lvl)
+                props = fres.get("properties") or []
+                await db.formal_runs.update_one(
+                    {"id": formal_id},
+                    {"$set": {
+                        "engine": fres.get("engine") or active_engine,
+                        "properties": props,
+                        "manifest": fres.get("manifest"),
+                        "proof_kind": fres.get("proof_kind"),
+                    }},
+                )
+                if props:
+                    yield _sse({'type': 'properties', 'items': props})
+                if fres.get("cex_debug"):
+                    yield _sse({'type': 'cex_debug', 'debug': fres.get("cex_debug")})
+                status = "done" if fres.get("ok") else "error"
+            except Exception as e:
+                yield log(_client_error(e, "[formal] verification error"), "error")
+                status = "error"
         else:
             with tempfile.TemporaryDirectory(prefix="chipsutra_formal_") as tmp:
                 try:
@@ -7629,6 +8014,7 @@ class FormalFromDesignIn(BaseModel):
     persist: bool = True
     depth: int = 16
     dut: Optional[str] = None
+    use_llm: bool = False
 
 
 @api.post("/formal/from-design")
@@ -7644,13 +8030,25 @@ async def formal_from_design(inp: FormalFromDesignIn, user=Depends(get_current_u
         rtl_blob = "\n\n".join(_get_file_text(f) for f in fdocs if _get_file_text(f))
     if not rtl_blob.strip() and not (inp.spec or "").strip():
         raise HTTPException(400, "Provide RTL file ids and/or a spec")
-    pack = build_auto_formal(
-        rtl_text=rtl_blob,
-        spec_text=inp.spec or "",
-        prompt=inp.spec or "",
-        dut=inp.dut or "",
-        depth=inp.depth,
-    )
+    if inp.use_llm and rtl_blob.strip():
+        async def _sva_llm(p: str) -> str:
+            txt, _ = await _llm_complete_once(p, module="formal_hints", num_predict=700)
+            return txt
+        pack = await enrich_sva_with_llm(
+            rtl_text=rtl_blob,
+            spec_text=inp.spec or "",
+            dut=inp.dut or "",
+            depth=inp.depth,
+            llm_complete=_sva_llm,
+        )
+    else:
+        pack = build_auto_formal(
+            rtl_text=rtl_blob,
+            spec_text=inp.spec or "",
+            prompt=inp.spec or "",
+            dut=inp.dut or "",
+            depth=inp.depth,
+        )
     saved = None
     if inp.persist and pack.get("sva"):
         dut_name = pack.get("ir", {}).get("dut") or inp.dut or "dut"

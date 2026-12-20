@@ -18,6 +18,7 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
   const [packing, setPacking] = useState(false);
   const [pack, setPack] = useState(null);
   const [autoProps, setAutoProps] = useState(true);
+  const [useLlm, setUseLlm] = useState(false);
 
   const rtlIds = selectedFileIds.filter(fid => {
     const f = (project.files || []).find(x => x.id === fid);
@@ -39,6 +40,7 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
           mode,
           auto_props: autoProps,
           spec: specText,
+          use_llm: useLlm,
         }),
       });
       if (!res.ok || !res.body) throw new Error();
@@ -82,6 +84,7 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
           dut: topModule || null,
           depth,
           persist: true,
+          use_llm: useLlm,
         }),
       });
       if (!res.ok) throw new Error("pack failed");
@@ -107,8 +110,8 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
         <div className="border-b border-[#1E293B] px-5 py-3 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Shield size={16} className="text-emerald-400" />
-            <div className="font-mono text-sm">Formal Verification (SymbiYosys) · {project.name}</div>
-            {engine && <span className={`pin-badge ${engine === 'mock' ? 'text-amber-400 border-amber-500/40' : 'text-emerald-400 border-emerald-500/40'}`}>{engine}</span>}
+            <div className="font-mono text-sm">Auto Formal & SVA Verification · {project.name}</div>
+            {engine && <span className={`pin-badge ${engine === 'static_sva' ? 'text-amber-400 border-amber-500/40' : 'text-emerald-400 border-emerald-500/40'}`}>{engine}</span>}
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-slate-100" data-testid="formal-close"><X size={16} /></button>
         </div>
@@ -125,6 +128,10 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
           <label className="font-mono text-[10px] text-slate-400 inline-flex items-center gap-1">
             <input type="checkbox" checked={autoProps} onChange={(e) => setAutoProps(e.target.checked)} data-testid="formal-auto-props" />
             auto-props
+          </label>
+          <label className="font-mono text-[10px] text-emerald-400 inline-flex items-center gap-1" title="Enrich deterministic SVA with ChipSutra-VLSI LLM (zero-trust lint gated)">
+            <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} data-testid="formal-use-llm" />
+            ChipSutra-VLSI SVA
           </label>
           <button disabled={running || rtlIds.length === 0} onClick={run} className="btn-neon text-xs inline-flex items-center gap-1" data-testid="formal-run">
             {running ? <><Loader2 size={12} className="animate-spin" /> Proving...</> : <><Play size={12} /> Run Formal</>}
@@ -160,11 +167,15 @@ export default function FormalPanel({ project, selectedFileIds, onClose, onSendD
         {properties.length > 0 && (
           <div className="px-4 py-2 border-b border-[#1E293B] max-h-28 overflow-auto">
             <div className="font-mono text-[10px] text-slate-400 mb-1">PROPERTY TABLE</div>
-            {properties.map((p, i) => (
-              <div key={i} className={`font-mono text-[11px] ${p.status === "PASS" ? "text-emerald-400" : p.status === "FAIL" ? "text-red-400" : "text-slate-300"}`}>
-                [{p.status}] {p.name}
-              </div>
-            ))}
+            {properties.map((p, i) => {
+              const st = String(p.status || "").toUpperCase();
+              const cls = st === "PASS" ? "text-emerald-400" : st === "FAIL" ? "text-red-400" : "text-slate-300";
+              return (
+                <div key={i} className={`font-mono text-[11px] ${cls}`}>
+                  [{st}] {p.name} {p.hint ? <span className="text-slate-500 text-[10px]">— {p.hint}</span> : null}
+                </div>
+              );
+            })}
           </div>
         )}
         <div className="flex-1 overflow-auto bg-[#0B0E14] p-4 font-mono text-[11px] scanline">

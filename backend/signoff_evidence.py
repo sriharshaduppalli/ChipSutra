@@ -341,6 +341,7 @@ def build_gates(
 
     fml = formal or {}
     fstatus = str(fml.get("status") or "").lower()
+    fprover = str(fml.get("prover") or "").lower()
     formal_required = bool(rules.get("formal_required")) or signoff
     if not fstatus or fstatus in ("missing", "none"):
         gates.append(
@@ -349,6 +350,24 @@ def build_gates(
                 required=formal_required,
                 passed=None if not formal_required else False,
                 detail="no formal/property run — assertions unproven",
+            )
+        )
+    elif fprover == "verilator_sva":
+        sva_ok = fstatus in ("pass", "proven", "done", "success")
+        gates.append(
+            _gate(
+                "g_formal",
+                required=formal_required,
+                passed=False if signoff else sva_ok,
+                detail=(
+                    "verilator_sva runs bounded dynamic SVA assertions, not an SMT/commercial formal proof required for signoff profile"
+                    if signoff
+                    else (
+                        "bounded dynamic SVA assertions passed via verilator_sva (not an unbounded SMT proof)"
+                        if sva_ok
+                        else "SVA assertion violation detected via verilator_sva"
+                    )
+                ),
             )
         )
     else:

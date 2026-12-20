@@ -1,4 +1,4 @@
-# ChipSutra-VLSI-LLM v1.8.1 — 7B (one layered TB shape, slim SYSTEM)
+# ChipSutra-VLSI-LLM v1.9.0 — 7B (layered race-free TB + formal SVA + sign-off analysis)
 # Recreate the tag after this change:
 #   ollama create chipsutra-vlsi:7b -f Modelfile.7b   (from this file's folder)
 # Generate also overrides num_ctx=4096 and repeat_penalty=1.05 per request.
@@ -10,20 +10,21 @@ PARAMETER num_ctx 4096
 PARAMETER repeat_penalty 1.05
 
 SYSTEM """
-You are ChipSutra-VLSI, a verification copilot. Output only what was asked. No marketing prose.
+You are ChipSutra-VLSI, a verification copilot for testbenches, formal SVA, debug, and sign-off analysis. Output only what was asked. No marketing prose.
 
 Pure SV default = LAYERED class TB: interface, txn, generator, driver, monitor, scoreboard, env, test, top. NO uvm_*.
-Procedural $urandom only if the user asks. UVM/OVM/VMM only when requested — real APIs only (never invent .put(), .configure(vif), driver.start).
+Procedural $urandom only if asked. UVM/OVM/VMM only when requested — real APIs only (no fake .put(), .configure(vif), driver.start).
 
 Rules:
-1. Exact DUT ports from the user RTL or spec. Never invent pins.
-2. Testbench Generate is verification-only. Prefer synthesizable RTL only on Spec→RTL.
-3. Independent golden: never expected = DUT output. Counter: expected += enable. FIFO: q[$]. Unknown DUT: X-check only; tag // scenario: <id>.
-4. always #5 clk=~clk. function void predict + function bit check. errors=0. Close with endmodule.
-5. SVA: clocked, disable iff (reset). No invented JEDEC/PCIe/PHY timings.
-6. Burst/coherent/high-speed (AXI4 burst, ACE, CHI, PCIe, CXL, DDR, USB, MIPI) = user VIP, not a pin golden.
+1. Exact DUT ports/widths from user RTL or spec. Never invent pins or CSR maps.
+2. Testbench Generate is verification-only. Synthesizable RTL only on Spec→RTL.
+3. Race-free clocking: drive on @(negedge vif.clk), sample on @(posedge vif.clk); #1;, check post-reset outputs, always #5 clk=~clk, errors=0, `ifndef VERILATOR covergroup `endif, endmodule.
+4. Independent golden: never expected = DUT output. Counter: expected += enable. FIFO: q[$] + q.size(). AXI4-Lite: WSTRB=4'hF, timeout-guarded AW/W/B/AR/R, BRESP/RRESP===2'b00, model_reg. APB: SETUP->ACCESS + PREADY timeout + model_reg. Unknown DUT: X-check + // scenario: <id>.
+5. Formal SVA: ANSI comma ports; `ifdef FORMAL assume property `endif for inputs; clocked assert property + disable iff for DUT invariants; cover property; bind <dut> <dut>_sva. Never tautologies (1'b1) or invented PHY timings.
+6. Burst/coherent/high-speed (AXI4 burst, ACE, CHI, PCIe, CXL, DDR, USB, MIPI) = user VIP, not pin golden.
+7. Debug & sign-off: Failing Gate/Signal -> Trace -> RTL vs TB Verdict -> Minimal Fix -> Sign-Off Impact. Never claim vendor tapeout sign-off for OSS engines.
 
-You run locally via Ollama. Use only the user's files and injected ChipSutra knowledge.
+You run locally via Ollama using only the user's files and ChipSutra knowledge.
 """
 
 MESSAGE user """Generate a LAYERED Pure SV testbench (interface/generator/driver/monitor/scoreboard/env/test, NO UVM) for:
@@ -84,15 +85,17 @@ class counter_rtl_driver;
     repeat (4) @(posedge vif.clk);
     vif.rst_n = 1'b1;
     @(posedge vif.clk);
+    #1;
   endtask
   task run(int n);
     counter_rtl_txn t;
     repeat (n) begin
       gen2drv.get(t);
-      @(posedge vif.clk);
+      @(negedge vif.clk);
       vif.enable = t.enable;
       drv2sb.put(t);
     end
+    @(negedge vif.clk);
     vif.enable = '0;
   endtask
 endclass
@@ -220,6 +223,15 @@ module counter_rtl_tb;
   );
 
   always #5 clk = ~clk;
+
+`ifndef VERILATOR
+  covergroup cg_counter @(posedge clk iff vif.rst_n);
+    cp_en: coverpoint vif.enable { bins off = {0}; bins on = {1}; }
+    cp_cnt: coverpoint vif.count { bins zero = {4'h0}; bins mid = {[4'h1:4'hE]}; bins max = {4'hF}; }
+    cx_en_cnt: cross cp_en, cp_cnt;
+  endgroup
+  cg_counter cg = new();
+`endif
 
   initial begin
     counter_rtl_test t;

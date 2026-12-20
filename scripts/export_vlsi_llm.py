@@ -37,6 +37,7 @@ RAG_MAP = {
     "vlsi_protocols_compact.txt": "prompts/vlsi_protocols_compact.txt",
     "vlsi_soc_dft_power.txt": "prompts/vlsi_soc_dft_power.txt",
     "vlsi_verification_glossary.txt": "prompts/vlsi_verification_glossary.txt",
+    "vlsi_formal_and_signoff.txt": "prompts/vlsi_formal_and_signoff.txt",
     "covergroup_patterns.txt": "prompts/covergroup_patterns.txt",
 }
 DOC_MAP = {
