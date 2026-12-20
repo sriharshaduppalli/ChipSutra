@@ -7,24 +7,18 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from core.errors import public_error
+from core.toolchain import find_tool, has_tool, tool_env_var
 
 from asfigo_packs import pack_status
 
-_TOOLS = (
-    ("svalint", "CHIPSUTRA_SVALINT", ("svalint.py", "svalint")),
-    ("fcovlint", "CHIPSUTRA_FCOVLINT", ("fcovlint.py", "fcovlint")),
-    ("pyslint", "CHIPSUTRA_PYSLINT", ("pyslint.py", "pyslint")),
-    ("yoyolint", "CHIPSUTRA_YOYOLINT", ("yoyolint.py", "yoyolint")),
-    ("svck", "CHIPSUTRA_SVCK", ("svck.py", "svck")),
-    ("fpgalint", "CHIPSUTRA_FPGALINT", ("fpgalint.py", "fpgalint")),
-)
+# Binaries and env overrides are registered in core.toolchain.TOOLS.
+_TOOLS = ("svalint", "fcovlint", "pyslint", "yoyolint", "svck", "fpgalint")
 
 
 def _disabled() -> bool:
@@ -32,26 +26,13 @@ def _disabled() -> bool:
     return raw in ("0", "false", "off", "no")
 
 
-def _resolve(env_key: str, names: Tuple[str, ...]) -> Optional[str]:
-    explicit = (os.environ.get(env_key) or "").strip()
-    if explicit:
-        p = Path(explicit)
-        if p.is_file():
-            return str(p)
-    for name in names:
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
-
-
 def tool_status() -> Dict[str, Any]:
     found = {}
-    for key, env_key, names in _TOOLS:
-        path = None if _disabled() else _resolve(env_key, names)
-        found[key] = {"available": bool(path), "path": path, "env": env_key}
+    for key in _TOOLS:
+        path = None if _disabled() else find_tool(key)
+        found[key] = {"available": bool(path), "path": path, "env": tool_env_var(key)}
     found["verible_syntax"] = {
-        "available": bool(shutil.which("verible-verilog-syntax")),
+        "available": has_tool("verible_syntax"),
         "note": "Required by SVALint / FCOVLint / SVCK; ChipSutra native lint does not need it.",
     }
     found["enabled"] = not _disabled()
@@ -86,11 +67,9 @@ def run_tool(kind: str, sv: str, *, timeout: int = 20) -> Dict[str, Any]:
     """Run one AsFigo CLI if installed. Never executes the SV as a script."""
     if _disabled() or not (sv or "").strip():
         return {"skipped": True, "engine": kind, "findings": []}
-    meta = {k: (e, n) for k, e, n in _TOOLS}
-    if kind not in meta:
+    if kind not in _TOOLS:
         return {"skipped": True, "engine": kind, "findings": [], "reason": "unknown tool"}
-    env_key, names = meta[kind]
-    path = _resolve(env_key, names)
+    path = find_tool(kind)
     if not path:
         return {"skipped": True, "engine": kind, "findings": [], "reason": "not on PATH"}
     with tempfile.TemporaryDirectory(prefix="chipsutra_asfigo_") as tmp:

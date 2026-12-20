@@ -7,8 +7,9 @@ stays laptop-only; slang is a capability flag, not a hard dependency.
 from __future__ import annotations
 
 import re
-import shutil
 from typing import Any, Dict, List, Optional, Sequence
+
+from core.toolchain import has_tool
 
 from rtl_ports import extract_modules
 
@@ -39,9 +40,9 @@ _RV_DECODE = {"opcode", "funct3", "funct7", "rs1", "rs2", "rd"}
 
 def oss_parser_available() -> Dict[str, bool]:
     return {
-        "slang": bool(shutil.which("slang")),
-        "verible_syntax": bool(shutil.which("verible-verilog-syntax")),
-        "verible_lint": bool(shutil.which("verible-verilog-lint")),
+        "slang": has_tool("slang"),
+        "verible_syntax": has_tool("verible_syntax"),
+        "verible_lint": has_tool("verible_lint"),
     }
 
 

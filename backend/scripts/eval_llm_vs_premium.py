@@ -20,6 +20,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.toolchain import MODEL_DEFAULT, OLLAMA_LOCAL_URL  # noqa: E402
 # Prefer backend/tools Verilator shim (WSL) when not already on PATH
 _TOOLS = ROOT / "tools"
 if _TOOLS.is_dir():
@@ -36,10 +37,10 @@ DUTS = SUITE / "duts"
 PREMIUM = SUITE / "premium_refs"
 OUT = SUITE / "chipsutra_out"
 
-OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA = os.environ.get("OLLAMA_URL", OLLAMA_LOCAL_URL).rstrip("/")
 # llm_provider (used by the LLM repair pass) reads OLLAMA_URL at import time
 os.environ.setdefault("OLLAMA_URL", OLLAMA)
-MODEL = os.environ.get("OLLAMA_MODEL", "chipsutra-vlsi:7b")
+MODEL = os.environ.get("OLLAMA_MODEL", MODEL_DEFAULT)
 
 SYSTEM = """You are ChipSutra-VLSI. Output ONLY SystemVerilog for a class-based Pure SV
 testbench (NO uvm_*). Declare EVERY DUT port as logic with correct widths.

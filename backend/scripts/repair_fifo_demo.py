@@ -4,6 +4,7 @@ import asyncio
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.toolchain import MODEL_DEFAULT, OLLAMA_LOCAL_URL  # noqa: E402
 from dv_verify import verify_testbench  # noqa: E402
 from tb_class_lint import lint_class_sv_tb, repair_class_sv_tb  # noqa: E402
 from tb_llm_repair import llm_repair_class_sv  # noqa: E402
@@ -11,7 +12,7 @@ from tb_lint import extract_sv  # noqa: E402
 
 import os
 
-os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
+os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
 
 SUITE = Path(__file__).resolve().parent / "eval_suite"
 rtl = (SUITE / "duts" / "sync_fifo8.sv").read_text(encoding="utf-8")
@@ -31,7 +32,7 @@ print("evidence:", evidence)
 async def main() -> int:
     cand_raw, oks = await llm_repair_class_sv(
         provider="ollama",
-        model="chipsutra-vlsi:7b",
+        model=MODEL_DEFAULT,
         broken_sv=tb,
         issues=issues,
         dut_hint="sync_fifo8 ports=clk,rst_n,wr_en,wr_data,rd_en,rd_data,full,empty,count (WIDTH=8 DEPTH=8)",

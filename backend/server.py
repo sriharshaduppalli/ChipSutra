@@ -28,6 +28,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 
 from core.errors import PublicError, public_error
+from core.toolchain import MODEL_DEFAULT, find_tool, has_tool
 
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
 from eda_exec import sandboxed_exec
@@ -629,7 +630,7 @@ class GenerateIn(BaseModel):
     project_id: str
     module: str  # testbench, assertions, checkers, covergroups, spec2rtl, rtl2spec, testplan, coverage_holes, debug
     model_provider: str = "ollama"
-    model_name: str = "chipsutra-vlsi:7b"
+    model_name: str = MODEL_DEFAULT
     prompt: Optional[str] = ""
     file_ids: Optional[List[str]] = []
     language: Optional[str] = "systemverilog"
@@ -858,7 +859,6 @@ async def root():
 
 @api.get("/health")
 async def health():
-    import shutil as _sh
     providers = llm_available_providers()
     mongo = {"ok": False, "error": None}
     try:
@@ -881,14 +881,14 @@ async def health():
         "status": status,
         "mongo": mongo,
         "storage": storage_mode(),
-        "verilator": bool(_sh.which("verilator")),
-        "yosys": bool(_sh.which("yosys")),
-        "eqy": bool(_sh.which("eqy")),
-        "sby": bool(_sh.which("sby")),
-        "cocotb": bool(_sh.which("cocotb-config")),
-        "iverilog": bool(_sh.which("iverilog")),
-        "verible": bool(_sh.which("verible-verilog-lint")),
-        "slang": bool(_sh.which("slang")),
+        "verilator": has_tool("verilator"),
+        "yosys": has_tool("yosys"),
+        "eqy": has_tool("eqy"),
+        "sby": has_tool("sby"),
+        "cocotb": has_tool("cocotb_config"),
+        "iverilog": has_tool("iverilog"),
+        "verible": has_tool("verible_lint"),
+        "slang": has_tool("slang"),
         "opensta": bool(sta_bin()),
         "fst": fst_status(),
         "rate_limit": rate_limit_status(),
@@ -4659,7 +4659,7 @@ import shutil
 import subprocess
 import tempfile
 
-VERILATOR_BIN = shutil.which("verilator")
+VERILATOR_BIN = find_tool("verilator")
 
 class SimulateIn(BaseModel):
     project_id: str
@@ -6314,7 +6314,7 @@ def _rate_limit(key: str, max_calls: int = 10, window_s: float = 60.0):
 # Include router
 # =========================
 # ---- Formal Verification (SymbiYosys) ----
-SBY_BIN = shutil.which("sby")
+SBY_BIN = find_tool("sby")
 
 class FormalIn(BaseModel):
     project_id: str
@@ -6472,8 +6472,8 @@ prep -top {top}
     return _eda_stream(evgen, user_id=user["id"], coll=db.formal_runs, run_id=formal_id, id_key="formal_id")
 
 # ---- Yosys synthesis / equivalence / eqy LEC ----
-YOSYS_BIN = shutil.which("yosys")
-EQY_BIN = shutil.which("eqy")
+YOSYS_BIN = find_tool("yosys")
+EQY_BIN = find_tool("eqy")
 
 
 class SynthIn(BaseModel):
@@ -6907,7 +6907,7 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
         logs: List[str] = []
         status = "error"
         stats: dict = {}
-        has_make = bool(shutil.which("make") or shutil.which("mingw32-make"))
+        has_make = has_tool("make")
         has_v = bool(VERILATOR_BIN)
         has_c = cocotb_available()
         engine = "cocotb" if (has_make and has_v and has_c) else "mock"
@@ -7315,7 +7315,7 @@ async def lab_plan(inp: LabIn, user=Depends(get_current_user)):
         has_rtl=bool(rtl_ids),
         has_tb=bool(tb_id),
         skip_sim=bool(inp.skip_sim),
-        has_verible=bool(shutil.which("verible-verilog-lint")),
+        has_verible=has_tool("verible_lint"),
     )
     return {
         "rtl_file_ids": rtl_ids,
@@ -7347,7 +7347,7 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
         has_rtl=True,
         has_tb=bool(tb_id),
         skip_sim=bool(inp.skip_sim),
-        has_verible=bool(shutil.which("verible-verilog-lint")),
+        has_verible=has_tool("verible_lint"),
     )
     lab_id = str(uuid.uuid4())
     await db.lab_runs.insert_one(

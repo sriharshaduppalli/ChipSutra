@@ -20,7 +20,8 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
+from core.toolchain import MODEL_DEFAULT, OLLAMA_LOCAL_URL  # noqa: E402
+os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
 os.environ.setdefault("PYTHONUNBUFFERED", "1")
 _TOOLS = ROOT / "tools"
 if _TOOLS.is_dir():
@@ -56,8 +57,8 @@ from tb_uvm_skeleton import render_uvm_smoke_tb  # noqa: E402
 DUTS = Path(__file__).resolve().parent / "eval_suite" / "duts"
 OUT = Path(__file__).resolve().parent / "eval_suite" / "sv_vs_uvm_out"
 SKEL_OUT = OUT / "skeleton"
-OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-MODEL = os.environ.get("OLLAMA_MODEL", "chipsutra-vlsi:7b")
+OLLAMA = os.environ.get("OLLAMA_URL", OLLAMA_LOCAL_URL).rstrip("/")
+MODEL = os.environ.get("OLLAMA_MODEL", MODEL_DEFAULT)
 
 CASES = [
     ("counter_en", "counter_en.sv", "counter"),

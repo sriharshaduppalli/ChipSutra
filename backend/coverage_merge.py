@@ -7,12 +7,12 @@ under-reports merged coverage. The helpers here do the correct thing: merge the 
 """
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from core.errors import public_error
+from core.toolchain import find_tool
 
 HOLE_THRESHOLD = 90.0
 _MAX_METRICS = 80
@@ -26,8 +26,8 @@ _MISSING_NOTE = (
 
 
 def verilator_coverage_bin() -> Optional[str]:
-    """Absolute path to ``verilator_coverage`` if it is on PATH."""
-    return shutil.which("verilator_coverage")
+    """Absolute path to ``verilator_coverage``, or None."""
+    return find_tool("verilator_coverage")
 
 
 def merge_coverage_dats(dat_paths: List[str], out_path: str, timeout: int = 120) -> dict:

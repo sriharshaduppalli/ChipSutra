@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from core.errors import public_error
+from core.toolchain import find_tool
 
 
 def verilator_bin() -> Optional[str]:
@@ -28,31 +28,9 @@ def verilator_bin() -> Optional[str]:
     That only showed up on a CI job that does not install Verilator, where the
     PATH lookup returns None and the fallback silently picked the Windows shim.
     Every earlier error message ("exec: /usr/bin/verilator: not found") was a
-    downstream symptom of this one.
+    downstream symptom of this one. Resolution lives in `core.toolchain`.
     """
-    found = shutil.which("verilator")
-    if found:
-        return found
-
-    tools = Path(__file__).resolve().parent / "tools"
-    # Only consider shell-specific shims on the platform they target.
-    candidates = (
-        ("verilator.bat", "verilator.BAT", "verilator.cmd")
-        if os.name == "nt"
-        else ("verilator",)
-    )
-    for name in candidates:
-        cand = tools / name
-        if cand.is_file() and os.access(str(cand), os.X_OK):
-            return str(cand)
-
-    env = (os.environ.get("VERILATOR_ROOT") or "").strip()
-    if env:
-        for name in ("bin/verilator", "verilator"):
-            cand = Path(env) / name
-            if cand.is_file():
-                return str(cand)
-    return None
+    return find_tool("verilator")
 
 
 from core.names import safe_source_name as _safe_name
@@ -199,10 +177,11 @@ def verify_sv_sources(
         # spawns does not reproduce this process's PATH. The Windows .bat shim
         # also cannot run inside a namespace, so resolve past it.
         if sandboxed:
-            tool = (
-                shutil.which("verilator")
-                or ("/usr/bin/verilator" if os.name != "nt" else "verilator")
-            )
+            found = find_tool("verilator")
+            if found and not found.lower().endswith((".bat", ".cmd")):
+                tool = found
+            else:
+                tool = "/usr/bin/verilator" if os.name != "nt" else "verilator"
         else:
             tool = vbin
 

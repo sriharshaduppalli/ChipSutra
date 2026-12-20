@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -39,6 +38,7 @@ class VerilatorAdapter:
 
 
 from core.errors import public_error
+from core.toolchain import has_tool
 from core.names import safe_basename as _safe_name
 
 
@@ -48,7 +48,7 @@ class IcarusAdapter:
     name = "iverilog"
 
     def available(self) -> bool:
-        return bool(shutil.which("iverilog"))
+        return has_tool("iverilog")
 
     def lint(self, sources: List[Tuple[str, str]]) -> Dict[str, Any]:
         note = (

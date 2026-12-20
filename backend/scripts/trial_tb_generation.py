@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.toolchain import MODEL_FAST, OLLAMA_LOCAL_URL  # noqa: E402
 
 from rtl_ports import extract_modules
 from tb_skeleton import (
@@ -151,7 +152,7 @@ async def review_llm(name: str, rtl: str) -> dict:
     try:
         async for d in stream_chat(
             "ollama",
-            os.environ.get("OLLAMA_MODEL", "chipsutra-vlsi:3b"),
+            os.environ.get("OLLAMA_MODEL", MODEL_FAST),
             system,
             user,
             session_id=f"trial-{name}",
@@ -212,8 +213,8 @@ async def review_llm(name: str, rtl: str) -> dict:
 
 
 async def main() -> int:
-    os.environ.setdefault("OLLAMA_URL", "http://127.0.0.1:11434")
-    os.environ.setdefault("OLLAMA_MODEL", "chipsutra-vlsi:3b")
+    os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
+    os.environ.setdefault("OLLAMA_MODEL", MODEL_FAST)
     os.environ.setdefault("OLLAMA_HTTP_TIMEOUT", "120")
 
     results = []

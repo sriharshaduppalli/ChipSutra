@@ -6,12 +6,12 @@ Never raises when the toolchain is absent; callers get ok=False plus a note.
 """
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Dict, Optional
 
 from core.errors import public_error
+from core.toolchain import find_tool
 
 ENGINE = "gtkwave-fst2vcd"
 
@@ -42,12 +42,12 @@ _VCD_KEYWORDS = (
 
 def fst_tool() -> Optional[str]:
     """Absolute path to fst2vcd, or None when GTKWave is not installed."""
-    return shutil.which("fst2vcd")
+    return find_tool("fst2vcd")
 
 
 def vcd2fst_tool() -> Optional[str]:
     """Absolute path to vcd2fst (VCD -> FST direction), or None."""
-    return shutil.which("vcd2fst")
+    return find_tool("vcd2fst")
 
 
 def fst_available() -> bool:

@@ -21,8 +21,9 @@ import time
 from pathlib import Path
 
 B = Path(__file__).resolve().parents[1]
-os.environ.setdefault("OLLAMA_URL", "http://localhost:11434")
+os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
 sys.path.insert(0, str(B))
+from core.toolchain import MODEL_DEFAULT, OLLAMA_LOCAL_URL  # noqa: E402
 
 from bench_claim import admit_tb_source, checker_is_independent
 from dv_sandbox import sandbox_mode
@@ -133,7 +134,7 @@ def main() -> int:
         chunks = []
         t0 = time.perf_counter()
         async for d in stream_chat(
-            "ollama", "chipsutra-vlsi:7b",
+            "ollama", MODEL_DEFAULT,
             "You are a VLSI verification engineer. Output only the two functions.",
             prompt, module="testbench", num_predict=320,
         ):

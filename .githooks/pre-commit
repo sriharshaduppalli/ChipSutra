@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Versioned pre-commit guard (activate once via: python scripts/install_git_hooks.py)
 # Blocks commits that introduce secrets, tracked debris, corrupted sources, stale docs/RULES.md,
-# or insecure GitHub Actions workflows before they ever enter local git history.
+# drift from toolchain.json, or insecure GitHub Actions workflows before they ever enter local git history.
 
 set -eu
 
@@ -14,6 +14,7 @@ fi
 "$PY" scripts/check_secrets.py
 "$PY" scripts/check_source_sanity.py
 "$PY" scripts/gen_rules_doc.py --check
+"$PY" scripts/toolchain.py check
 
 # check_workflows.py needs PyYAML; run when PyYAML is importable in the active Python.
 if "$PY" -c "import yaml" >/dev/null 2>&1; then

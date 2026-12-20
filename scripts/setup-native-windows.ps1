@@ -7,7 +7,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+. (Join-Path $PSScriptRoot 'toolchain.ps1')
+$Cfg = Get-ChipSutraConfig
+$Root = $Cfg.Root
 Set-Location $Root
 
 function Test-Cmd($n) { [bool](Get-Command $n -ErrorAction SilentlyContinue) }
@@ -33,16 +35,16 @@ if (-not (Test-Cmd ollama)) {
 }
 
 if ($BuildModel) {
-    $mf = Join-Path $Root 'models\chipsutra-vlsi\Modelfile.3b'
+    $mf = Join-Path $Cfg.Modelfiles 'Modelfile.3b'
     if (-not (Test-Path $mf)) { Write-Error "Missing $mf" }
-    Write-Host 'Pulling base model qwen2.5-coder:3b (Ollama CDN, not Docker Hub)...'
-    ollama pull qwen2.5-coder:3b
-    Write-Host 'Creating chipsutra-vlsi:3b ...'
-    ollama create chipsutra-vlsi:3b -f $mf
+    Write-Host "Pulling base model $($Cfg.ModelFastBase) (Ollama CDN, not Docker Hub)..."
+    ollama pull $Cfg.ModelFastBase
+    Write-Host "Creating $($Cfg.ModelFast) ..."
+    ollama create $Cfg.ModelFast -f $mf
     Write-Host 'Model ready.'
 }
 
-$envFile = Join-Path $Root 'backend\.env'
+$envFile = Join-Path $Cfg.Backend '.env'
 $envText = Get-Content $envFile -Raw
 if ($envText -match 'MONGO_URL="mongodb://localhost' -or $envText -match 'MONGO_URL=mongodb://localhost') {
     Write-Host ''
@@ -54,29 +56,29 @@ if ($envText -match 'MONGO_URL="mongodb://localhost' -or $envText -match 'MONGO_
 }
 
 if ($envText -notmatch 'OLLAMA_URL') {
-    Add-Content $envFile "`nOLLAMA_URL=http://127.0.0.1:11434`nOLLAMA_MODEL=chipsutra-vlsi:3b"
+    Add-Content $envFile "`nOLLAMA_URL=$($Cfg.OllamaUrl)`nOLLAMA_MODEL=$($Cfg.ModelFast)"
 } else {
     Write-Host 'Ensure backend\.env has:'
-    Write-Host '  OLLAMA_URL=http://127.0.0.1:11434'
-    Write-Host '  OLLAMA_MODEL=chipsutra-vlsi:3b'
+    Write-Host "  OLLAMA_URL=$($Cfg.OllamaUrl)"
+    Write-Host "  OLLAMA_MODEL=$($Cfg.ModelFast)"
 }
 
 if ($InstallPythonDeps) {
     Write-Host 'Installing Python dependencies...'
-    python -m pip install -r (Join-Path $Root 'backend\requirements-oss.txt')
+    python -m pip install -r (Join-Path $Cfg.Backend 'requirements-oss.txt')
 }
 
 Write-Host ''
 Write-Host '=== Start ChipSutra (two terminals) ==='
-Write-Host 'Terminal 1 - backend (always use 3.12 venv — not default python 3.14):'
+Write-Host "Terminal 1 - backend (always use the Python $($Cfg.PythonVersion) venv, not the default python):"
 Write-Host "  cd $Root\backend"
 Write-Host '  .\run-backend.ps1'
-Write-Host '  # or: .\.venv\Scripts\Activate.ps1  then  python -m uvicorn server:app --host 0.0.0.0 --port 8001'
+Write-Host "  # or: .\.venv\Scripts\Activate.ps1  then  python -m uvicorn server:app --host 0.0.0.0 --port $($Cfg.BackendPort)"
 Write-Host ''
 Write-Host 'Terminal 2 - frontend:'
 Write-Host "  cd $Root\frontend"
 Write-Host '  yarn install'
 Write-Host '  yarn start'
 Write-Host ''
-Write-Host 'Open http://localhost:3000  (API health: http://localhost:8001/api/health)'
+Write-Host "Open $($Cfg.FrontendUrl)  (API health: $($Cfg.BackendUrl)/api/health)"
 Write-Host 'Note: Verilator sim needs Linux/Docker; AI Generate works natively on Windows.'

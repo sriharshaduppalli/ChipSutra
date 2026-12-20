@@ -39,10 +39,8 @@ const TB_METHODOLOGIES = [
   { id: "vmm", label: "VMM", hint: "Legacy VMM via LLM" },
 ];
 
-const DEFAULT_MODELS = [
-  { provider: "ollama", model: "chipsutra-vlsi:7b", label: "ChipSutra-VLSI 7B (local)" },
-  { provider: "ollama", model: "chipsutra-vlsi:3b", label: "ChipSutra-VLSI 3B (fast)" },
-];
+// Until /api/health answers, an empty tag lets the server pick its default model.
+const DEFAULT_MODELS = [{ provider: "ollama", model: "", label: "ChipSutra-VLSI (server default)" }];
 
 const langMap = { v: "verilog", sv: "systemverilog", vhd: "vhdl", vhdl: "vhdl", md: "markdown", txt: "plaintext", log: "plaintext", rpt: "plaintext" };
 
@@ -228,7 +226,8 @@ export default function ProjectDetail() {
       .then((h) => {
         const p = h?.llm_providers || {};
         const o = h?.ollama || {};
-        const product = p.product_model || { provider: "ollama", model: "chipsutra-vlsi:7b", label: "ChipSutra-VLSI" };
+        const tags = p.models || {};
+        const product = p.product_model || { provider: "ollama", model: tags.default || "", label: "ChipSutra-VLSI" };
         const showCloud = p.show_cloud_models === true;
         const list = [];
 
@@ -240,21 +239,23 @@ export default function ProjectDetail() {
             (String(product.model || "").includes("7b") ? product.model : null) ||
             p.ollama_model ||
             product.model ||
-            "chipsutra-vlsi:7b";
-          const lead = String(tag).includes("7b") ? "chipsutra-vlsi:7b" : tag;
-          let label = `ChipSutra-VLSI (${lead})`;
-          if (p.ollama && o.ready === false) label = `ChipSutra-VLSI (${lead}) — starting…`;
+            tags.default ||
+            "";
+          const lead = tags.default && String(tag).includes("7b") ? tags.default : tag;
+          const shown = lead || "server default";
+          let label = `ChipSutra-VLSI (${shown})`;
+          if (p.ollama && o.ready === false) label = `ChipSutra-VLSI (${shown}) — starting…`;
           if (!p.ollama && h?.llm_providers) {
-            label = `ChipSutra-VLSI (${lead}) — not on this host`;
+            label = `ChipSutra-VLSI (${shown}) — not on this host`;
           }
           list.push({ provider: "ollama", model: lead, label });
-          if (String(lead).includes("7b")) {
-            list.push({ provider: "ollama", model: "chipsutra-vlsi:3b", label: "ChipSutra-VLSI (3b fast)" });
+          if (tags.fast && lead === tags.default) {
+            list.push({ provider: "ollama", model: tags.fast, label: `ChipSutra-VLSI (${tags.fast} fast)` });
           }
         } else {
           list.push({
             provider: product.provider || "ollama",
-            model: product.model || "chipsutra-vlsi:7b",
+            model: product.model || tags.default || "",
             label: `${product.label || "ChipSutra-VLSI"} (default)`,
           });
         }

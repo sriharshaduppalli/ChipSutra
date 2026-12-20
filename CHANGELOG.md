@@ -12,6 +12,13 @@ All notable changes to ChipSutra are recorded here. Format follows
 - Byte-exact snapshot pin for every TB, SVA, VIP-stub, RAL and lint output (755 cases).
 
 ### Changed
+- `toolchain.json` is the single source for Node/Python versions, base images, the OSS CAD Suite
+  release, ports, public URLs, model tags and repo paths. Workflows and the Windows launchers read
+  it; the remaining copies are verified by `scripts/toolchain.py check` in CI. CI now builds the
+  frontend on Node 24, matching the Docker image (it was Node 20).
+- Every EDA binary resolves through `backend/core/toolchain.py`, with a `CHIPSUTRA_<TOOL>_BIN`
+  override per tool, replacing ~45 scattered `shutil.which` calls. `/api/health` reports the
+  model tags, so the portal no longer hardcodes them.
 - One shared set of SV identifier, port, width, declaration and comment helpers in `backend/core`
   replaces 14 per-module copies.
 - EDA routes share one sandboxed tool runner and one SSE formatter in `server.py`.

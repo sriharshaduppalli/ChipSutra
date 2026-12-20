@@ -29,10 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Read toolchain.json
+        id: toolchain
+        run: python3 scripts/toolchain.py github-output >> "$GITHUB_OUTPUT"
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ steps.toolchain.outputs.runtime_python }}
 
       - name: Fetch the public mirror
         run: |

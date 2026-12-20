@@ -1,4 +1,5 @@
 # ChipSutra local Windows tester: start / stop / status / desktop app.
+# Ports, paths and model defaults come from toolchain.json (see scripts\toolchain.ps1).
 # Usage (repo root or this folder):
 #   .\scripts\chipsutra-local.ps1 -App
 #   .\scripts\chipsutra-local.ps1 -Start
@@ -15,21 +16,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Root = Split-Path -Parent $PSScriptRoot
-$Backend = Join-Path $Root "backend"
-$Frontend = Join-Path $Root "frontend"
-$Py = Join-Path $Backend ".venv\Scripts\python.exe"
-$Pyw = Join-Path $Backend ".venv\Scripts\pythonw.exe"
+. (Join-Path $PSScriptRoot "toolchain.ps1")
+$Cfg = Get-ChipSutraConfig
+$Root = $Cfg.Root
+$Backend = $Cfg.Backend
+$Frontend = $Cfg.Frontend
+$Py = $Cfg.VenvPython
+$Pyw = $Cfg.VenvPythonw
 $RunBackend = Join-Path $Backend "run-backend.ps1"
 $FrontendEnv = Join-Path $Frontend ".env"
 $FrontendEnvExample = Join-Path $Frontend ".env.example"
-
-function Test-Url([string]$Url) {
-    try {
-        $r = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3
-        return ($r.StatusCode -ge 200 -and $r.StatusCode -lt 500)
-    } catch { return $false }
-}
 
 function Get-ListenPids([int]$Port) {
     $ids = @()
@@ -53,7 +49,7 @@ function Ensure-FrontendEnv {
         if (Test-Path $FrontendEnvExample) {
             Copy-Item $FrontendEnvExample $FrontendEnv
         } else {
-            Set-Content -Path $FrontendEnv -Value "REACT_APP_BACKEND_URL=http://localhost:8001`n" -Encoding ascii
+            Set-Content -Path $FrontendEnv -Value "REACT_APP_BACKEND_URL=$($Cfg.BackendUrl)`n" -Encoding ascii
         }
     }
 }
@@ -69,47 +65,40 @@ function Get-NpmCmd {
 }
 
 function Start-BackendProc {
-    if (Test-Url "http://127.0.0.1:8001/api/health") {
+    if (Test-Url $Cfg.BackendHealthUrl) {
         Write-Host "[chipsutra] backend already up"
         return
     }
-    if (-not (Test-Path $Py)) {
-        throw "Missing backend\.venv. Create it with: py -3.12 -m venv backend\.venv then pip install -r backend\requirements-oss.txt"
-    }
-    if (-not $env:OLLAMA_URL) { $env:OLLAMA_URL = "http://127.0.0.1:11434" }
-    if (-not $env:OLLAMA_MODEL) { $env:OLLAMA_MODEL = "chipsutra-vlsi:7b" }
-    if (-not $env:CHIPSUTRA_PREFER_7B) { $env:CHIPSUTRA_PREFER_7B = "true" }
-    if (-not $env:CHIPSUTRA_VERIFY_TB) { $env:CHIPSUTRA_VERIFY_TB = "auto" }
-    $tools = Join-Path $Backend "tools"
-    if ((Test-Path $tools) -and ($env:PATH -notlike "*$tools*")) { $env:PATH = "$tools;$env:PATH" }
-    Write-Host "[chipsutra] starting backend :8001"
+    if (-not (Test-Path $Py)) { throw (Get-VenvHint $Cfg) }
+    Set-ChipSutraBackendEnv $Cfg
+    Write-Host "[chipsutra] starting backend :$($Cfg.BackendPort)"
     if (Test-Path $RunBackend) {
         Start-Process -FilePath "powershell.exe" -ArgumentList @(
             "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $RunBackend
         ) -WorkingDirectory $Backend -WindowStyle Minimized | Out-Null
     } else {
         Start-Process -FilePath $Py -ArgumentList @(
-            "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8001"
+            "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "$($Cfg.BackendPort)"
         ) -WorkingDirectory $Backend -WindowStyle Minimized | Out-Null
     }
 }
 
 function Start-FrontendProc {
-    if (Test-Url "http://127.0.0.1:3000") {
+    if (Test-Url $Cfg.FrontendProbeUrl) {
         Write-Host "[chipsutra] frontend already up"
         return
     }
     Ensure-FrontendEnv
     $npm = Get-NpmCmd
-    if (-not $npm) { throw "npm not found. Install Node.js 20+ from https://nodejs.org" }
+    if (-not $npm) { throw "npm not found. Install Node.js $($Cfg.NodeVersion) from https://nodejs.org" }
     if (-not (Test-Path (Join-Path $Frontend "node_modules"))) {
         Write-Host "[chipsutra] installing frontend packages (first run)..."
         & $npm "install" --prefix $Frontend
         if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
     }
     $env:BROWSER = "none"
-    $env:PORT = "3000"
-    Write-Host "[chipsutra] starting frontend :3000"
+    $env:PORT = "$($Cfg.FrontendPort)"
+    Write-Host "[chipsutra] starting frontend :$($Cfg.FrontendPort)"
     Start-Process -FilePath $npm -ArgumentList @("start") -WorkingDirectory $Frontend -WindowStyle Minimized | Out-Null
 }
 
@@ -117,10 +106,10 @@ function Wait-Healthy {
     $be = $false
     $fe = $false
     for ($i = 1; $i -le $HealthRetries; $i++) {
-        $be = Test-Url "http://127.0.0.1:8001/api/health"
-        $fe = Test-Url "http://127.0.0.1:3000"
+        $be = Test-Url $Cfg.BackendHealthUrl
+        $fe = Test-Url $Cfg.FrontendProbeUrl
         if ($be -and $fe) {
-            Write-Host "[chipsutra] ready - http://localhost:3000   API http://localhost:8001/api/health"
+            Write-Host "[chipsutra] ready - $($Cfg.FrontendUrl)   API $($Cfg.BackendUrl)/api/health"
             return $true
         }
         Start-Sleep -Seconds 2
@@ -144,15 +133,15 @@ function Get-AdminHint {
 }
 
 function Write-Status {
-    $ollama = Test-Url "http://127.0.0.1:11434/api/tags"
-    $be = Test-Url "http://127.0.0.1:8001/api/health"
-    $fe = Test-Url "http://127.0.0.1:3000"
+    $ollama = Test-Url "$($Cfg.OllamaUrl)/api/tags"
+    $be = Test-Url $Cfg.BackendHealthUrl
+    $fe = Test-Url $Cfg.FrontendProbeUrl
     $obj = [ordered]@{
         backend  = $be
         frontend = $fe
         ollama   = $ollama
-        portal   = "http://localhost:3000"
-        api      = "http://localhost:8001/api/health"
+        portal   = $Cfg.FrontendUrl
+        api      = "$($Cfg.BackendUrl)/api/health"
         admin    = Get-AdminHint
         venv     = (Test-Path $Py)
     }
@@ -174,7 +163,7 @@ function New-DesktopShortcut {
 
 function Start-App {
     $exe = if (Test-Path $Pyw) { $Pyw } elseif (Test-Path $Py) { $Py } else { $null }
-    if (-not $exe) { throw "Missing backend\.venv - cannot open the local app." }
+    if (-not $exe) { throw (Get-VenvHint $Cfg) }
     $gui = Join-Path $PSScriptRoot "chipsutra_local_app.py"
     Start-Process -FilePath $exe -ArgumentList @($gui) -WorkingDirectory $Root | Out-Null
 }
@@ -183,9 +172,9 @@ if ($App) { Start-App; return }
 if ($Shortcut) { New-DesktopShortcut; return }
 if ($Status) { Write-Status; return }
 if ($Stop) {
-    Write-Host "[chipsutra] stopping listeners on :8001 and :3000 (Ollama stays up)"
-    Stop-Port 8001
-    Stop-Port 3000
+    Write-Host "[chipsutra] stopping listeners on :$($Cfg.BackendPort) and :$($Cfg.FrontendPort) (Ollama stays up)"
+    Stop-Port $Cfg.BackendPort
+    Stop-Port $Cfg.FrontendPort
     Start-Sleep -Seconds 1
     Write-Status
     return
@@ -194,6 +183,6 @@ if ($Start -or (-not ($Start -or $Stop -or $Status -or $App -or $Shortcut))) {
     Start-BackendProc
     Start-FrontendProc
     $ok = Wait-Healthy
-    if ($ok) { Start-Process "http://localhost:3000" | Out-Null }
+    if ($ok) { Start-Process $Cfg.FrontendUrl | Out-Null }
     if ($ok) { exit 0 } else { exit 1 }
 }

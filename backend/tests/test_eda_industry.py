@@ -89,15 +89,13 @@ def test_verilator_version_resolves_through_the_shim():
     simulation that had actually run on Verilator 5.032 — the first field an
     auditor checks.
     """
-    from eda_tools import _verilator_version
-
     # Skip on the *resolved* binary, not on the presence of the committed .bat:
     # that file ships in the repo on every platform, so testing for it meant this
     # test never skipped on a machine with no Verilator at all.
     if not verilator_bin():
         pytest.skip("no usable verilator on this host")
 
-    v = _verilator_version()
+    v = tool_versions()["verilator"]
     assert v, "verilator resolves but the version was not reported"
     assert "Verilator" in v or v == "present"
 

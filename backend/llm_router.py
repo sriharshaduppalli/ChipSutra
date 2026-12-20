@@ -10,6 +10,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 from core.errors import public_error
+from core.toolchain import MODEL_DEFAULT, MODEL_FAST, MODEL_LARGE
 
 from llm_provider import ollama_runtime_options
 
@@ -24,19 +25,19 @@ _PREWARM_STATE: Dict[str, Any] = {
 
 
 def model_3b() -> str:
-    return os.environ.get("CHIPSUTRA_MODEL_3B") or "chipsutra-vlsi:3b"
+    return os.environ.get("CHIPSUTRA_MODEL_3B") or MODEL_FAST
 
 
 def model_7b() -> str:
-    return os.environ.get("CHIPSUTRA_MODEL_7B") or "chipsutra-vlsi:7b"
+    return os.environ.get("CHIPSUTRA_MODEL_7B") or MODEL_DEFAULT
 
 
 def model_14b() -> str:
-    return os.environ.get("CHIPSUTRA_MODEL_14B") or "chipsutra-vlsi:14b"
+    return os.environ.get("CHIPSUTRA_MODEL_14B") or MODEL_LARGE
 
 
 def preferred_model() -> str:
-    """Product default: 7B when set via OLLAMA_MODEL, else chipsutra-vlsi:7b."""
+    """OLLAMA_MODEL when set, else the product default (7B) tag."""
     env = (os.environ.get("OLLAMA_MODEL") or "").strip()
     if env:
         return env

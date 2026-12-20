@@ -1,6 +1,7 @@
 import React from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "@/context/AuthContext";
+import { API } from "@/lib/api";
 import { Toaster } from "sonner";
 import Landing from "@/pages/Landing";
 import Login from "@/pages/Login";
@@ -35,7 +36,7 @@ class ErrorBoundary extends React.Component {
             <div className="text-rose-400 text-base">Something went wrong</div>
             <p className="text-slate-400">
               {apiDown
-                ? "Backend looks unreachable. Start ChipSutra with scripts/start-chipsutra.ps1 and confirm http://localhost:8001/api/health."
+                ? `Backend looks unreachable. Start ChipSutra with scripts/start-chipsutra.ps1 and confirm ${API}/health.`
                 : msg}
             </p>
             <button

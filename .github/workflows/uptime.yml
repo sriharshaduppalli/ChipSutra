@@ -26,11 +26,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Read toolchain.json
+        id: toolchain
+        run: python3 scripts/toolchain.py github-output >> "$GITHUB_OUTPUT"
+
       - name: Probe API and app
         id: probe
         env:
-          API_URL: ${{ vars.PUBLIC_API_URL || 'https://api.chipsutra.org' }}
-          APP_URL: ${{ vars.PUBLIC_APP_URL || 'https://chipsutra.org' }}
+          API_URL: ${{ vars.PUBLIC_API_URL || steps.toolchain.outputs.urls_public_api }}
+          APP_URL: ${{ vars.PUBLIC_APP_URL || steps.toolchain.outputs.urls_public_app }}
         run: |
           chmod +x scripts/prod-smoke.sh
           ./scripts/prod-smoke.sh "$API_URL" "$APP_URL"
