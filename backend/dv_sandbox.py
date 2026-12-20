@@ -26,6 +26,8 @@ import shutil
 import subprocess
 from typing import Dict, List, Optional
 
+from core.errors import public_error
+
 # Defaults chosen to keep a normal build working while stopping runaway processes.
 # A Verilator build of a block-level DUT peaks well under 2 GB.
 DEFAULT_MEM_MB = 2048
@@ -363,7 +365,7 @@ def run_sandboxed(
             "ok": False,
             "returncode": None,
             "stdout": "",
-            "stderr": f"{type(exc).__name__}: {exc}",
+            "stderr": public_error(exc, "Sandboxed command"),
             "mode": used,
             "limits": wrapped["limits"],
             "timed_out": False,

@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from core.errors import PublicError
 from core.sv import ports_brief as _ports_brief
 from core.sv import raw_decl
 from tb_skeleton import classify_ports
@@ -94,7 +95,7 @@ _CHECK_RE = re.compile(
 _FENCE_RE = re.compile(r"```(?:systemverilog|sv)?\s*(.*?)```", re.S)
 
 
-class ScoreboardFillError(ValueError):
+class ScoreboardFillError(PublicError, ValueError):
     """The model did not return a usable scoreboard. Caller keeps the X-check."""
 
 

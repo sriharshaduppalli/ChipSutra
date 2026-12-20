@@ -21,6 +21,8 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence
 
+from core.errors import log_exception
+
 DEFAULT_DIM = 512
 # Strong small retrieval model (CPU-friendly). Override with RAG_VECTOR_MODEL.
 # Alternatives: all-MiniLM-L6-v2 (faster), BAAI/bge-base-en-v1.5 (heavier).
@@ -98,7 +100,10 @@ def _load_st_model():
         _ST_MODEL = SentenceTransformer(os.environ.get("RAG_VECTOR_MODEL", DEFAULT_ST_MODEL))
     except Exception as e:  # offline / missing weights / broken install
         _ST_FAILED = True
-        _NOTE = f"sentence-transformers unavailable ({e}); using hashed-tfidf"
+        _NOTE = (
+            f"sentence-transformers unavailable (log ref {log_exception(e, 'sentence-transformers load')}); "
+            "using hashed-tfidf"
+        )
         _ST_MODEL = None
     return _ST_MODEL
 
