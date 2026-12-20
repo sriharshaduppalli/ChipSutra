@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from core.paths import dv_input_file
+
 # Map/CSR entry name; bounded because an unanchored `[A-Za-z_]\w*` is quadratic
 # on one long word.
 _NAME = r"[A-Za-z_]\w{0,127}"
@@ -34,7 +36,12 @@ _SCALE_ALIAS = {
 }
 
 
-def _as_dict(raw: Union[dict, str, None]) -> Dict[str, Any]:
+def _as_dict(raw: Union[dict, str, None], *, operator_path: bool = False) -> Dict[str, Any]:
+    """Config from a dict, JSON text, or a file path.
+
+    Request paths must lie inside `CHIPSUTRA_DV_FILE_ROOTS`; `operator_path` is for
+    the deployment's own `CHIPSUTRA_DV_CONFIG`, which may name any file.
+    """
     if raw is None:
         return {}
     if isinstance(raw, dict):
@@ -48,8 +55,12 @@ def _as_dict(raw: Union[dict, str, None]) -> Dict[str, Any]:
             return val if isinstance(val, dict) else {"topology": val}
         except json.JSONDecodeError:
             return {}
-    p = Path(text)
-    if p.is_file():
+    if operator_path:
+        p = Path(text.strip('"'))
+        p = p if p.is_file() else None
+    else:
+        p = dv_input_file(text)
+    if p:
         try:
             val = json.loads(p.read_text(encoding="utf-8"))
             return val if isinstance(val, dict) else {}
@@ -196,7 +207,7 @@ def parse_dv_config(
     if env:
         env_raw = os.environ.get("CHIPSUTRA_DV_CONFIG") or ""
         if env_raw.strip():
-            data.update(_as_dict(env_raw))
+            data.update(_as_dict(env_raw, operator_path=True))
     data.update(_as_dict(raw))
     prompt_knobs = _knobs_from_prompt(prompt)
     knobs = dict(data.get("protocol_knobs") or data.get("knobs") or {})
@@ -482,7 +493,9 @@ def example_config() -> Dict[str, Any]:
     return {
         "scale": "ip",
         "enable_ral": True,
-        "ip_hjson": "(optional path to OpenTitan/reggen IP .hjson — imported into csr_list)",
+        "ip_hjson": (
+            "(optional OpenTitan/reggen IP .hjson inside CHIPSUTRA_DV_FILE_ROOTS — imported into csr_list)"
+        ),
         "protocol_knobs": {"spi_mode": 0},
         "memory_map": [{"name": "REGS", "base": "0x0", "size": "0x1000"}],
         "csr_list": [

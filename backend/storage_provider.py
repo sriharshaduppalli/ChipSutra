@@ -27,6 +27,8 @@ import logging
 from pathlib import Path
 import requests
 
+from core.paths import contained_path
+
 logger = logging.getLogger("chipsutra.storage")
 
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
@@ -142,11 +144,10 @@ def _clean_parts(rel_path: str) -> list:
 def _safe_local_path(rel_path: str) -> Path:
     """Resolve `rel_path` strictly inside `LOCAL_ROOT` — blocks `..`, absolute, and null-byte traversal."""
     parts = _clean_parts(rel_path)
-    root = LOCAL_ROOT.resolve()
-    full = (root / "/".join(parts)).resolve()
-    if not full.is_relative_to(root):
-        raise ValueError("Resolved storage path escapes LOCAL_ROOT")
-    return full
+    try:
+        return contained_path(LOCAL_ROOT, "/".join(parts))
+    except ValueError:
+        raise ValueError("Resolved storage path escapes LOCAL_ROOT") from None
 
 
 def put_object(path: str, data: bytes, content_type: str = "application/octet-stream") -> dict:

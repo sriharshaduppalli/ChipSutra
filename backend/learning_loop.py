@@ -34,6 +34,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
+from core.errors import public_error
+
 _log = logging.getLogger("chipsutra.learning")
 
 # Counters for the honest status surface (see learning_health).
@@ -88,8 +90,7 @@ def _append(path: Path, record: Dict[str, Any]) -> Optional[Path]:
         return path
     except Exception as exc:
         _WRITE_ERRORS += 1
-        _LAST_WRITE_ERROR = f"{type(exc).__name__}: {exc}"[:200]
-        _log.warning("learning row not written to %s: %s", path, _LAST_WRITE_ERROR)
+        _LAST_WRITE_ERROR = public_error(exc, "Learning row write", log=_log)
         return None
 
 
@@ -114,7 +115,7 @@ def learning_health() -> Dict[str, Any]:
         why = ""
     except Exception as exc:
         writable = False
-        why = f"{type(exc).__name__}: {exc}"[:200]
+        why = public_error(exc, "Learning store write probe", log=_log)
     return {
         "dir": str(d),
         "writable": writable,

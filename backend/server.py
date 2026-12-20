@@ -27,6 +27,8 @@ from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 
+from core.errors import public_error
+
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
 from eda_exec import sandboxed_exec
 from llm_provider import stream_chat as llm_stream_chat, available_providers as llm_available_providers, ollama_status as llm_ollama_status
@@ -864,14 +866,16 @@ async def health():
         mongo = {"ok": True, "error": None}
     except Exception as e:
         err = str(e)
+        logger.warning("health: Mongo ping failed: %s", err[:240])
+        tls = "SSL" in err or "TLS" in err or "tlsv1" in err.lower()
         hint = None
-        if "SSL" in err or "TLS" in err or "tlsv1" in err.lower():
+        if tls:
             hint = (
                 "MongoDB Atlas Network Access is blocking this host. "
                 "For multi-user online ChipSutra: allow 0.0.0.0/0 (API→Atlas only; users never connect to Mongo)."
                 + _public_ipv4_for_atlas_hint()
             )
-        mongo = {"ok": False, "error": err[:240], "hint": hint}
+        mongo = {"ok": False, "error": "tls_handshake_failed" if tls else "unreachable", "hint": hint}
     status = "healthy" if mongo["ok"] else "degraded"
     return {
         "status": status,
@@ -1427,9 +1431,8 @@ async def delete_project(pid: str, user=Depends(get_current_user)):
     try:
         purged = await purge_project(db, pid, adelete_object)
     except Exception as exc:
-        logger.warning("project purge incomplete for %s: %s", pid, exc)
         await db.files.update_many({"project_id": pid}, {"$set": {"is_deleted": True}})
-        purged = {"error": str(exc)[:120]}
+        purged = {"error": public_error(exc, f"Project {pid} purge", log=logger)}
     return {"ok": True, "purged": purged}
 
 # =========================
@@ -3473,9 +3476,7 @@ async def generate_stream(
                 done_payload["formal"] = formal_info
             yield _sse(done_payload)
         except Exception as e:
-            logger.exception("Generation error")
-            # Timeout exceptions often have empty str() — keep the class name
-            err = str(e).strip() or type(e).__name__
+            err = _generation_error(e)
             await db.generations.update_one({"id": gen_id}, {"$set": {"status": "error", "error": err}})
             yield _sse({'type': 'error', 'error': err})
 
@@ -3486,9 +3487,9 @@ async def generate_stream(
                     yield frame
         except ComputeBusyError as busy:
             await db.generations.update_one(
-                {"id": gen_id}, {"$set": {"status": "error", "error": str(busy)}}
+                {"id": gen_id}, {"$set": {"status": "error", "error": _LLM_BUSY_MSG}}
             )
-            yield _sse({"type": "error", "error": str(busy), "retry_after_s": busy.retry_after_s})
+            yield _sse({"type": "error", "error": _LLM_BUSY_MSG, "retry_after_s": busy.retry_after_s})
 
     async def _producer() -> None:
         """Drive event_gen to completion, persisting every event.
@@ -3504,13 +3505,11 @@ async def generate_stream(
             async for frame in _guarded_event_gen():
                 await rec.record(frame)
         except Exception as exc:  # never lose the terminal status
-            logger.exception("durable producer failed")
-            await rec.record(
-                _sse({"type": "error", "error": str(exc).strip() or type(exc).__name__})
-            )
+            err = _generation_error(exc)
+            await rec.record(_sse({"type": "error", "error": err}))
             try:
                 await db.generations.update_one(
-                    {"id": gen_id}, {"$set": {"status": "error", "error": str(exc)[:300]}}
+                    {"id": gen_id}, {"$set": {"status": "error", "error": err}}
                 )
             except Exception:
                 pass
@@ -4727,6 +4726,17 @@ _SYNTH_ARTIFACTS = ("synth.json", "synth_netlist.v")
 _COMPUTE_BUSY_MSG = (
     "EDA compute is busy (per-user job limit or a full queue). Retry in a few seconds."
 )
+_LLM_BUSY_MSG = (
+    "Generation compute is busy (per-user job limit or a full queue). Retry in a few seconds."
+)
+
+
+def _generation_error(exc: BaseException) -> str:
+    """Client text for a failed generation; the traceback goes to the server log."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        logger.warning("Generation timed out", exc_info=exc)
+        return "Generation timed out: the model did not answer in time. Retry, or pick a smaller model."
+    return public_error(exc, "Generation", log=logger)
 
 
 class RunInputError(RuntimeError):
@@ -4737,14 +4747,11 @@ def _client_error(exc: BaseException, ctx: str) -> str:
     """Text for a failed run step that is safe to stream to the client.
 
     Authored `RunInputError` text is shown as is. Other exceptions are logged
-    server-side; public deployments show only a generic note.
+    server-side and the client gets a generic note with the log reference.
     """
     if isinstance(exc, RunInputError):
         return f"{ctx}: {exc}"
-    logger.warning("%s failed", ctx, exc_info=exc)
-    if PUBLIC_MODE:
-        return f"{ctx}: internal error ({type(exc).__name__}); details are in the server log"
-    return f"{ctx}: {exc}"
+    return public_error(exc, ctx, log=logger)
 
 
 def _level_error_colon(line: str) -> str:
@@ -5691,7 +5698,7 @@ async def import_golden_duts(pid: str, inp: ImportGoldenIn, user=Depends(get_cur
             name = os.path.basename(str(raw or "").strip())
             if name not in available:
                 raise HTTPException(400, f"Unknown golden DUT: {raw}")
-            wanted.append(name)
+            wanted.append(available[name]["name"])
     if not wanted:
         raise HTTPException(400, "No golden DUTs selected")
 
