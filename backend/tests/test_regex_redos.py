@@ -16,6 +16,7 @@ import dv_user_config
 import fcov_lint
 import rtl_ports
 import spec_ir
+import spec_trace
 import sva_lint
 import tb_architecture
 import tb_class_lint as cl
@@ -84,6 +85,19 @@ ATTACKS = [
     ("module m #(", "parameter [ "),
     ("module m (input [$clog2(0", " "),
     ("class my_scoreboard; expected = 1;\n", "\n "),
+    # Datasheet-style spec bullets, section labels, verify lists, timing numbers.
+    ("- tx_data", " "),
+    ("- tx_data[7:0]", " "),
+    ("", "- a ("),
+    ("- Power", " &"),
+    ("- Timing", " \t"),
+    ("verify", " "),
+    ("verify a", ", "),
+    ("", "1 MHz "),
+    ("", "434 clock "),
+    ("", "TEST a "),
+    ("", "begin_test( "),
+    ("always @(", "posedge "),
 ]
 
 # Guards that make the lint/repair passes reach their regexes.
@@ -121,6 +135,9 @@ TARGETS = {
     "analyze_tb_architecture": tb_architecture.analyze_tb_architecture,
     "lint_sva": sva_lint.lint_sva,
     "extract_spec_ir": spec_ir.extract_spec_ir,
+    "parse_test_results": spec_trace.parse_test_results,
+    "bench_tests": spec_trace.bench_tests,
+    "reset_style_check": lambda s: spec_trace.reset_style_check({"kind": "sync"}, s, "rst_n"),
     "extract_modules": rtl_ports.extract_modules,
     "clean_port_list": rtl_ports._clean_port_list,
     "as_int": as_int,
