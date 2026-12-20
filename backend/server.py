@@ -1,5 +1,6 @@
 from dotenv import load_dotenv
 from pathlib import Path
+# Before any core import: core.layout and core.toolchain read .env overrides at import.
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
@@ -28,7 +29,8 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, EmailStr, Field
 
 from core.errors import PublicError, public_error
-from core.toolchain import MODEL_DEFAULT, find_tool, has_tool
+from core.layout import GOLDEN_DIR, MODELFILES_DIR, VENV_DIR
+from core.toolchain import BACKEND_PORT, MODEL_DEFAULT, PYTHON_VERSION, find_tool, has_tool
 
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
 from eda_exec import sandboxed_exec
@@ -683,15 +685,15 @@ def _guard_python_for_atlas() -> None:
     if sys.platform != "win32":
         return
     if sys.version_info >= (3, 14):
-        venv_py = ROOT_DIR / ".venv" / "Scripts" / "python.exe"
+        venv_py = VENV_DIR / "Scripts" / "python.exe"
         raise RuntimeError(
-            f"MongoDB Atlas on Windows needs Python 3.11 or 3.12 (you are on {sys.version.split()[0]}). "
+            f"MongoDB Atlas on Windows needs Python 3.11 or {PYTHON_VERSION} (you are on {sys.version.split()[0]}). "
             "Do not use the default `python` on PATH. Run:\n"
             f"  cd {ROOT_DIR}\n"
-            "  py -3.12 -m venv .venv\n"
+            f"  py -{PYTHON_VERSION} -m venv .venv\n"
             "  .\\.venv\\Scripts\\Activate.ps1\n"
             "  pip install -r requirements-oss.txt\n"
-            "  python -m uvicorn server:app --host 0.0.0.0 --port 8001\n"
+            f"  python -m uvicorn server:app --host 0.0.0.0 --port {BACKEND_PORT}\n"
             "Or: .\\run-backend.ps1\n"
             + (f"(venv exists: {venv_py})" if venv_py.is_file() else "")
         )
@@ -4180,7 +4182,7 @@ async def learning_loop_status(user=Depends(get_current_user)):
         "recording nothing and cannot improve yet."
     )
     try:
-        _card = Path(__file__).resolve().parent.parent / "models" / "chipsutra-vlsi" / "learning" / "MODEL_CARD.md"
+        _card = MODELFILES_DIR / "learning" / "MODEL_CARD.md"
         st["model_card"] = str(_card) if _card.is_file() else None
     except Exception:
         st["model_card"] = None
@@ -5627,7 +5629,6 @@ async def get_template(tid: str):
 # =========================
 # Golden reference DUTs (backend/knowledge/golden)
 # =========================
-GOLDEN_DIR = ROOT_DIR / "knowledge" / "golden"
 
 
 def _golden_descriptions() -> dict:

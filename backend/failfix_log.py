@@ -2,17 +2,15 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from core.layout import failfix_log_path
+
 
 def failfix_path() -> Path:
-    raw = (os.environ.get("CHIPSUTRA_FAILFIX_JSONL") or "").strip()
-    if raw:
-        return Path(raw)
-    return Path(__file__).resolve().parent / "storage" / "failfix.jsonl"
+    return failfix_log_path()
 
 
 def append_failfix(record: Dict[str, Any], *, path: Optional[Path] = None) -> Optional[Path]:

@@ -18,7 +18,7 @@ try:  # optional: vector/embedding reranking. Keyword retrieval works without it
 except Exception:  # pragma: no cover - module absent or broken import
     rag_vector = None  # type: ignore[assignment]
 
-KNOWLEDGE_DIR = Path(__file__).resolve().parent / "knowledge"
+from core.layout import KNOWLEDGE_DIR
 
 # Not RAG corpus (Modelfile authoring / internal)
 _SKIP_KNOWLEDGE_FILES = frozenset({"vlsi_system.txt", "readme.txt"})

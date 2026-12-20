@@ -20,9 +20,10 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import EVAL_SUITE_DIR, TOOLS_DIR  # noqa: E402
 from core.toolchain import MODEL_DEFAULT, OLLAMA_LOCAL_URL  # noqa: E402
 # Prefer backend/tools Verilator shim (WSL) when not already on PATH
-_TOOLS = ROOT / "tools"
+_TOOLS = TOOLS_DIR
 if _TOOLS.is_dir():
     os.environ["PATH"] = str(_TOOLS) + os.pathsep + os.environ.get("PATH", "")
 
@@ -32,7 +33,7 @@ from tb_class_lint import score_class_sv_competitive, lint_class_sv_tb  # noqa: 
 from dv_planner import classify_dut  # noqa: E402
 from llm_provider import ollama_runtime_options  # noqa: E402
 
-SUITE = Path(__file__).resolve().parent / "eval_suite"
+SUITE = EVAL_SUITE_DIR
 DUTS = SUITE / "duts"
 PREMIUM = SUITE / "premium_refs"
 OUT = SUITE / "chipsutra_out"

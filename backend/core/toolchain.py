@@ -20,15 +20,22 @@ import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+from core.layout import TOOLS_DIR
 
 MODEL_DEFAULT = "chipsutra-vlsi:7b"
 MODEL_FAST = "chipsutra-vlsi:3b"
 MODEL_LARGE = "chipsutra-vlsi:14b"
 OLLAMA_PORT = 11434
 OLLAMA_LOCAL_URL = f"http://127.0.0.1:{OLLAMA_PORT}"
+BACKEND_PORT = 8001
+PYTHON_VERSION = "3.12"
 
-TOOLS_DIR = Path(__file__).resolve().parent.parent / "tools"
+# Where distro packages install tools; used inside a Linux sandbox, whose login shell
+# does not inherit this process's PATH.
+LINUX_BIN_DIR = "/usr/bin"
+WSL_DISTRO_DEFAULT = "Ubuntu"
 
 
 @dataclass(frozen=True)
@@ -109,3 +116,24 @@ def find_tool(key: str) -> Optional[str]:
 
 def has_tool(key: str) -> bool:
     return find_tool(key) is not None
+
+
+def sandbox_tool(key: str) -> str:
+    """Path for running `key` inside a sandbox: absolute on Linux, never a Windows shim.
+
+    On Windows the sandbox is WSL, where the bare name resolves on WSL's own PATH.
+    """
+    found = find_tool(key)
+    if found and not found.lower().endswith((".bat", ".cmd")):
+        return found
+    name = TOOLS[key].names[0]
+    return name if os.name == "nt" else f"{LINUX_BIN_DIR}/{name}"
+
+
+def wsl_distro() -> str:
+    return (os.environ.get("CHIPSUTRA_WSL_DISTRO") or "").strip() or WSL_DISTRO_DEFAULT
+
+
+def wsl_argv(*argv: str) -> List[str]:
+    """`wsl -d <distro> -e <argv...>` for the configured distro."""
+    return [find_tool("wsl") or "wsl", "-d", wsl_distro(), "-e", *argv]

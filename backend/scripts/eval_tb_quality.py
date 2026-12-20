@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import EVAL_SUITE_DIR  # noqa: E402
 
 from bench_claim import admit_tb_source  # noqa: E402
 from dv_mutation import generate_mutants  # noqa: E402
@@ -27,7 +28,7 @@ from tb_lint import extract_sv  # noqa: E402
 from tb_skeleton import module_has_known_golden, render_class_sv_tb  # noqa: E402
 from tb_staged import assert_driver_covers_scenarios  # noqa: E402
 
-SUITE = Path(__file__).resolve().parent / "eval_suite"
+SUITE = EVAL_SUITE_DIR
 OUT = SUITE / "chipsutra_out"
 REPORTS = SUITE / "reports"
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import GOLDEN_DIR  # noqa: E402
 
 from coverage_loop import rank_holes, build_closure_prompt, suggest_resim_plan, closure_status
 from rag import retrieve, rag_status
@@ -67,7 +68,7 @@ def main() -> int:
     blob = " ".join((h.get("body") or "") + (h.get("title") or "") for h in hits).lower()
     assert "cover" in blob or "bin" in blob
 
-    golden = ROOT / "knowledge" / "golden"
+    golden = GOLDEN_DIR
     for name in [
         "counter.sv",
         "fifo.sv",

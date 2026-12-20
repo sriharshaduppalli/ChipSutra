@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from collections import Counter
 from datetime import datetime, timezone
@@ -35,6 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from core.errors import public_error
+from core.layout import learning_dir as _layout_learning_dir
 
 _log = logging.getLogger("chipsutra.learning")
 
@@ -43,7 +43,6 @@ _WRITE_ERRORS = 0
 _LAST_WRITE_ERROR: Optional[str] = None
 
 # ---- paths -----------------------------------------------------------------
-_DEFAULT_DIR = Path(__file__).resolve().parent / "storage" / "learning"
 
 # A QLoRA pass is worth starting at this many fail→fix pairs (LORA.md).
 FINETUNE_MIN_PAIRS = 200
@@ -54,8 +53,7 @@ _MAX_SV_CHARS = 24_000
 
 
 def learning_dir() -> Path:
-    raw = (os.environ.get("CHIPSUTRA_LEARNING_DIR") or "").strip()
-    return Path(raw) if raw else _DEFAULT_DIR
+    return _layout_learning_dir()
 
 
 def experience_path() -> Path:

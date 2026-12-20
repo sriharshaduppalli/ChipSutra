@@ -9,10 +9,11 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.layout import EVAL_SUITE_DIR  # noqa: E402
 from dv_mutation import mutation_test  # noqa: E402
 from tb_class_lint import repair_class_sv_tb  # noqa: E402
 
-SUITE = Path(__file__).resolve().parent / "eval_suite"
+SUITE = EVAL_SUITE_DIR
 CASES = [
     "counter_en",
     "sync_fifo8",

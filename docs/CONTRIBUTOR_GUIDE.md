@@ -33,6 +33,11 @@ the same PR. EDA binaries all resolve through `backend/core/toolchain.py`; point
 install with `CHIPSUTRA_<TOOL>_BIN` (see `backend/.env.example`). Never call `shutil.which` for a tool
 elsewhere.
 
+Every backend directory (knowledge base, goldens, fixtures, eval suite, tool shims, storage,
+learning log) comes from `backend/core/layout.py`, each with an env override, so a test or a
+deployment can relocate it without code edits. Import the constant instead of building a path from
+`__file__`; `tests/test_layout.py` fails on new hand-built paths.
+
 ## Development setup
 
 ### Option A — Docker (recommended)

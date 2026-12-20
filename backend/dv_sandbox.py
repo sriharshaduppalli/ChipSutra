@@ -26,7 +26,7 @@ import subprocess
 from typing import Dict, List, Optional
 
 from core.errors import log_exception, public_error
-from core.toolchain import find_tool, has_tool
+from core.toolchain import find_tool, has_tool, wsl_argv
 
 # Defaults chosen to keep a normal build working while stopping runaway processes.
 # A Verilator build of a block-level DUT peaks well under 2 GB.
@@ -39,12 +39,12 @@ def _wsl() -> Optional[str]:
     return find_tool("wsl")
 
 
-def _wsl_has(tool: str, distro: str = "Ubuntu") -> bool:
+def _wsl_has(tool: str) -> bool:
     if not _wsl():
         return False
     try:
         p = subprocess.run(
-            ["wsl", "-d", distro, "-e", "sh", "-lc", f"command -v {tool}"],
+            wsl_argv("sh", "-lc", f"command -v {tool}"),
             capture_output=True, text=True, timeout=15,
         )
         return p.returncode == 0 and bool((p.stdout or "").strip())
@@ -290,7 +290,7 @@ def wrap_command(
         # rlimits must be applied with WSL's own `sh`, not the Windows process.
         limited = _wrap_limits(lm, command, force_shell=True)
         inner = _bwrap_argv(_wsl_path(workdir), limited, writable=writable)
-        argv = ["wsl", "-d", "Ubuntu", "-e", "bash", "-lc", " ".join(_shquote(c) for c in inner)]
+        argv = wsl_argv("bash", "-lc", " ".join(_shquote(c) for c in inner))
         return {"argv": argv, "mode": "bwrap", "limits": lm}
 
     return {"argv": _wrap_limits(lm, command), "mode": "none", "limits": lm}

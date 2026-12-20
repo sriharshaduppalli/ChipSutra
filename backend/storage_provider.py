@@ -27,13 +27,14 @@ import logging
 from pathlib import Path
 import requests
 
+from core.layout import storage_dir
 from core.paths import contained_path
 
 logger = logging.getLogger("chipsutra.storage")
 
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
 STORAGE_MODE = os.environ.get("STORAGE_MODE", "auto").lower()
-LOCAL_ROOT = Path(os.environ.get("STORAGE_LOCAL_PATH", "./storage")).resolve()
+LOCAL_ROOT = storage_dir().resolve()
 
 EMERGENT_STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 _emergent_storage_key = None

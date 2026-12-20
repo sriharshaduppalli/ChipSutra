@@ -3,14 +3,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.layout import EVAL_SUITE_DIR, GOLDEN_DIR  # noqa: E402
 from dv_verify import verify_testbench
 from rtl_ports import extract_modules
 from tb_class_lint import lint_class_sv_tb, score_class_sv_competitive
 from tb_semantic import lint_semantic_golden
 
 ROOT = Path(__file__).resolve().parents[1]
-rtl = (ROOT / "scripts" / "eval_suite" / "duts" / "axi_lite_slave.sv").read_text(encoding="utf-8")
-gold = (ROOT / "knowledge" / "golden" / "axi_lite_class_sv_tb.sv").read_text(encoding="utf-8")
+rtl = (EVAL_SUITE_DIR / "duts" / "axi_lite_slave.sv").read_text(encoding="utf-8")
+gold = (GOLDEN_DIR / "axi_lite_class_sv_tb.sv").read_text(encoding="utf-8")
 
 mods = extract_modules(rtl)
 specs = mods[0]["ports"]

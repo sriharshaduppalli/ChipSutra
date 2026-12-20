@@ -28,6 +28,7 @@ REPO = ROOT.parent
 MODEL_DIR = REPO / "models" / "chipsutra-vlsi"
 LEARN_DIR = MODEL_DIR / "learning"
 sys.path.insert(0, str(ROOT))
+from core.layout import EVAL_SUITE_DIR, storage_dir  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
@@ -40,7 +41,7 @@ def run_gate() -> dict:
         text=True,
         timeout=3600,
     )
-    rep_path = ROOT / "scripts" / "eval_suite" / "reports" / "week1.json"
+    rep_path = EVAL_SUITE_DIR / "reports" / "week1.json"
     report = {}
     if rep_path.is_file():
         try:
@@ -165,7 +166,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--gate", action="store_true", help="run prove_designs.py first; skip export when red")
     ap.add_argument("--messages", action="store_true", help="write Modelfile MESSAGE candidates")
-    ap.add_argument("--out", type=str, default=str(ROOT / "storage" / "lora"))
+    ap.add_argument("--out", type=str, default=str(storage_dir() / "lora"))
     args = ap.parse_args()
 
     gate = None

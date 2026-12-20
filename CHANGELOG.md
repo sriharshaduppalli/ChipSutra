@@ -19,6 +19,13 @@ All notable changes to ChipSutra are recorded here. Format follows
 - Every EDA binary resolves through `backend/core/toolchain.py`, with a `CHIPSUTRA_<TOOL>_BIN`
   override per tool, replacing ~45 scattered `shutil.which` calls. `/api/health` reports the
   model tags, so the portal no longer hardcodes them.
+- Backend directories resolve through `backend/core/layout.py` (`CHIPSUTRA_KNOWLEDGE_DIR`,
+  `_FIXTURES_DIR`, `_EVAL_SUITE_DIR`, `_TOOLS_DIR`, `_MODELFILES_DIR`) instead of per-module
+  `Path(__file__)` arithmetic in ~30 modules and scripts. A relative `STORAGE_LOCAL_PATH`,
+  `CHIPSUTRA_LEARNING_DIR` or `CHIPSUTRA_FAILFIX_JSONL` now resolves against `backend/` rather than
+  the working directory, and the learning and fail-fix logs follow `STORAGE_LOCAL_PATH`. The WSL
+  distro is configurable with `CHIPSUTRA_WSL_DISTRO`; the backend port and Python version are
+  mirrored from `toolchain.json`.
 - One shared set of SV identifier, port, width, declaration and comment helpers in `backend/core`
   replaces 14 per-module copies.
 - EDA routes share one sandboxed tool runner and one SSE formatter in `server.py`.

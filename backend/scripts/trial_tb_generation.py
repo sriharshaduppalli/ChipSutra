@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import GOLDEN_DIR  # noqa: E402
 from core.toolchain import MODEL_FAST, OLLAMA_LOCAL_URL  # noqa: E402
 
 from rtl_ports import extract_modules
@@ -23,7 +24,7 @@ from tb_skeleton import (
 from tb_lint import lint_testbench, choose_testbench_output, extract_sv
 from kg_rating import auto_score_testbench
 
-GOLDEN = ROOT / "knowledge" / "golden"
+GOLDEN = GOLDEN_DIR
 
 SAMPLES = {
     "counter_enable": """
