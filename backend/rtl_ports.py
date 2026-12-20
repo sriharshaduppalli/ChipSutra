@@ -24,8 +24,12 @@ _ANSI_DECL = re.compile(
     re.IGNORECASE,
 )
 _MODULE_NAME = re.compile(r"\bmodule\s+(\w+)", re.IGNORECASE)
-_PARAM_OPEN = re.compile(r"\s*#\s*\(")
-_PORT_OPEN = re.compile(r"\s*\(")
+
+
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
 
 
 def _param_close(text: str, p0: int) -> Optional[Tuple[int, int]]:
@@ -37,10 +41,8 @@ def _param_close(text: str, p0: int) -> Optional[Tuple[int, int]]:
         k = text.find(")", i, limit)
         if k < 0:
             return None
-        t = k + 1
-        while t < len(text) and text[t].isspace():
-            t += 1
-        if t < len(text) and text[t] == "(":
+        t = _skip_ws(text, k + 1)
+        if text.startswith("(", t):
             return k, t + 1
         i = k + 1
 
@@ -61,9 +63,13 @@ def _module_headers(text: str):
         if not m:
             return
         params: Optional[str] = None
-        pa = _PARAM_OPEN.match(text, m.end())
-        if pa:
-            p0 = pa.end()
+        t = _skip_ws(text, m.end())
+        if text.startswith("#", t):
+            t = _skip_ws(text, t + 1)
+            if not text.startswith("(", t):
+                pos = m.start() + 1
+                continue
+            p0 = t + 1
             if not lo <= p0 < hi:
                 memo = _param_close(text, p0)
                 semi = text.find(";", p0)
@@ -72,17 +78,18 @@ def _module_headers(text: str):
                 pos = m.start() + 1
                 continue
             params, q = text[p0 : memo[0]], memo[1]
+        elif text.startswith("(", t):
+            q = t + 1
         else:
-            po = _PORT_OPEN.match(text, m.end())
-            if not po:
-                pos = m.start() + 1
-                continue
-            q = po.end()
+            pos = m.start() + 1
+            continue
         e = text.find(");", q)
         if e < 0:
             return
         pos = e + 2
         yield m.group(1), params, text[q:e], pos
+
+
 # Non-ANSI: module m(a,b); input a; output [7:0] b;
 _LEGACY_PORT = re.compile(
     rf"^\s*({_DIRECTION})\s+"
