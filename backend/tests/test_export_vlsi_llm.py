@@ -203,6 +203,7 @@ def test_mirror_env_comes_from_toolchain_json(ex):
         "OLLAMA_URL": f"http://localhost:{tc['ports']['ollama']}",
         "OLLAMA_DOWNLOAD_URL": tc["ollama"]["download_url"],
         "OLLAMA_WINGET_ID": tc["ollama"]["winget_id"],
+        "CHIPSUTRA_PYTHON_VERSION": tc["runtime"]["python"],
     }
     assert (ROOT / tc["paths"]["modelfiles"] / f"Modelfile.{tag}").is_file()
 

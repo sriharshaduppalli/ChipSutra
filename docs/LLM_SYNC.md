@@ -53,7 +53,7 @@ stale in the mirror and deleted on export. Source paths come from `toolchain.jso
 
 `toolchain.env` is the mirror's single settings file, generated from `toolchain.json`: the model
 name and default tag (`models.fast`), the local Ollama URL (`ports.ollama`), and the Ollama
-download URL and winget ID (`ollama.*`). The mirror's scripts load it and let an environment
+download URL and winget ID (`ollama.*`), and the Python version its CI uses (`runtime.python`). The mirror's scripts load it and let an environment
 variable of the same name override any value. Change these in `toolchain.json`, then export.
 
 **Not mirrored on purpose:** `LORA.md` is ChipSutra-internal (it references `scripts/export_lora_dataset.py`

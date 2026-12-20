@@ -71,6 +71,7 @@ def mirror_env(tc: dict = _TC) -> str:
         ("OLLAMA_URL", f"http://localhost:{tc['ports']['ollama']}"),
         ("OLLAMA_DOWNLOAD_URL", tc["ollama"]["download_url"]),
         ("OLLAMA_WINGET_ID", tc["ollama"]["winget_id"]),
+        ("CHIPSUTRA_PYTHON_VERSION", tc["runtime"]["python"]),
     ]
     head = [
         "# Generated from ChipSutra toolchain.json by scripts/export_vlsi_llm.py. Do not edit here.",

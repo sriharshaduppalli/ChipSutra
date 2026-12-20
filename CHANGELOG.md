@@ -20,7 +20,7 @@ All notable changes to ChipSutra are recorded here. Format follows
   Icarus extra include dirs are now `CHIPSUTRA_IVERILOG_INCDIR`.
 - The ChipSutra-VLSI-LLM mirror follows `toolchain.json` too. The exporter discovers every
   `Modelfile.<tag>`, reports Modelfiles the mirror should delete, and publishes a generated
-  `toolchain.env` (model name, default tag, Ollama URL, download URL, winget ID) that the mirror's
+  `toolchain.env` (model name, default tag, Ollama URL, download URL, winget ID, CI Python) that the mirror's
   scripts read. The Compose `ollama-bootstrap` derives the Modelfile from the tag and the base from
   its `FROM` line, and fails on an unknown tag instead of silently building 3b. `toolchain.py check`
   verifies each `models.*` tag has a Modelfile and that `models.fast_base` matches its `FROM`. The
