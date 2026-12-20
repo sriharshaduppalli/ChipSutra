@@ -137,6 +137,9 @@ MIRRORS: Tuple[Mirror, ...] = (
     Mirror(("backend/core/toolchain.py",), r'^MODEL_FAST = "(?P<v>[^"]+)"$', "{models.fast}"),
     Mirror(("backend/core/toolchain.py",), r'^MODEL_LARGE = "(?P<v>[^"]+)"$', "{models.large}"),
     Mirror(("backend/core/toolchain.py",), r"^OLLAMA_PORT = (?P<v>\d+)$", "{ports.ollama}"),
+    Mirror(("backend/core/toolchain.py",), r"^BACKEND_PORT = (?P<v>\d+)$", "{ports.backend}"),
+    Mirror(("backend/core/toolchain.py",), r'^PYTHON_VERSION = "(?P<v>[^"]+)"$', "{runtime.python}"),
+    Mirror(("backend/core/layout.py",), r'^MODELFILES_REL = "(?P<v>[^"]+)"$', "{paths.modelfiles}"),
     Mirror(
         (".github/workflows/reusable-python-ci.yml",),
         r'^      python-version:\n(?:        [^\n]*\n)*?        default: "(?P<v>[^"]+)"$',

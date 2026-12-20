@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import KNOWLEDGE_DIR, storage_dir  # noqa: E402
 from core.toolchain import MODEL_FAST, OLLAMA_LOCAL_URL  # noqa: E402
 
 from rtl_ports import extract_modules
@@ -23,8 +24,8 @@ from tb_lint import lint_testbench, choose_testbench_output, extract_sv, stamp_t
 from kg_rating import auto_score_testbench
 from dv_planner import plan_generation
 
-SAMPLES_DIR = ROOT / "knowledge" / "samples"
-OUT_DIR = ROOT / "storage" / "sample_tb_review"
+SAMPLES_DIR = KNOWLEDGE_DIR / "samples"
+OUT_DIR = storage_dir() / "sample_tb_review"
 
 
 def _has_golden(sv: str) -> bool:

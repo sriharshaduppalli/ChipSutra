@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import GOLDEN_DIR  # noqa: E402
 
 from dv_planner import plan_generation
 from rtl_ports import extract_modules
@@ -20,7 +21,7 @@ from tb_lint import lint_testbench
 from tb_skeleton import render_randomized_tb
 from kg_rating import auto_score_testbench
 
-GOLDEN = ROOT / "knowledge" / "golden"
+GOLDEN = GOLDEN_DIR
 
 SAMPLES = {
     "counter_enable": """

@@ -7,7 +7,6 @@ implies isolation was exercised.
 """
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -26,18 +25,10 @@ from dv_sandbox import (
 
 
 def _bwrap_available() -> bool:
-    if shutil.which("bwrap"):
-        return True
-    if not shutil.which("wsl"):
-        return False
-    try:
-        p = subprocess.run(
-            ["wsl", "-d", "Ubuntu", "-e", "sh", "-lc", "command -v bwrap"],
-            capture_output=True, text=True, timeout=15,
-        )
-        return p.returncode == 0 and bool((p.stdout or "").strip())
-    except Exception:
-        return False
+    from core.toolchain import has_tool
+    from dv_sandbox import _wsl_has
+
+    return has_tool("bwrap") or _wsl_has("bwrap")
 
 
 needs_sandbox = pytest.mark.skipif(

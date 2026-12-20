@@ -4,6 +4,7 @@ import asyncio
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.layout import EVAL_SUITE_DIR  # noqa: E402
 from core.toolchain import MODEL_DEFAULT, OLLAMA_LOCAL_URL  # noqa: E402
 from dv_verify import verify_testbench  # noqa: E402
 from tb_class_lint import lint_class_sv_tb, repair_class_sv_tb  # noqa: E402
@@ -14,7 +15,7 @@ import os
 
 os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
 
-SUITE = Path(__file__).resolve().parent / "eval_suite"
+SUITE = EVAL_SUITE_DIR
 rtl = (SUITE / "duts" / "sync_fifo8.sv").read_text(encoding="utf-8")
 tb = repair_class_sv_tb((SUITE / "chipsutra_out" / "sync_fifo8_tb.sv").read_text(encoding="utf-8"))
 

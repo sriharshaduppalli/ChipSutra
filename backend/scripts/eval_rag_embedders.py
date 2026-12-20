@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import storage_dir  # noqa: E402
 
 # Fresh process — import after path
 import rag  # noqa: E402
@@ -134,7 +135,7 @@ def main() -> int:
     ap.add_argument(
         "--out",
         type=str,
-        default=str(ROOT / "storage" / "rag_embedder_trial.json"),
+        default=str(storage_dir() / "rag_embedder_trial.json"),
     )
     args = ap.parse_args()
 

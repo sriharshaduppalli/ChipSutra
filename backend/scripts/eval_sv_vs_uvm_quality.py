@@ -20,10 +20,11 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import EVAL_SUITE_DIR, TOOLS_DIR  # noqa: E402
 from core.toolchain import MODEL_DEFAULT, OLLAMA_LOCAL_URL  # noqa: E402
 os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
 os.environ.setdefault("PYTHONUNBUFFERED", "1")
-_TOOLS = ROOT / "tools"
+_TOOLS = TOOLS_DIR
 if _TOOLS.is_dir():
     os.environ["PATH"] = str(_TOOLS) + os.pathsep + os.environ.get("PATH", "")
 
@@ -54,8 +55,8 @@ from tb_skeleton import (  # noqa: E402
 from tb_uvm_lint import lint_uvm_tb  # noqa: E402
 from tb_uvm_skeleton import render_uvm_smoke_tb  # noqa: E402
 
-DUTS = Path(__file__).resolve().parent / "eval_suite" / "duts"
-OUT = Path(__file__).resolve().parent / "eval_suite" / "sv_vs_uvm_out"
+DUTS = EVAL_SUITE_DIR / "duts"
+OUT = EVAL_SUITE_DIR / "sv_vs_uvm_out"
 SKEL_OUT = OUT / "skeleton"
 OLLAMA = os.environ.get("OLLAMA_URL", OLLAMA_LOCAL_URL).rstrip("/")
 MODEL = os.environ.get("OLLAMA_MODEL", MODEL_DEFAULT)

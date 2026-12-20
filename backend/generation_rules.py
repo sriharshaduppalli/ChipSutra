@@ -6,7 +6,6 @@ ports are discouraged. User RTL / parsed port blocks still win on conflict.
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import List, Optional
 
 from tb_methodology import normalize_methodology, rules_for_methodology
@@ -14,7 +13,7 @@ from tb_methodology import normalize_methodology, rules_for_methodology
 # Golden reference TBs injected into the prompt for known protocols.
 # RAG only indexes .txt knowledge; these .sv goldens are the strongest signal
 # a small local model gets for bus protocols — inject them directly.
-_GOLDEN_DIR = Path(__file__).resolve().parent / "knowledge" / "golden"
+from core.layout import GOLDEN_DIR as _GOLDEN_DIR
 GOLDEN_REF_BY_PROTOCOL = {
     # Bus protocols only — full gold in the prompt. Simple DUTs (counter/parity/…)
     # rely on Modelfile few-shot; injecting a 200-line gold destroys CPU TTFT.

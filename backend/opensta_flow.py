@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.layout import FIXTURES_DIR
 from core.toolchain import find_tool
 
 
@@ -67,12 +67,12 @@ def liberty_is_plausible(text: str) -> bool:
 
 def demo_liberty_path() -> Optional[str]:
     """Bundled INV/BUF/NAND2/DFF liberty for laptop STA smoke (not a foundry PDK)."""
-    p = Path(__file__).resolve().parent / "fixtures" / "chipsutra_demo.lib"
+    p = FIXTURES_DIR / "chipsutra_demo.lib"
     return str(p) if p.is_file() else None
 
 
 def demo_netlist_path() -> Optional[str]:
-    p = Path(__file__).resolve().parent / "fixtures" / "inv_chain.v"
+    p = FIXTURES_DIR / "inv_chain.v"
     return str(p) if p.is_file() else None
 
 

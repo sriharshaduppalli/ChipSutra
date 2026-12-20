@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from core.errors import public_error
-from core.toolchain import find_tool
+from core.toolchain import find_tool, sandbox_tool, wsl_argv
 
 
 def verilator_bin() -> Optional[str]:
@@ -74,7 +74,7 @@ def _sim_exec_cmd(vbin: str, top: str) -> List[str]:
     # +verilator+rand+reset+2 pairs with --x-initial unique (random power-up).
     plusargs = ["+verilator+rand+reset+2"]
     if vbin.lower().endswith((".bat", ".cmd")):
-        return ["wsl", "-d", "Ubuntu", "-e", f"./{rel}"] + plusargs
+        return wsl_argv(f"./{rel}") + plusargs
     return [os.path.join(".", rel)] + plusargs
 
 
@@ -176,14 +176,7 @@ def verify_sv_sources(
         # though it is on PATH outside, because the login shell the sandbox
         # spawns does not reproduce this process's PATH. The Windows .bat shim
         # also cannot run inside a namespace, so resolve past it.
-        if sandboxed:
-            found = find_tool("verilator")
-            if found and not found.lower().endswith((".bat", ".cmd")):
-                tool = found
-            else:
-                tool = "/usr/bin/verilator" if os.name != "nt" else "verilator"
-        else:
-            tool = vbin
+        tool = sandbox_tool("verilator") if sandboxed else vbin
 
         if mode in ("compile", "run"):
             # --assert is REQUIRED: without it Verilator drops assert statements

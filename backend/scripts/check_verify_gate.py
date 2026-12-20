@@ -6,12 +6,13 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.layout import EVAL_SUITE_DIR  # noqa: E402
 from dv_verify import verify_testbench, verilator_bin  # noqa: E402
 from tb_class_lint import repair_class_sv_tb  # noqa: E402
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "lint"
 print("verilator_bin:", verilator_bin(), "mode:", mode)
-suite = Path(__file__).resolve().parent / "eval_suite"
+suite = EVAL_SUITE_DIR
 for name in ("counter_en", "sync_fifo8", "sample_parity", "mux2_8"):
     rtl = (suite / "duts" / f"{name}.sv").read_text(encoding="utf-8")
     tb = (suite / "chipsutra_out" / f"{name}_tb.sv").read_text(encoding="utf-8")

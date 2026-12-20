@@ -23,6 +23,7 @@ from pathlib import Path
 B = Path(__file__).resolve().parents[1]
 os.environ.setdefault("OLLAMA_URL", OLLAMA_LOCAL_URL)
 sys.path.insert(0, str(B))
+from core.layout import EVAL_SUITE_DIR  # noqa: E402
 from core.toolchain import MODEL_DEFAULT, OLLAMA_LOCAL_URL  # noqa: E402
 
 from bench_claim import admit_tb_source, checker_is_independent
@@ -68,7 +69,7 @@ def main() -> int:
 
     # ---------------- A. known DUT ----------------
     print("=== A. Known DUT: counter_en (deterministic golden path) ===")
-    c_rtl = (B / "scripts/eval_suite/duts/counter_en.sv").read_text(encoding="utf-8")
+    c_rtl = (EVAL_SUITE_DIR / "duts/counter_en.sv").read_text(encoding="utf-8")
     c_claim = admit_tb_source(c_rtl)
     c_mod = c_claim["module"]
     check("A1 claim is golden", c_claim.get("label") == "golden", str(c_claim.get("label")))
@@ -118,7 +119,7 @@ def main() -> int:
 
     # ---------------- B. unknown DUT ----------------
     print("\n=== B. Unknown DUT: unknown_box (scaffold-fill + live model) ===")
-    u_rtl = (B / "scripts/eval_suite/negatives/unknown_box.sv").read_text(encoding="utf-8")
+    u_rtl = (EVAL_SUITE_DIR / "negatives/unknown_box.sv").read_text(encoding="utf-8")
     u_claim = admit_tb_source(u_rtl)
     u_mod = u_claim["module"]
     check("B1 claim is unproven (honest)", u_claim.get("label") == "unproven", str(u_claim.get("label")))
@@ -163,7 +164,7 @@ def main() -> int:
 
     # ---------------- C. spec input ----------------
     print("\n=== C. Spec input (requirements -> checker, no RTL shown) ===")
-    spec = (B / "scripts/eval_suite/specs/prose_unknown.md").read_text(encoding="utf-8")
+    spec = (EVAL_SUITE_DIR / "specs/prose_unknown.md").read_text(encoding="utf-8")
     s_claim = admit_tb_source(spec)
     ir = extract_spec_ir(spec)
     reqs = ir.get("requirements") or []

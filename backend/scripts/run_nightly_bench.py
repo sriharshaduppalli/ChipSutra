@@ -20,9 +20,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITE = Path(__file__).resolve().parent / "eval_suite"
-REPORTS = SUITE / "reports"
 sys.path.insert(0, str(ROOT))
+from core.layout import EVAL_SUITE_DIR, TOOLS_DIR  # noqa: E402
+
+SUITE = EVAL_SUITE_DIR
+REPORTS = SUITE / "reports"
 
 
 def _run(cmd: list[str], env: dict | None = None) -> int:
@@ -128,7 +130,7 @@ def main() -> int:
     args = ap.parse_args()
 
     env = os.environ.copy()
-    tools = str(ROOT / "tools")
+    tools = str(TOOLS_DIR)
     env["PATH"] = tools + os.pathsep + env.get("PATH", "")
 
     if not args.skip_llm:

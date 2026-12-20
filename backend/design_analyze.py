@@ -15,7 +15,7 @@ from rtl_ir import extract_rtl_ir, ir_brief_lines
 from tb_methodology import normalize_methodology
 from tb_skeleton import classify_ports
 
-_KNOW = Path(__file__).resolve().parent / "knowledge"
+from core.layout import KNOWLEDGE_DIR as _KNOW
 _GUIDANCE = _KNOW / "protocol_tb_guidance.txt"
 
 _CLK = frozenset({"clk", "clock", "aclk", "pclk", "sclk", "hclk", "clk_i"})

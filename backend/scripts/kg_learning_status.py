@@ -11,13 +11,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import KNOWLEDGE_DIR  # noqa: E402
 
 from rag import load_chunks  # noqa: E402
 
 
 def main() -> int:
-    kg_path = ROOT / "knowledge" / "kg" / "sv_uvm_knowledge_graph.json"
-    rag_path = ROOT / "knowledge" / "kg_sv_uvm_learning.txt"
+    kg_path = KNOWLEDGE_DIR / "kg" / "sv_uvm_knowledge_graph.json"
+    rag_path = KNOWLEDGE_DIR / "kg_sv_uvm_learning.txt"
     if not kg_path.is_file() or not rag_path.is_file():
         print("MISSING: kg JSON or kg_sv_uvm_learning.txt")
         return 1

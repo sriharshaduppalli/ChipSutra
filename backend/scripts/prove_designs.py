@@ -27,6 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.layout import EVAL_SUITE_DIR  # noqa: E402
 
 from bench_claim import admit_tb_source, dut_stub_sv  # noqa: E402
 from dv_mutation import generate_mutants  # noqa: E402
@@ -34,7 +35,7 @@ from dv_verify import verilator_bin, verify_testbench  # noqa: E402
 from rtl_ports import extract_modules  # noqa: E402
 from tb_skeleton import render_class_sv_tb  # noqa: E402
 
-SUITE = Path(__file__).resolve().parent / "eval_suite"
+SUITE = EVAL_SUITE_DIR
 DUTS = SUITE / "duts"
 STYLES = SUITE / "styles"
 SPECS = SUITE / "specs"

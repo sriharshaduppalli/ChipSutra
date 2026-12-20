@@ -18,11 +18,15 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITE = Path(__file__).resolve().parent / "eval_suite"
-GOLDEN = ROOT / "knowledge" / "golden"
+sys.path.insert(0, str(ROOT))
+from core.layout import EVAL_SUITE_DIR, GOLDEN_DIR, KNOWLEDGE_DIR, storage_dir  # noqa: E402
+
+SUITE = EVAL_SUITE_DIR
+GOLDEN = GOLDEN_DIR
 
 SYSTEM = (
     "You are ChipSutra-VLSI. Output ONLY SystemVerilog for a Pure SV testbench "
@@ -76,7 +80,7 @@ _PREDICT = {
 
 
 def _policy_rows() -> list:
-    path = ROOT / "knowledge" / "llm_policy_cards.txt"
+    path = KNOWLEDGE_DIR / "llm_policy_cards.txt"
     text = path.read_text(encoding="utf-8")
     rows = []
     system = _focus_system()
@@ -325,7 +329,7 @@ def main() -> int:
     ap.add_argument(
         "--out",
         type=str,
-        default=str(ROOT / "storage" / "lora" / "chipsutra_dv.jsonl"),
+        default=str(storage_dir() / "lora" / "chipsutra_dv.jsonl"),
     )
     ap.add_argument(
         "--focus",
@@ -339,13 +343,13 @@ def main() -> int:
     )
     args = ap.parse_args()
     if args.experience:
-        default_out = str(ROOT / "storage" / "lora" / "chipsutra_dv.jsonl")
-        exp_dir = ROOT / "storage" / "lora" if args.out == default_out else Path(args.out)
+        default_out = str(storage_dir() / "lora" / "chipsutra_dv.jsonl")
+        exp_dir = storage_dir() / "lora" if args.out == default_out else Path(args.out)
         meta = write_experience(exp_dir)
         print(json.dumps({k: v for k, v in meta.items() if k != "status"}, indent=2))
         return 0
     if args.focus:
-        default_out = str(ROOT / "storage" / "lora" / "chipsutra_dv.jsonl")
+        default_out = str(storage_dir() / "lora" / "chipsutra_dv.jsonl")
         focus_out = (
             ROOT.parent / "models" / "chipsutra-vlsi" / "learning" / "chipsutra_focus.jsonl"
             if args.out == default_out
@@ -408,7 +412,7 @@ def main() -> int:
             rows.append(_pair(user, text[:6000], f"{tag_prefix}:{p.name}"))
 
     # 2b) Ad-hoc repair pairs from storage/sim_* (e.g. mux_4to1 noop SB)
-    sim_root = ROOT / "storage"
+    sim_root = storage_dir()
     if sim_root.is_dir():
         for broken in sorted(sim_root.glob("sim_*/**/*_broken_tb.sv")):
             fixed_path = broken.parent / broken.name.replace("_broken_tb.sv", "_tb.sv")
@@ -540,7 +544,7 @@ def main() -> int:
         ("protocol_vip_serial.txt", "vip_serial"),
         ("protocol_vip_simple.txt", "vip_simple"),
     ):
-        fund = ROOT / "knowledge" / fund_name
+        fund = KNOWLEDGE_DIR / fund_name
         if not fund.exists():
             continue
         text = fund.read_text(encoding="utf-8", errors="replace")
