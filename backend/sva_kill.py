@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.errors import public_error
+from core.sv import strip_sv_comments
 from dv_mutation import generate_mutants, mutation_worker_count
 from dv_verify import verilator_bin, verify_sv_sources
 from formal_props import build_auto_formal, rtl_has_sva
@@ -45,15 +46,16 @@ HONESTY_NOTE = (
     "clean RTL held within the bound only; neither is a formal proof."
 )
 
-_ASSERT_HEAD_RE = re.compile(r"(?<![\w$])(?:(?P<label>[A-Za-z_]\w*)\s*:\s*)?assert\s+property\s*\(")
-_PROPERTY_RE = re.compile(r"\bproperty\s+(?P<name>[A-Za-z_]\w*)\s*;(?P<body>.*?)\bendproperty\b", re.S)
+_ASSERT_HEAD_RE = re.compile(r"\bassert\s+property\s*\(")
+_PROPERTY_HEAD_RE = re.compile(r"\bproperty\s+([A-Za-z_]\w*)\s*;")
+_ENDPROPERTY_RE = re.compile(r"\bendproperty\b")
+_IFDEF_FORMAL_RE = re.compile(r"`ifdef\s+FORMAL\b")
+_ENDIF_RE = re.compile(r"`endif\b")
 _CLOCK_RE = re.compile(r"^\s*@\s*\(\s*(posedge|negedge)\s+([A-Za-z_]\w*)\s*\)\s*")
 _TEMPORAL_RE = re.compile(r"##|\[\*|\[=|\[->|\bthroughout\b|\bwithin\b|\bintersect\b|\bs_eventually\b|\beventually\b")
 _FAIL_RE = re.compile(r"SVA_KILL_FAIL\s+(\d+)\s+(\d+)")
 _ANTE_RE = re.compile(r"SVA_KILL_ANTE\s+(\d+)\s+(\d+)")
 _IDENT_RE = re.compile(r"(?<![\w$`'])([A-Za-z_]\w*)\b")
-_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-
 _SV_WORDS = frozenset(
     """
     assert assume cover property endproperty sequence endsequence disable iff posedge negedge edge
@@ -67,6 +69,66 @@ _UNSAFE_RE = re.compile(
     r"function|task|import|export|include|define)\b|\$(?:display|write|finish|stop|fatal|system|"
     r"fopen|fwrite|readmem\w*|writemem\w*)\b|`",
 )
+
+# Inputs here are user- or model-supplied text, so scanning helpers stay linear.
+
+
+def _strip_comments(text: str) -> str:
+    return strip_sv_comments(text or "", keep_lines=False)
+
+
+def _skip_ws(text: str, i: int) -> int:
+    n = len(text)
+    while i < n and text[i].isspace():
+        i += 1
+    return i
+
+
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch == "_"
+
+
+def _last_ident(text: str) -> Optional[str]:
+    """Trailing identifier of `text` (after dropping trailing `[..]` dimensions), or None."""
+    s = text.rstrip()
+    while s.endswith("]"):
+        cut = s.rfind("[")
+        if cut < 0:
+            return None
+        s = s[:cut].rstrip()
+    j = len(s)
+    while j > 0 and _is_ident_char(s[j - 1]):
+        j -= 1
+    name = s[j:]
+    return name if name and (name[0].isalpha() or name[0] == "_") else None
+
+
+def _label_before(text: str, pos: int) -> Optional[str]:
+    """`label` in `label : assert property (` ending just before `pos`, or None."""
+    j = pos - 1
+    while j >= 0 and text[j].isspace():
+        j -= 1
+    if j < 0 or text[j] != ":" or (j > 0 and text[j - 1] == ":"):
+        return None
+    return _last_ident(text[max(0, j - 256) : j])
+
+
+def _blocks(text: str, head_re: re.Pattern, end_re: re.Pattern) -> List[Tuple[str, str, int, int]]:
+    """(name, body, start, end) for each `head ... end` block; each end is used once."""
+    ends = [m for m in end_re.finditer(text)]
+    out: List[Tuple[str, str, int, int]] = []
+    k = 0
+    for m in head_re.finditer(text):
+        if m.start() < (out[-1][3] if out else 0):
+            continue
+        while k < len(ends) and ends[k].start() < m.end():
+            k += 1
+        if k >= len(ends):
+            break
+        name = m.group(1) if m.groups() else ""
+        out.append((name, text[m.end() : ends[k].start()], m.start(), ends[k].end()))
+        k += 1
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -117,7 +179,7 @@ def _split_implication(expr: str) -> Tuple[Optional[str], str, Optional[str]]:
 
 def _parse_clocked(body: str) -> Dict[str, Optional[str]]:
     """Split a clocked property body into edge, clock, disable condition, antecedent, consequent."""
-    text = _COMMENT_RE.sub(" ", body or "").strip().rstrip(";").strip()
+    text = _strip_comments(body).strip().rstrip(";").strip()
     out: Dict[str, Optional[str]] = {
         "edge": None, "clock": None, "disable": None, "antecedent": None, "consequent": None, "op": None,
     }
@@ -149,11 +211,8 @@ def parse_assertions(sva_text: str) -> List[Dict[str, Any]]:
     are excluded, like the assumes they sit next to.
     """
     text = sva_text or ""
-    props = {m.group("name"): m.group("body") for m in _PROPERTY_RE.finditer(text)}
-    formal_spans = [
-        (m.start(), m.end())
-        for m in re.finditer(r"`ifdef\s+FORMAL\b.*?`endif", text, re.S)
-    ]
+    props = {name: body for name, body, _s, _e in _blocks(text, _PROPERTY_HEAD_RE, _ENDPROPERTY_RE)}
+    formal_spans = [(s, e) for _n, _b, s, e in _blocks(text, _IFDEF_FORMAL_RE, _ENDIF_RE)]
     rows: List[Dict[str, Any]] = []
     used_keys: Dict[str, int] = {}
     for m in _ASSERT_HEAD_RE.finditer(text):
@@ -167,7 +226,11 @@ def parse_assertions(sva_text: str) -> List[Dict[str, Any]]:
         if end < 0:
             continue
         inner = text[open_idx + 1 : close_idx - 1].strip()
-        label = m.group("label") or f"a_anon_{len(rows)}"
+        found = _label_before(text, m.start())
+        start = m.start()
+        if found:
+            start = text.rfind(found, 0, m.start())
+        label = found or f"a_anon_{len(rows)}"
         key = _canon_key(label)
         if key in used_keys:
             used_keys[key] += 1
@@ -182,7 +245,7 @@ def parse_assertions(sva_text: str) -> List[Dict[str, Any]]:
                 "label": label,
                 "key": key,
                 "property": prop_name,
-                "start": m.start(),
+                "start": start,
                 "end": end,
                 "inner": inner,
                 "body": body,
@@ -202,22 +265,23 @@ def _paren_after(text: str, start: int, head: str, *, instance: bool = False) ->
     m = re.compile(head).search(text, start)
     if not m:
         return None
-    i = m.end()
-    hdr = re.match(r"\s*#\s*\(", text[i:])
-    if hdr:
-        close = _balanced(text, i + hdr.end() - 1)
+    i = _skip_ws(text, m.end())
+    if i < len(text) and text[i] == "#":
+        j = _skip_ws(text, i + 1)
+        if j >= len(text) or text[j] != "(":
+            return None
+        close = _balanced(text, j)
         if close < 0:
             return None
-        i = close
-    inst = re.match(r"\s*[A-Za-z_]\w*", text[i:]) if instance else None
-    if inst:
-        i += inst.end()
-    p = re.match(r"\s*\(", text[i:])
-    if not p:
+        i = _skip_ws(text, close)
+    if instance and i < len(text) and (text[i].isalpha() or text[i] == "_"):
+        while i < len(text) and _is_ident_char(text[i]):
+            i += 1
+        i = _skip_ws(text, i)
+    if i >= len(text) or text[i] != "(":
         return None
-    open_idx = i + p.end() - 1
-    close = _balanced(text, open_idx)
-    return (open_idx, close - 1) if close > 0 else None
+    close = _balanced(text, i)
+    return (i, close - 1) if close > 0 else None
 
 
 def _checker_ports_span(text: str, dut: str) -> Optional[Tuple[int, int]]:
@@ -657,7 +721,7 @@ def _module_body(rtl: str, top: str) -> str:
 def signal_table(rtl: str, mod: dict) -> Tuple[Dict[str, str], Dict[str, int]]:
     """({signal: checker width}, {param: value}) for the top module's ports and simple internals."""
     top = mod.get("name") or "dut"
-    body = _COMMENT_RE.sub(" ", _module_body(rtl, top))
+    body = _strip_comments(_module_body(rtl, top))
     env: Dict[str, int] = {k: int(v) for k, v in (mod.get("parameters") or {}).items() if isinstance(v, int)}
     for m in _PARAM_DECL_RE.finditer(body):
         val = const_eval(m.group(2), env)
@@ -686,10 +750,10 @@ def _checker_signals(sva: str, dut: str) -> List[str]:
     if not span:
         return []
     names: List[str] = []
-    for chunk in _COMMENT_RE.sub(" ", sva[span[0] + 1 : span[1]]).split(","):
-        m = re.search(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*$", chunk.strip())
-        if m:
-            names.append(m.group(1))
+    for chunk in _strip_comments(sva[span[0] + 1 : span[1]]).split(","):
+        name = _last_ident(chunk)
+        if name:
+            names.append(name)
     return names
 
 
@@ -699,7 +763,7 @@ def _checker_signals(sva: str, dut: str) -> List[str]:
 
 
 def _norm_body(body: str) -> str:
-    return re.sub(r"\s+", "", _COMMENT_RE.sub("", body or "")).rstrip(";")
+    return "".join(_strip_comments(body).split()).rstrip(";")
 
 
 def _reset_guard(rows: Sequence[Dict[str, Any]]) -> Optional[str]:
@@ -767,11 +831,11 @@ def prepare_candidate(
     property names are rewritten to `a_ck_<tag>_<n>` / `p_ck_<tag>_<n>`, fail
     actions are normalised and parameters are substituted by their values.
     """
-    text = _STRING_RE.sub('""', _COMMENT_RE.sub(" ", _extract_sv_with_bind(raw or "")))
+    text = _STRING_RE.sub('""', _strip_comments(_extract_sv_with_bind((raw or "")[:20000])))
     asserts = parse_assertions(text)[:max_asserts]
     if not asserts:
         return {"reason": "no assert property statement in the draft"}
-    defined = {m.group("name"): m.group("body") for m in _PROPERTY_RE.finditer(text)}
+    defined = {name: body for name, body, _s, _e in _blocks(text, _PROPERTY_HEAD_RE, _ENDPROPERTY_RE)}
     pieces: List[str] = []
     keys: List[str] = []
     bodies: List[str] = []
@@ -896,7 +960,10 @@ async def strengthen_assertions(
     rows = parse_assertions(sva)
     clock = next((r["clocked"]["clock"] for r in rows if r["clocked"].get("clock")), None) or "clk"
     guard = _reset_guard(rows)
-    example = next((m.group(0) for m in _PROPERTY_RE.finditer(sva) if "_sva_armed" not in m.group(0)), "")
+    example = next(
+        (sva[s:e] for _n, _b, s, e in _blocks(sva, _PROPERTY_HEAD_RE, _ENDPROPERTY_RE) if "_sva_armed" not in sva[s:e]),
+        "",
+    )
     mutated_by_name = dict(generate_mutants(clean[ti][1]))
     known_bodies = {_norm_body(r["body"]) for r in rows}
 
