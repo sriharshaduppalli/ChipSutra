@@ -121,6 +121,7 @@ from signoff_autopilot import (
     run_auto_verify_pipeline,
 )
 from equiv_check import run_equivalence
+from sva_kill import assertion_kill_view, strengthen_assertions
 from verify_strategies import (
     PROFILES as VERIFY_PROFILES,
     STRATEGIES as VERIFY_STRATEGIES,
@@ -766,6 +767,7 @@ async def startup():
     await db.formal_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.cdc_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.equiv_runs.create_index([("project_id", 1), ("created_at", -1)])
+    await db.assertion_kill_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.simulations.create_index([("project_id", 1), ("created_at", -1)])
     await db.regressions.create_index([("project_id", 1), ("created_at", -1)])
     await db.synth_runs.create_index([("project_id", 1), ("created_at", -1)])
@@ -3956,6 +3958,103 @@ async def project_equivalence_list(pid: str, user=Depends(get_current_user)):
     return {"runs": rows}
 
 
+_ASSERTION_SYSTEM = (
+    "You are a formal verification engineer. Output only SystemVerilog property and "
+    "assert property statements in one fenced block, nothing else."
+)
+
+
+async def _assertion_llm(prompt_txt: str, *, provider: str, model: str) -> str:
+    txt, _ = await _llm_complete_once(
+        prompt_txt,
+        system=_ASSERTION_SYSTEM,
+        provider=provider,
+        model=model,
+        module="formal_hints",
+        num_predict=420,
+    )
+    return txt
+
+
+class AssertionScoreIn(BaseModel):
+    rtl_file_ids: List[str] = Field(default_factory=list)
+    sva_file_id: Optional[str] = None
+    sva: str = ""
+    spec: str = ""
+    seeds: List[int] = Field(default_factory=lambda: [1])
+    cycles: int = 96
+    max_mutants: int = 6
+    use_llm: bool = False
+    max_targets: int = 3
+    model_provider: str = "ollama"
+    model_name: str = ""
+
+
+@api.post("/projects/{pid}/formal/assertion-score")
+async def project_assertion_score(pid: str, inp: AssertionScoreIn, user=Depends(get_current_user)):
+    """Score SVA assertions against injected RTL faults; optionally synthesize assertions for survivors."""
+    await require_project(pid, user["id"], "editor", api_key=user.get("_api_key"))
+    rtl_sources, rtl_ids = await _load_project_rtl(pid, inp.rtl_file_ids)
+    if not rtl_sources:
+        raise HTTPException(400, "No readable RTL files found in this project. Upload or create an RTL file first.")
+    sva_text = inp.sva or ""
+    if inp.sva_file_id:
+        sdoc = await db.files.find_one(
+            {"project_id": pid, "id": inp.sva_file_id, "is_deleted": {"$ne": True}}, {"_id": 0}
+        )
+        if not sdoc:
+            raise HTTPException(404, "SVA file not found in this project.")
+        sva_text = _get_file_text(sdoc) or ""
+    if len(sva_text) > 200_000:
+        raise HTTPException(400, "SVA text is too large (limit 200 KB).")
+
+    llm = None
+    model_used = None
+    if inp.use_llm:
+        route = resolve_model(
+            provider=inp.model_provider or "ollama", requested_model=inp.model_name or "", model_tier="7b"
+        )
+        prov = route.get("provider") or inp.model_provider or "ollama"
+        model_used = route.get("model") or inp.model_name or "chipsutra-vlsi:7b"
+
+        async def llm(p: str) -> str:
+            return await _assertion_llm(p, provider=prov, model=model_used)
+
+    res = await strengthen_assertions(
+        rtl_sources,
+        sva_text=sva_text or None,
+        spec_text=inp.spec or "",
+        seeds=tuple(int(s) for s in (inp.seeds or [1])[:4]) or (1,),
+        cycles=max(32, min(int(inp.cycles or 96), 512)),
+        max_mutants=max(1, min(int(inp.max_mutants or 6), 10)),
+        llm_complete=llm,
+        max_targets=max(0, min(int(inp.max_targets or 0), 6)),
+    )
+    doc = {
+        "id": str(uuid.uuid4()),
+        "project_id": pid,
+        "user_id": user["id"],
+        "rtl_file_ids": rtl_ids,
+        "sva_file_id": inp.sva_file_id,
+        "model": model_used,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        **assertion_kill_view(res),
+        "strengthened_sva": res.get("sva") if res.get("accepted") else None,
+    }
+    await db.assertion_kill_runs.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/projects/{pid}/formal/assertion-score")
+async def project_assertion_score_list(pid: str, user=Depends(get_current_user)):
+    await require_project(pid, user["id"], "viewer", api_key=user.get("_api_key"))
+    rows = await db.assertion_kill_runs.find(
+        {"project_id": pid}, {"_id": 0, "strengthened_sva": 0}
+    ).sort("created_at", -1).to_list(20)
+    return {"runs": rows}
+
+
 @api.post("/projects/{pid}/auto-verify/stream")
 async def project_auto_verify_stream(
     pid: str, inp: AutoVerifyIn, user=Depends(get_current_user)
@@ -4053,6 +4152,9 @@ async def project_auto_verify_stream(
         )
         return txt
 
+    async def _assertion_cb(prompt_txt: str) -> str:
+        return await _assertion_llm(prompt_txt, provider=resolved_provider, model=resolved_model)
+
     async def evgen():
         yield _sse({"type": "meta", "generation_id": gen_id, "model": resolved_model, "provider": resolved_provider})
         final_res: Optional[Dict[str, Any]] = None
@@ -4080,6 +4182,7 @@ async def project_auto_verify_stream(
                 reference_sources=ref_sources or None,
                 llm_candidate_complete=_candidate_cb if inp.use_llm else None,
                 llm_advisor_complete=_advisor_cb if (inp.use_llm and inp.use_advisor) else None,
+                llm_assertion_complete=_assertion_cb if inp.use_llm else None,
             ):
                 if ev.get("type") == "pipeline_result":
                     final_res = ev

@@ -34,6 +34,8 @@ from exhaustive_tb import run_exhaustive
 from formal_verify import enrich_sva_with_llm, run_formal_modes
 from rtl_ports import extract_modules
 from signoff_evidence import PROFILE_READINESS, PROFILE_SIGNOFF, verify_record
+from sva_kill import assertion_kill_view, strengthen_assertions
+from sva_kill import summarize as summarize_assertion_kill
 from tb_class_lint import lint_class_sv_tb, repair_class_sv_tb, score_class_sv_competitive
 from tb_lint import extract_sv, stamp_tb_header
 from tb_model_fill import ScoreboardFillError, build_fill_prompt, scoreboard_from_reply
@@ -79,7 +81,7 @@ GATE_METADATA: Dict[str, Dict[str, str]] = {
     "g_strategies": {
         "label": "Selected Verification Algorithms",
         "category": "Strategy",
-        "remediation": "Reproduce the blocking finding (failing seed, exhaustive vector, or equivalence counterexample) and fix the RTL or bench.",
+        "remediation": "Reproduce the blocking finding (failing seed, exhaustive vector, equivalence counterexample or low assertion kill score) and fix the RTL, bench or assertions.",
     },
 }
 
@@ -360,6 +362,7 @@ async def run_auto_verify_pipeline(
     reference_sources: Optional[List[Tuple[str, str]]] = None,
     llm_candidate_complete: Optional[Callable[[str, float], Awaitable[str]]] = None,
     llm_advisor_complete: Optional[Callable[[str], Awaitable[str]]] = None,
+    llm_assertion_complete: Optional[Callable[[str], Awaitable[str]]] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     """End-to-end Auto-Verify async generator yielding structured events.
 
@@ -658,6 +661,54 @@ async def run_auto_verify_pipeline(
         depth=formal_depth,
         llm_complete=llm_sva_complete if (use_llm_eff and plan_runs(plan, "llm_sva_enrichment")) else None,
     )
+
+    # ---- Stage 3a: Assertion mutation score (+ mutation-guided synthesis) ----
+    want_synth = plan_runs(plan, "llm_assertion_synthesis") and use_llm_eff and llm_assertion_complete is not None
+    if (plan_runs(plan, "assertion_kill") or want_synth) and sva_pack.get("has_clocked_props"):
+        yield {
+            "type": "stage", "stage": "assertions", "status": "running",
+            "message": f"Scoring `{dut_name}_sva` assertions against injected RTL faults…",
+        }
+        ak = await strengthen_assertions(
+            clean_rtl,
+            sva_text=sva_pack.get("sva"),
+            spec_text=spec_text,
+            top_module=dut_name,
+            seeds=tuple(run_seeds[:2]),
+            cycles=max(run_cycles, 64),
+            max_mutants=int(knobs.get("assertion_mutants") or 6),
+            llm_complete=llm_assertion_complete if want_synth else None,
+            max_targets=int(knobs.get("assertion_targets") or 3),
+        )
+        after = ak.get("after") or {}
+        if ak.get("accepted"):
+            sva_pack["sva"] = ak["sva"]
+            sva_pack["mutation_guided"] = True
+        strategy_results["assertion_kill"] = assertion_kill_view(ak)
+        kill_min = float(knobs.get("assertion_kill_min") or 0.0)
+        ratio = after.get("kill_ratio")
+        below = after.get("status") == "scored" and kill_min > 0 and ratio is not None and ratio < kill_min
+        if after.get("status") == "scored":
+            ak_status = "below_target" if below else ("all_killed" if not after.get("survivors") else "survivors")
+        else:
+            ak_status = str(after.get("status") or "skipped")
+        findings.append(
+            _finding(
+                "assertion_kill",
+                ak_status,
+                engine=ak.get("engine"),
+                proof_kind=ak.get("proof_kind"),
+                blocking=below,
+                detail=summarize_assertion_kill(ak)
+                + (f"; target {kill_min:.0%} of injected faults" if kill_min > 0 else ""),
+            )
+        )
+        yield {
+            "type": "stage", "stage": "assertions",
+            "status": "done" if after.get("status") in ("scored", "not_applicable", "skipped") and not below else "error",
+            "message": f"Assertion kill score: {summarize_assertion_kill(ak)}",
+        }
+
     formal_res = await asyncio.to_thread(
         run_formal_modes,
         clean_rtl,

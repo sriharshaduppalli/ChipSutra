@@ -18,12 +18,14 @@ import VerifyStrategyPicker, {
   DEFAULT_STRATEGY,
   strategyRequestFields,
 } from "@/components/VerifyStrategyPicker";
+import AssertionKillPanel from "@/components/AssertionKillPanel";
 
 // Optional stages only appear when the selected strategy plan runs them.
 const STAGES = [
   { id: "analyze", label: "RTL & Protocol" },
   { id: "plan", label: "Strategy Plan" },
   { id: "testbench", label: "Auto Testbench" },
+  { id: "assertions", label: "Assertion Kill Score", optional: true },
   { id: "formal", label: "Auto Formal SVA" },
   { id: "exhaustive", label: "Exhaustive", optional: true },
   { id: "equivalence", label: "Equivalence", optional: true },
@@ -42,6 +44,7 @@ const FINDING_LABEL = {
   cover_reachability: "Cover reachability",
   formal_prove: "k-induction prove",
   best_of_n: "Best-of-N bench selection",
+  assertion_kill: "Assertion mutation score",
 };
 
 export default function SignoffPanel({
@@ -66,6 +69,7 @@ export default function SignoffPanel({
   const [strategy, setStrategy] = useState(DEFAULT_STRATEGY);
   const [runFindings, setRunFindings] = useState(null);
   const [runPlan, setRunPlan] = useState(null);
+  const [assertionKill, setAssertionKill] = useState(null);
 
   // Sign & Waiver controls
   const [signedBy, setSignedBy] = useState(
@@ -117,6 +121,7 @@ export default function SignoffPanel({
     setStageMap({});
     setRunFindings(null);
     setRunPlan(null);
+    setAssertionKill(null);
     setLiveMsg("Starting 1-Click Auto-Verify pipeline…");
     try {
       const res = await fetch(`${API}/projects/${project.id}/auto-verify/stream`, {
@@ -164,6 +169,7 @@ export default function SignoffPanel({
             } else if (ev.type === "done") {
               if (ev.analysis) setAnalysis(ev.analysis);
               if (ev.findings) setRunFindings(ev.findings);
+              if (ev.strategy_results?.assertion_kill) setAssertionKill(ev.strategy_results.assertion_kill);
               if (ev.status === "done") {
                 toast.success(
                   ev.ready_to_sign
@@ -669,6 +675,8 @@ export default function SignoffPanel({
                   </div>
                 </div>
               )}
+
+              <AssertionKillPanel result={assertionKill} />
 
               {/* Evidence Gate Matrix */}
               {gates.length > 0 && (
