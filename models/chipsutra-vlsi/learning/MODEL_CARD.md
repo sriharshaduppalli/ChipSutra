@@ -23,7 +23,7 @@ repairs its own output from Verilator/sim evidence. The skeleton gate (`prove_de
 - SFT rows: 0
 - Repair rows: 0
 - Preference pairs: 0
-- Files: `C:\Users\sriha\AppData\Local\Temp\cs_lora_smoke`
+- Files: `cs_lora_smoke`
 - Modelfile MESSAGE candidates written: 0 (review `MESSAGES_candidate.txt`)
 
 ## Where experience comes from

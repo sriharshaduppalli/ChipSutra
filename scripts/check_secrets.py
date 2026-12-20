@@ -30,6 +30,10 @@ PATTERNS = {
     ),
 }
 
+# An absolute path into a real user's home folder leaks the account name and local layout.
+HOME_PATH = re.compile(r"(?:\b[A-Za-z]:[\\/]+|/)(?:Users|home)[\\/]+([^\\/\s\"'`<>%$]+)[\\/]")
+_HOME_PLACEHOLDER = re.compile(r"(?i)^(?:x+|me|you|your_?(?:user|name)|user(?:name)?|runner|public|default|shared|\w*example\w*)$")
+
 # Credential-looking user:password pairs that are obviously documentation.
 _PLACEHOLDER = re.compile(r"(?i)^(?:<.*>|\$\{?[A-Z_]+\}?|x+|\*+|user(name)?|pass(word)?|changeme|secret)$")
 
@@ -57,6 +61,9 @@ def scan_text(path: str, text: str) -> list[str]:
                     if _PLACEHOLDER.match(pw) or _PLACEHOLDER.match(user) or "<" in pw:
                         continue
                 found.append(f"{path}:{lineno}: {label}")
+        for m in HOME_PATH.finditer(line):
+            if not _HOME_PLACEHOLDER.match(m.group(1)):
+                found.append(f"{path}:{lineno}: local home-folder path (use a repo-relative path or env var)")
     return found
 
 

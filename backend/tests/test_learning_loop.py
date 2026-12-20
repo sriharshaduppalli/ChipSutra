@@ -251,6 +251,9 @@ def test_export_experience_rows(store, tmp_path):
     pref = json.loads((tmp_path / "lora" / "chipsutra_pref.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert set(pref) >= {"prompt", "chosen", "rejected"}
     assert (tmp_path / "lora" / "experience_meta.json").is_file()
+    # The meta file and the model card are committed, so they must not carry local paths.
+    assert meta["dir"] == "lora" and meta["files"]["sft"] == "chipsutra_exp_sft.jsonl"
+    assert str(tmp_path) not in (tmp_path / "lora" / "experience_meta.json").read_text(encoding="utf-8")
 
 
 def test_learning_cycle_writes_model_card(store, tmp_path, monkeypatch):
@@ -264,5 +267,13 @@ def test_learning_cycle_writes_model_card(store, tmp_path, monkeypatch):
     card = (tmp_path / "model" / "MODEL_CARD.md").read_text(encoding="utf-8")
     assert "Exemplar memory" in card and "1 proven benches" in card
     assert "QLoRA fine-tune | collecting" in card
+    assert "- Files: `lora`" in card and str(tmp_path) not in card
     msgs = (tmp_path / "model" / "MESSAGES_candidate.txt").read_text(encoding="utf-8")
     assert 'MESSAGE user """' in msgs and "counter_scoreboard" in msgs
+
+
+def test_meta_paths_are_repo_relative_inside_the_repo():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from export_lora_dataset import REPO_DIR, _shown
+
+    assert _shown(REPO_DIR / "models" / "chipsutra-vlsi" / "learning" / "f.jsonl") == "models/chipsutra-vlsi/learning/f.jsonl"

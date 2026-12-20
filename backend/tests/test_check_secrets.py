@@ -53,3 +53,30 @@ def test_key_and_env_files_are_refused_by_name():
     }
     assert len(_scan(names)) == len(names)
     assert _scan({"backend/.env.example": "", "backend/.env.production.example": ""}) == []
+
+
+# Built at runtime so this file never holds a real-looking home path itself.
+_WHO = "jdoe" + "42"
+
+
+def test_local_home_folder_paths_are_caught():
+    leaks = {
+        "a.py": 'Path(r"C:' + "\\Users\\" + _WHO + '\\Desktop\\rtl.v")',
+        "b.json": '{"out": "C:' + "\\\\Users\\\\" + _WHO + '\\\\Projects\\\\x.jsonl"}',
+        "c.md": "cd /home/" + _WHO + "/ChipSutra",
+        "d.sh": "open /Users/" + _WHO + "/Downloads/a.v",
+        "e.md": "cd /mnt/c/Users/" + _WHO + "/Desktop/x",
+    }
+    hits = _scan(leaks)
+    assert len(hits) == len(leaks), hits
+    assert all("home-folder path" in h for h in hits)
+    assert _WHO not in "\n".join(hits)
+
+
+def test_home_folder_placeholders_are_allowed():
+    assert _scan({
+        "a.py": "C:" + "\\\\Users\\\\x\\\\tmp -> /mnt/c/Users/x/tmp",
+        "b.md": "cd /mnt/c/Users/YOURUSER/Desktop/ChipSutra",
+        "c.yml": "path: /home/runner/work/ChipSutra",
+        "d.md": "C:" + "\\Users\\<you>\\ChipSutra and %USERPROFILE%",
+    }) == []
