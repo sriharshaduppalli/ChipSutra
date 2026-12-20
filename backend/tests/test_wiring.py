@@ -50,8 +50,20 @@ ENGINE_MODULES = [
 ]
 
 
+def _flat_paths(routes, prefix: str = "") -> set:
+    """Route paths, descending into routers that FastAPI >= 0.16x keeps nested."""
+    out = set()
+    for r in routes:
+        inner = getattr(r, "original_router", None)
+        if inner is not None:
+            out |= _flat_paths(inner.routes, prefix + r.include_context.prefix)
+        elif getattr(r, "path", None):
+            out.add(prefix + r.path)
+    return out
+
+
 def _paths() -> set:
-    return {getattr(r, "path", None) for r in server.app.routes}
+    return _flat_paths(server.app.routes)
 
 
 # =========================

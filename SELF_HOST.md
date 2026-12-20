@@ -63,7 +63,7 @@ cd backend
 cp .env.example .env
 # EDIT .env — set MONGO_URL, JWT_SECRET, ADMIN_PASSWORD, ANTHROPIC_API_KEY (or EMERGENT_LLM_KEY)
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-oss.txt
 uvicorn server:app --host 0.0.0.0 --port 8001 --reload
 ```
 

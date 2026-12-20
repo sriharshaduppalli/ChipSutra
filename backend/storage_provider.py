@@ -71,7 +71,7 @@ def _init_s3():
     try:
         import boto3  # type: ignore
         from botocore.config import Config  # type: ignore
-    except ImportError as e:  # pragma: no cover - boto3 is in requirements.txt
+    except ImportError as e:  # pragma: no cover - boto3 is optional (S3 mode only)
         raise RuntimeError("S3 storage needs boto3 (pip install boto3)") from e
     kwargs = {
         "endpoint_url": S3_ENDPOINT_URL,
