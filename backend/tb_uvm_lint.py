@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from core.sv import port_bits, range_bits
+
 _FAKE_PUT = re.compile(r"\.\s*put\s*\(", re.I)
 _FAKE_CONFIGURE_VIF = re.compile(r"\.\s*configure\s*\(\s*vif\s*\)", re.I)
 _FAKE_CAST_RHS = re.compile(r"\bcast\s*\(\s*rhs\s*\)", re.I)
@@ -34,11 +36,7 @@ _IF_LOGIC_DECL = re.compile(
 )
 
 
-def _packed_width(packed: str) -> int:
-    m = re.match(r"\[(\d+)\s*:\s*(\d+)\]", (packed or "").strip())
-    if not m:
-        return 1
-    return abs(int(m.group(1)) - int(m.group(2))) + 1
+_packed_width = range_bits
 
 
 def _interface_signal_widths(sv: str) -> Dict[str, int]:
@@ -64,22 +62,11 @@ def _interface_signal_widths(sv: str) -> Dict[str, int]:
 
 
 def _dut_port_widths(port_specs: Optional[Sequence[dict]]) -> Dict[str, int]:
-    out: Dict[str, int] = {}
-    for p in port_specs or []:
-        n = (p.get("name") or "").strip()
-        if not n:
-            continue
-        bits = p.get("bits")
-        if isinstance(bits, int) and bits > 0:
-            out[n.lower()] = bits
-            continue
-        w = (p.get("width") or "").strip()
-        mw = re.match(r"\[(\d+)\s*:\s*(\d+)\]", w)
-        if mw:
-            out[n.lower()] = abs(int(mw.group(1)) - int(mw.group(2))) + 1
-        else:
-            out[n.lower()] = 1
-    return out
+    return {
+        n.lower(): port_bits(p)
+        for p in port_specs or []
+        if (n := (p.get("name") or "").strip())
+    }
 
 
 _UVM_PREAMBLE = 'import uvm_pkg::*;\n`include "uvm_macros.svh"\n'

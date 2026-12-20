@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.names import sv_ident as _ident
+from core.sv import port_names
 from dv_user_config import SCALES
 
 _PROTO_HINTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
@@ -51,15 +53,6 @@ def _cfg_of(module: Optional[dict]) -> Dict[str, Any]:
     return cfg if isinstance(cfg, dict) else {}
 
 
-def _port_names(module: Optional[dict]) -> List[str]:
-    out = []
-    for p in (module or {}).get("ports") or []:
-        n = p.get("name") if isinstance(p, dict) else None
-        if n:
-            out.append(str(n))
-    return out
-
-
 def protocol_from_port_names(names: Sequence[str]) -> str:
     low = [n.lower() for n in names if n]
     blob = " ".join(low)
@@ -76,13 +69,6 @@ def protocol_from_port_names(names: Sequence[str]) -> str:
 def _norm_proto(raw: Any) -> str:
     s = str(raw or "").strip().lower().replace(" ", "_")
     return _PROTO_ALIAS.get(s, s)
-
-
-def _ident(name: str, fallback: str = "if") -> str:
-    s = re.sub(r"[^A-Za-z0-9_]", "_", (name or "").strip())
-    if not s or s[0].isdigit():
-        s = f"{fallback}_{s}" if s else fallback
-    return s
 
 
 def match_topology_agents(
@@ -283,7 +269,7 @@ def _apply_topology(sv: str, module: dict, *, scale: str) -> str:
         return sv
     cfg = _cfg_of(module)
     topo = cfg.get("topology") or {}
-    agents = match_topology_agents(topo.get("agents") or [], _port_names(module))
+    agents = match_topology_agents(topo.get("agents") or [], port_names(module.get("ports")))
     name = module.get("name") or "dut"
     clocks = topo.get("clocks") or []
     interconnect = str(topo.get("interconnect") or "")

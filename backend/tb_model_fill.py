@@ -30,6 +30,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from core.sv import ports_brief as _ports_brief
+from core.sv import raw_decl
 from tb_skeleton import classify_ports
 
 # Output budget for a scoreboard-only fill. Two small functions.
@@ -52,15 +53,11 @@ def build_fill_prompt(
     outs = [p.get("name") for p in (roles.get("outputs") or []) if p.get("name")]
     out_t = outs[0] if outs else "y"
 
-    def _decl(p: dict) -> str:
-        w = (p.get("width") or "").strip()
-        return f"logic {w} {p.get('name')}" if w else f"logic {p.get('name')}"
-
-    in_decls = ", ".join(_decl(p) for p in ins) or "logic clk_unused"
+    in_decls = ", ".join(raw_decl(p) for p in ins) or "logic clk_unused"
     in_names = ", ".join(p.get("name") or "" for p in ins) or "inputs"
     # Concrete SV type for the checked output so the model can copy it verbatim.
     out_port = next((p for p in ports if (p.get("name") or "") == out_t), {})
-    out_decl = _decl(out_port) if out_port else f"logic {out_t}"
+    out_decl = raw_decl(out_port) if out_port else f"logic {out_t}"
 
     dut_src = ""
     if (rtl or "").strip():

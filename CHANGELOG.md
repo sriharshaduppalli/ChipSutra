@@ -9,6 +9,20 @@ All notable changes to ChipSutra are recorded here. Format follows
 ### Added
 - Repository governance: `CODEOWNERS`, PR and issue templates, `CONTRIBUTING.md`,
   `CODE_OF_CONDUCT.md`, `SUPPORT.md`, `.editorconfig`, this changelog.
+- Byte-exact snapshot pin for every TB, SVA, VIP-stub, RAL and lint output (755 cases).
+
+### Changed
+- One shared set of SV identifier, port, width, declaration and comment helpers in `backend/core`
+  replaces 14 per-module copies.
+- EDA routes share one sandboxed tool runner and one SSE formatter in `server.py`.
+- Regression, formal, synthesis/LEC, cocotb, STA and the CDC Yosys pass now hold an `eda` compute
+  slot, as simulation already did.
+
+### Fixed
+- Auto-formal SVA port order no longer depends on Python hash seed, so the same RTL always gives the
+  same SVA text and evidence hash.
+- The internal `__TIMEOUT__` marker no longer appears in regression, synthesis, cocotb or STA logs.
+- Verilator lint-only runs now time out after 60 s instead of waiting indefinitely.
 
 ## History before this changelog
 

@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.sv import sv_type, width_bits
+from tb_sv_sections import env_test_class, generator_class
 
 _CLK_RE = re.compile(r"^(clk|clock|clk_i|clk_in|aclk|pclk|sclk|hclk|scl)$", re.I)
 _RST_RE = re.compile(
@@ -21,23 +23,6 @@ _FORCE_LLM_RE = re.compile(
     r"full\s+uvm|class\s+\w+_env|llm\s*only|no\s*skeleton)\b",
     re.I,
 )
-
-
-def width_bits(width: str, port: Optional[dict] = None) -> int:
-    if port and isinstance(port.get("bits"), int) and port["bits"] > 0:
-        return int(port["bits"])
-    w = (width or "").strip()
-    if not w:
-        return 1
-    m = re.match(r"\[(\d+)\s*:\s*(\d+)\]", w)
-    if m:
-        return abs(int(m.group(1)) - int(m.group(2))) + 1
-    return 1
-
-
-def sv_type(width: str, port: Optional[dict] = None) -> str:
-    bits = width_bits(width, port)
-    return "logic" if bits == 1 else f"logic [{bits - 1}:0]"
 
 
 def _by_name(ports: List[dict], *names: str) -> Optional[dict]:
@@ -1481,22 +1466,7 @@ class {mon_cls};
 {chr(10).join(mon_fields)}
 endclass
 
-class {gen_cls};
-  mailbox #({txn_cls}) gen2drv;
-  int n_txns;
-  function new(mailbox #({txn_cls}) mb, int n);
-    gen2drv = mb;
-    n_txns = n;
-  endfunction
-  task run();
-    {txn_cls} t;
-    repeat (n_txns) begin
-      t = new();
-      assert(t.randomize()) else $fatal(1, "generator randomize failed");
-      gen2drv.put(t);
-    end
-  endtask
-endclass
+{generator_class(gen_cls, txn_cls)}
 
 class {drv_cls};
   mailbox #({txn_cls}) gen2drv;
@@ -1593,17 +1563,7 @@ class {env_cls};
   endfunction
 endclass
 
-class {test_cls};
-  {env_cls} env;
-  function new();
-    env = new();
-  endfunction
-  task run(int n = {cycles});
-    env.build(n);
-    env.run(n);
-    env.report();
-  endtask
-endclass
+{env_test_class(test_cls, env_cls, cycles)}
 
 module {tb_name};
   logic clk;
@@ -2448,22 +2408,7 @@ class {mon_cls};
 {chr(10).join(mon_fields)}
 endclass
 
-class {gen_cls};
-  mailbox #({txn_cls}) gen2drv;
-  int n_txns;
-  function new(mailbox #({txn_cls}) mb, int n);
-    gen2drv = mb;
-    n_txns = n;
-  endfunction
-  task run();
-    {txn_cls} t;
-    repeat (n_txns) begin
-      t = new();
-      assert(t.randomize()) else $fatal(1, "generator randomize failed");
-      gen2drv.put(t);
-    end
-  endtask
-endclass
+{generator_class(gen_cls, txn_cls)}
 
 {sb_fwd}class {drv_cls};
   virtual {if_name} vif;

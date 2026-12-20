@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from core.sv import module_port_names
 from rtl_ir import looks_riscv
 from tb_methodology import (
     normalize_methodology,
@@ -35,18 +36,6 @@ _STREAM_READY = {"ready", "tready", "in_ready", "s_ready", "s_axis_tready"}
 _STREAM_VALID = {"valid", "tvalid", "in_valid", "s_valid", "s_axis_tvalid"}
 
 
-def _port_names(modules: Optional[List[dict]]) -> List[str]:
-    if not modules:
-        return []
-    names: List[str] = []
-    for m in modules:
-        for p in m.get("ports") or []:
-            n = (p.get("name") or "").strip()
-            if n:
-                names.append(n)
-    return names
-
-
 def classify_dut(
     modules: Optional[List[dict]] = None,
     *,
@@ -57,7 +46,7 @@ def classify_dut(
 
     Order aligned with ``tb_skeleton`` protocol packs so planner and Fast-random agree.
     """
-    names = [n.lower() for n in _port_names(modules)]
+    names = module_port_names(modules, lower=True)
     name_set = set(names)
     blob = (rtl_text or "").lower()
     tags: List[str] = []

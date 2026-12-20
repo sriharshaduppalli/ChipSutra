@@ -6,6 +6,8 @@ import re
 import zipfile
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from core.names import safe_basename
+
 _UVM_RE = re.compile(
     r"\b(?:import\s+uvm_pkg|`include\s+\"uvm_macros|uvm_component|run_test\s*\()",
     re.I,
@@ -29,8 +31,7 @@ def uvm_test_name(sv: str, fallback: str = "chipsutra_test") -> str:
 
 
 def _safe(name: str, idx: int = 0) -> str:
-    n = re.sub(r"[^A-Za-z0-9_.\-]", "_", (name or "").split("/")[-1].split("\\")[-1])
-    return n or f"src_{idx}.sv"
+    return safe_basename(name, idx, stem="src_")
 
 
 def render_filelist(rtl_names: Sequence[str], tb_name: str) -> str:

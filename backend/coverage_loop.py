@@ -9,6 +9,8 @@ import hashlib
 import re
 from typing import Dict, List, Optional
 
+from core.names import sv_ident
+
 HOLE_THRESHOLD = 90.0
 _SEED_SPACE = 900000
 
@@ -187,10 +189,7 @@ def closure_status(before: dict, after: dict) -> dict:
 
 
 def _safe_id(name: str, fallback: str = "hole") -> str:
-    s = re.sub(r"[^A-Za-z0-9_]", "_", (name or fallback).strip()) or fallback
-    if s[0].isdigit():
-        s = f"h_{s}"
-    return s[:48]
+    return sv_ident(name, fallback, digit_prefix="h_", max_len=48)
 
 
 def render_hole_sequence(

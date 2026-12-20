@@ -77,3 +77,23 @@ def test_ir_from_parsed_module():
     ir = ir_from_module(extract_modules(rtl)[0])
     assert ir["dut"] == "counter_en"
     assert "clk" in ir["clocks"]
+
+def test_sva_port_order_is_stable_across_hash_seeds():
+    import os
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; sys.path.insert(0, '.');"
+        "from formal_props import build_auto_formal;"
+        "print(build_auto_formal(rtl_text=open('scripts/eval_suite/duts/sync_fifo8.sv').read())['sva'])"
+    )
+    root = Path(__file__).resolve().parents[1]
+    outs = {
+        subprocess.run(
+            [sys.executable, "-c", code], cwd=root, capture_output=True, text=True,
+            env={**os.environ, "PYTHONHASHSEED": seed}, check=True,
+        ).stdout
+        for seed in ("1", "2", "3")
+    }
+    assert len(outs) == 1

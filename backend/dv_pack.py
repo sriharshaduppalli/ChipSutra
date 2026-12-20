@@ -38,7 +38,8 @@ endgroup
 """
 
 
-def render_testplan(mod: dict, protocol: str, methodology: str) -> str:
+def render_testplan(mod: dict, protocol: str, methodology: str, *, generated: Optional[str] = None) -> str:
+    generated = generated or datetime.now(timezone.utc).strftime("%Y-%m-%d")
     name = mod.get("name") or "dut"
     ports = ", ".join(p.get("name") or "?" for p in (mod.get("ports") or [])[:16])
     meth = "UVM source (licensed sim)" if methodology == "uvm" else "Pure SV (Verilator)"
@@ -47,7 +48,7 @@ def render_testplan(mod: dict, protocol: str, methodology: str) -> str:
 - Protocol pack: `{protocol}`
 - Methodology: {meth}
 - Ports: {ports}
-- Generated: {datetime.now(timezone.utc).strftime("%Y-%m-%d")}
+- Generated: {generated}
 
 ## Must-run
 

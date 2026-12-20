@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from core.sv import port_bits, sv_field
+from tb_sv_sections import compact_generator_class, env_test_class, generator_class
 from tb_skeleton import (
     _by_name,
     classify_ports,
@@ -280,10 +282,7 @@ def detect_can_model(roles: Dict[str, Any]) -> Optional[dict]:
 
 
 def _rand_field(p: dict) -> str:
-    bits = width_bits(p.get("width", ""), p)
-    if bits <= 1:
-        return f"  rand bit {p['name']};"
-    return f"  rand bit [{bits - 1}:0] {p['name']};"
+    return sv_field(p["name"], port_bits(p), vec="bit", rand=True)
 
 
 def render_combo_layered_tb(
@@ -402,22 +401,7 @@ class {mon_cls};
 {chr(10).join(mon_fields)}
 endclass
 
-class {gen_cls};
-  mailbox #({txn_cls}) gen2drv;
-  int n_txns;
-  function new(mailbox #({txn_cls}) mb, int n);
-    gen2drv = mb;
-    n_txns = n;
-  endfunction
-  task run();
-    {txn_cls} t;
-    repeat (n_txns) begin
-      t = new();
-      assert(t.randomize()) else $fatal(1, "generator randomize failed");
-      gen2drv.put(t);
-    end
-  endtask
-endclass
+{generator_class(gen_cls, txn_cls)}
 
 class {drv_cls};
   mailbox #({txn_cls}) gen2drv;
@@ -514,17 +498,7 @@ class {env_cls};
   endfunction
 endclass
 
-class {test_cls};
-  {env_cls} env;
-  function new();
-    env = new();
-  endfunction
-  task run(int n = {cycles});
-    env.build(n);
-    env.run(n);
-    env.report();
-  endtask
-endclass
+{env_test_class(test_cls, env_cls, cycles)}
 
 module {tb_name};
   logic clk = 1'b0;
@@ -742,14 +716,7 @@ class {name}_scoreboard;
     errors = 0;
   endfunction
 endclass
-class {name}_generator;
-  mailbox #({name}_txn) gen2drv;
-  int n_txns;
-  function new(mailbox #({name}_txn) mb, int n); gen2drv = mb; n_txns = n; endfunction
-  task run();
-    {name}_txn t; repeat (n_txns) begin t = new(); assert(t.randomize()); gen2drv.put(t); end
-  endtask
-endclass
+{compact_generator_class(name)}
 class {name}_driver;
   virtual {name}_if vif;
   mailbox #({name}_txn) gen2drv;
@@ -835,14 +802,7 @@ class {name}_scoreboard;
     errors = 0;
   endfunction
 endclass
-class {name}_generator;
-  mailbox #({name}_txn) gen2drv;
-  int n_txns;
-  function new(mailbox #({name}_txn) mb, int n); gen2drv = mb; n_txns = n; endfunction
-  task run();
-    {name}_txn t; repeat (n_txns) begin t = new(); assert(t.randomize()); gen2drv.put(t); end
-  endtask
-endclass
+{compact_generator_class(name)}
 class {name}_driver;
   virtual {name}_if vif;
   mailbox #({name}_txn) gen2drv;
@@ -1465,14 +1425,7 @@ class {name}_scoreboard;
     errors = 0;
   endfunction
 endclass
-class {name}_generator;
-  mailbox #({name}_txn) gen2drv;
-  int n_txns;
-  function new(mailbox #({name}_txn) mb, int n); gen2drv = mb; n_txns = n; endfunction
-  task run();
-    {name}_txn t; repeat (n_txns) begin t = new(); assert(t.randomize()); gen2drv.put(t); end
-  endtask
-endclass
+{compact_generator_class(name)}
 class {name}_driver;
   virtual {name}_if vif;
   mailbox #({name}_txn) gen2drv;
@@ -1549,14 +1502,7 @@ class {name}_scoreboard;
   int errors;
   function new(); errors = 0; endfunction
 endclass
-class {name}_generator;
-  mailbox #({name}_txn) gen2drv;
-  int n_txns;
-  function new(mailbox #({name}_txn) mb, int n); gen2drv = mb; n_txns = n; endfunction
-  task run();
-    {name}_txn t; repeat (n_txns) begin t = new(); assert(t.randomize()); gen2drv.put(t); end
-  endtask
-endclass
+{compact_generator_class(name)}
 class {name}_driver;
   virtual {name}_if vif;
   mailbox #({name}_txn) gen2drv;
@@ -1655,14 +1601,7 @@ class {name}_scoreboard;
   int errors;
   function new(); errors = 0; endfunction
 endclass
-class {name}_generator;
-  mailbox #({name}_txn) gen2drv;
-  int n_txns;
-  function new(mailbox #({name}_txn) mb, int n); gen2drv = mb; n_txns = n; endfunction
-  task run();
-    {name}_txn t; repeat (n_txns) begin t = new(); assert(t.randomize()); gen2drv.put(t); end
-  endtask
-endclass
+{compact_generator_class(name)}
 class {name}_driver;
   virtual {name}_if vif;
   mailbox #({name}_txn) gen2drv;
@@ -1721,14 +1660,7 @@ class {name}_scoreboard;
   int errors;
   function new(); errors = 0; endfunction
 endclass
-class {name}_generator;
-  mailbox #({name}_txn) gen2drv;
-  int n_txns;
-  function new(mailbox #({name}_txn) mb, int n); gen2drv = mb; n_txns = n; endfunction
-  task run();
-    {name}_txn t; repeat (n_txns) begin t = new(); assert(t.randomize()); gen2drv.put(t); end
-  endtask
-endclass
+{compact_generator_class(name)}
 class {name}_driver;
   virtual {name}_if vif;
   mailbox #({name}_txn) gen2drv;
@@ -1807,14 +1739,7 @@ class {name}_scoreboard;
   int errors;
   function new(); errors = 0; endfunction
 endclass
-class {name}_generator;
-  mailbox #({name}_txn) gen2drv;
-  int n_txns;
-  function new(mailbox #({name}_txn) mb, int n); gen2drv = mb; n_txns = n; endfunction
-  task run();
-    {name}_txn t; repeat (n_txns) begin t = new(); assert(t.randomize()); gen2drv.put(t); end
-  endtask
-endclass
+{compact_generator_class(name)}
 class {name}_driver;
   virtual {name}_if vif;
   mailbox #({name}_txn) gen2drv;
@@ -1899,14 +1824,7 @@ class {name}_scoreboard;
   int errors;
   function new(); errors = 0; endfunction
 endclass
-class {name}_generator;
-  mailbox #({name}_txn) gen2drv;
-  int n_txns;
-  function new(mailbox #({name}_txn) mb, int n); gen2drv = mb; n_txns = n; endfunction
-  task run();
-    {name}_txn t; repeat (n_txns) begin t = new(); assert(t.randomize()); gen2drv.put(t); end
-  endtask
-endclass
+{compact_generator_class(name)}
 class {name}_driver;
   virtual {name}_if vif;
   mailbox #({name}_txn) gen2drv;

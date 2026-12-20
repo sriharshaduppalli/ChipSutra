@@ -15,7 +15,7 @@ import contextvars
 import io
 import shutil
 from datetime import datetime, timezone, timedelta
-from typing import Optional, List, Any
+from typing import Any, Callable, List, Optional, Sequence
 
 import bcrypt
 import jwt
@@ -319,6 +319,17 @@ app = FastAPI(title="ChipSutra API")
 # mid-flight. A durable job must outlive the request that started it.
 _JOB_TASKS: set = set()
 api = APIRouter(prefix="/api")
+
+_SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+def _sse(event: dict) -> str:
+    """One Server-Sent Events frame. `_iter_sse_json` and the UI depend on this exact framing."""
+    return f"data: {json.dumps(event)}\n\n"
+
+
+def _sse_log(line: str, level: str = "info") -> str:
+    return _sse({"type": "log", "level": level, "line": line})
 
 _cors_raw = os.environ.get("CORS_ORIGINS", "http://localhost:3000" if PUBLIC_MODE else "*")
 _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
@@ -2209,11 +2220,11 @@ async def generate_stream(
         _plan_learn = plan_to_learning(dv_plan)
         if design_analysis is not None:
             _plan_learn["design_analysis"] = analysis_to_learning(design_analysis)
-        yield f"data: {json.dumps({'type': 'meta', 'generation_id': gen_id, 'engine': 'llm', 'tb_methodology': tb_meth if inp.module == 'testbench' else None, 'router': route, 'plan': _plan_learn, 'claim': claim_public})}\n\n"
+        yield _sse({'type': 'meta', 'generation_id': gen_id, 'engine': 'llm', 'tb_methodology': tb_meth if inp.module == 'testbench' else None, 'router': route, 'plan': _plan_learn, 'claim': claim_public})
         if claim_public:
             _cl = claim_public
             _src = "specification port list" if _cl.get("source") == "spec" else "RTL"
-            yield "data: " + json.dumps({
+            yield _sse({
                 "type": "progress",
                 "stage": "claim",
                 "message": (
@@ -2222,11 +2233,11 @@ async def generate_stream(
                     + (" (first module only)" if _cl.get("first_module_only") else "")
                 ),
                 "claim": _cl,
-            }) + "\n\n"
+            })
         if design_analysis is not None:
             _da = design_analysis
             _rec = _da.get("recommendation") or {}
-            yield "data: " + json.dumps({
+            yield _sse({
                 "type": "progress",
                 "stage": "design_analysis",
                 "message": (
@@ -2240,26 +2251,26 @@ async def generate_stream(
                 "timing_style": _da.get("timing_style"),
                 "tb_shape": _rec.get("tb_shape"),
                 "brief": (_da.get("brief") or "")[:800],
-            }) + "\n\n"
+            })
         if spec_analysis is not None:
             _spec_msg = (
                 f"Spec checklist: {spec_analysis.get('grade')} "
                 f"(score={spec_analysis.get('score')})"
             )
-            yield "data: " + json.dumps({
+            yield _sse({
                 "type": "progress",
                 "stage": "spec_checklist",
                 "message": _spec_msg,
                 "grade": spec_analysis.get("grade"),
                 "ready": spec_analysis.get("ready"),
-            }) + "\n\n"
+            })
         if debug_analysis is not None and not debug_analysis.get("empty"):
-            yield "data: " + json.dumps({
+            yield _sse({
                 "type": "progress",
                 "stage": "debug_classify",
                 "message": debug_analysis.get("summary"),
                 "top_category": debug_analysis.get("top_category"),
-            }) + "\n\n"
+            })
         # Created up front: routing, spec-fill and model-fill write to it long before the
         # final record is assembled. It used to be created at the end, which made every one
         # of those writes an UnboundLocalError.
@@ -2327,14 +2338,14 @@ async def generate_stream(
                         skip_llm = True
                         final = skeleton_sv
                         engine_tag = "skeleton"
-                        yield "data: " + json.dumps({
+                        yield _sse({
                             "type": "progress",
                             "stage": "skeleton",
                             "message": (
                                 "Spec withholds the functional mapping (proprietary/unstated) — "
                                 "emitting X-check bench instead of an invented model."
                             ),
-                        }) + "\n\n"
+                        })
                     else:
                         spec_fill = True
                 elif _tb_route == "skeleton":
@@ -2345,7 +2356,7 @@ async def generate_stream(
                         if tb_meth in ("ovm", "vmm")
                         else "skeleton"
                     )
-                    yield "data: " + json.dumps({
+                    yield _sse({
                         "type": "progress",
                         "stage": "skeleton",
                         "message": (
@@ -2354,7 +2365,7 @@ async def generate_stream(
                             "DUT-correct structure without whole-file LLM "
                             "(syntax-clean for any design)."
                         ),
-                    }) + "\n\n"
+                    })
 
             if inp.module == "spec2rtl" and spec_analysis is not None and spec_gate_blocks(spec_analysis):
                 skip_llm = True
@@ -2379,7 +2390,7 @@ async def generate_stream(
 
             if skip_llm:
                 if engine_tag == "spec_gate":
-                    yield "data: " + json.dumps({
+                    yield _sse({
                         "type": "progress",
                         "stage": "spec_gate",
                         "message": (
@@ -2387,19 +2398,19 @@ async def generate_stream(
                             "Set CHIPSUTRA_SPEC_GATE=0 to force LLM."
                         ),
                         "grade": (spec_analysis or {}).get("grade"),
-                    }) + "\n\n"
+                    })
                 elif engine_tag in ("skeleton", "skeleton_legacy_equiv") and final:
                     # prefer_deterministic_tb / opaque-spec already filled final + progress.
                     pass
                 else:
-                    yield "data: " + json.dumps({
+                    yield _sse({
                         "type": "progress",
                         "stage": "skeleton",
                         "message": (
                             "DUT-matched golden skeleton (skipped LLM — faster and lint-clean). "
                             "Set gen_mode=llm to force chipsutra-vlsi."
                         ),
-                    }) + "\n\n"
+                    })
                     final = skeleton_sv
                     engine_tag = "skeleton"
             elif spec_fill and parsed_modules:
@@ -2414,7 +2425,7 @@ async def generate_stream(
 
                 _mod0 = parsed_modules[0]
                 _reqs = list((spec_ir or {}).get("requirements") or [])
-                yield "data: " + json.dumps({
+                yield _sse({
                     "type": "progress",
                     "stage": "llm",
                     "message": (
@@ -2422,7 +2433,7 @@ async def generate_stream(
                         f"{resolved_model} for a spec-derived checker (no RTL shown)"
                     ),
                     "model": resolved_model,
-                }) + "\n\n"
+                })
                 fill_chunks: List[str] = []
                 try:
                     async for delta in llm_stream_chat(
@@ -2443,7 +2454,7 @@ async def generate_stream(
                         if await _disconnected():
                             break
                         fill_chunks.append(delta)
-                        yield "data: " + json.dumps({"type": "delta", "content": delta}) + "\n\n"
+                        yield _sse({"type": "delta", "content": delta})
                 except Exception as fill_err:
                     logger.warning("spec fill failed: %s", fill_err)
                     fill_chunks = []
@@ -2479,7 +2490,7 @@ async def generate_stream(
                     if claim_public is not None:
                         learning["claim"] = dict(claim_public)
                         learning["claim"].update(_claim)
-                    yield "data: " + json.dumps({
+                    yield _sse({
                         "type": "progress",
                         "stage": "llm",
                         "message": (
@@ -2488,17 +2499,17 @@ async def generate_stream(
                             f"{parsed_spec.get('requirements_total') or 0} requirements "
                             f"({_claim['label']})"
                         ),
-                    }) + "\n\n"
+                    })
                 except ScoreboardFillError as rej:
                     final = skeleton_sv
                     engine_tag = "skeleton_fallback"
                     learning["checker_source"] = "x_check_only"
                     learning["fill_rejected"] = str(rej)[:200]
-                    yield "data: " + json.dumps({
+                    yield _sse({
                         "type": "progress",
                         "stage": "skeleton",
                         "message": f"Spec checker rejected ({rej}); using X-check skeleton.",
-                    }) + "\n\n"
+                    })
                 raw = final
             elif scaffold_fill and parsed_modules:
                 # Structure from the emitter, checking logic from the model.
@@ -2512,7 +2523,7 @@ async def generate_stream(
 
                 _mod0 = parsed_modules[0]
                 _rtl0 = "\n\n".join(file_bodies)[:4000]
-                yield "data: " + json.dumps({
+                yield _sse({
                     "type": "progress",
                     "stage": "llm",
                     "message": (
@@ -2520,7 +2531,7 @@ async def generate_stream(
                         "for the scoreboard only"
                     ),
                     "model": resolved_model,
-                }) + "\n\n"
+                })
                 fill_prompt = build_fill_prompt(
                     module=_mod0, rtl=_rtl0, protocol=protocol_pack
                 )
@@ -2542,7 +2553,7 @@ async def generate_stream(
                         if await _disconnected():
                             break
                         fill_chunks.append(delta)
-                        yield "data: " + json.dumps({"type": "delta", "content": delta}) + "\n\n"
+                        yield _sse({"type": "delta", "content": delta})
                 except Exception as fill_err:
                     logger.warning("scoreboard fill failed: %s", fill_err)
                     fill_chunks = []
@@ -2563,29 +2574,29 @@ async def generate_stream(
                     )
                     engine_tag = "llm_scaffold_fill"
                     learning["checker_source"] = "model_from_rtl"
-                    yield "data: " + json.dumps({
+                    yield _sse({
                         "type": "progress",
                         "stage": "llm",
                         "message": (
                             "Model scoreboard accepted — checker derived from the DUT "
                             "implementation (catches bugs, not spec deviations)"
                         ),
-                    }) + "\n\n"
+                    })
                 except ScoreboardFillError as rej:
                     final = skeleton_sv
                     engine_tag = "skeleton_fallback"
                     learning["checker_source"] = "x_check_only"
                     learning["fill_rejected"] = str(rej)[:200]
-                    yield "data: " + json.dumps({
+                    yield _sse({
                         "type": "progress",
                         "stage": "skeleton",
                         "message": (
                             f"Model scoreboard rejected ({rej}); using X-check skeleton."
                         ),
-                    }) + "\n\n"
+                    })
                 raw = final
             else:
-                yield "data: " + json.dumps({
+                yield _sse({
                     "type": "progress",
                     "stage": "llm",
                     "message": (
@@ -2593,7 +2604,7 @@ async def generate_stream(
                         "(unknown/generic DUT: LLM + skeleton floor; time-boxed)"
                     ),
                     "model": resolved_model,
-                }) + "\n\n"
+                })
                 try:
                     async for delta in llm_stream_chat(
                         provider=resolved_provider,
@@ -2615,23 +2626,23 @@ async def generate_stream(
                         raw_chunks.append(delta)
                         ntok += 1
                         accumulated.append(delta)
-                        yield "data: " + json.dumps({"type": "delta", "content": delta}) + "\n\n"
+                        yield _sse({"type": "delta", "content": delta})
                         streamed += 1
                         if ntok == 1 or ntok % 24 == 0:
-                            yield "data: " + json.dumps({
+                            yield _sse({
                                 "type": "progress",
                                 "stage": "llm",
                                 "message": f"Generating… ({ntok} chunks)",
                                 "chunks": ntok,
-                            }) + "\n\n"
+                            })
                 except Exception as llm_err:
                     if inp.module == "testbench" and skeleton_sv:
                         logger.warning("LLM generate failed; using skeleton: %s", llm_err)
-                        yield "data: " + json.dumps({
+                        yield _sse({
                             "type": "progress",
                             "stage": "skeleton",
                             "message": f"LLM timed out or failed ({type(llm_err).__name__}); using DUT skeleton.",
-                        }) + "\n\n"
+                        })
                         final = skeleton_sv
                         engine_tag = "skeleton_fallback"
                         issues = ["llm_timeout_or_error"]
@@ -2643,7 +2654,7 @@ async def generate_stream(
                             {"id": gen_id},
                             {"$set": {"status": "cancelled", "error": "client_disconnected"}},
                         )
-                        yield f"data: {json.dumps({'type': 'error', 'error': 'client_disconnected'})}\n\n"
+                        yield _sse({'type': 'error', 'error': 'client_disconnected'})
                         return
                     raw = "".join(raw_chunks)
                     final = raw
@@ -2672,11 +2683,11 @@ async def generate_stream(
                 ] if parsed_modules else []
                 port_specs = list((parsed_modules[0].get("ports") or [])) if parsed_modules else []
                 protocol_name = (dv_plan.get("protocol_pack") or protocol_pack or "generic")
-                yield "data: " + json.dumps({
+                yield _sse({
                     "type": "progress",
                     "stage": "lint",
                     "message": f"Quality-gating {tb_meth.upper()} LLM TB (lint/repair — no template replace)…",
-                }) + "\n\n"
+                })
                 # LLM-first; UVM may fall back to DUT-correct smoke skeleton if lint fails hard.
                 final, engine_tag, issues = choose_testbench_output(
                     raw,
@@ -2717,11 +2728,11 @@ async def generate_stream(
                         competitive_score=comp0.get("score"),
                         premium_bar=bool(comp0.get("premium_bar")),
                     ):
-                        yield "data: " + json.dumps({
+                        yield _sse({
                             "type": "progress",
                             "stage": "repair",
                             "message": f"LLM self-repair via {resolved_model} (score={comp0.get('score')})…",
-                        }) + "\n\n"
+                        })
                         dut_hint = ""
                         if parsed_modules:
                             dut_hint = str(parsed_modules[0].get("name") or "")
@@ -2927,11 +2938,11 @@ async def generate_stream(
             )
             gen_doc_engine = stamp_engine
             accumulated = [final]
-            yield "data: " + json.dumps({
+            yield _sse({
                 "type": "replace",
                 "content": final,
                 "engine": stamp_engine,
-            }) + "\n\n"
+            })
             full = "".join(accumulated)
             done_engine = stamp_engine
             if inp.module == "testbench" and not full.startswith("// ChipSutra engine="):
@@ -3076,7 +3087,7 @@ async def generate_stream(
                     _verify_env in ("auto", "") and bool(verilator_bin())
                 )
                 if _do_verify and tb_meth == "sv":
-                    yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': 'Verilator lint (auto when installed)…'})}\n\n"
+                    yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'Verilator lint (auto when installed)…'})
                     rtl_sources = []
                     if dut_source == "spec" and parsed_modules:
                         # No RTL: elaborate the bench against a port stub (compile proof only).
@@ -3096,12 +3107,12 @@ async def generate_stream(
                     )
                     learning.update(verify_status_for_learning(vres))
                     if vres.get("skipped"):
-                        yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': 'Verilator not installed — skipped'})}\n\n"
+                        yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'Verilator not installed — skipped'})
                     elif vres.get("ok"):
-                        yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': 'Verilator lint OK'})}\n\n"
+                        yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'Verilator lint OK'})
                     else:
                         verr = ", ".join((vres.get("errors") or ["failed"])[:3])
-                        yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': f'Verilator issues (LLM output kept): {verr}'})}\n\n"
+                        yield _sse({'type': 'progress', 'stage': 'verify', 'message': f'Verilator issues (LLM output kept): {verr}'})
                         _compile_fixed = False
                         # 1) Mechanical re-pass, then RE-VERIFY the fixed output
                         if is_class_sv:
@@ -3154,13 +3165,13 @@ async def generate_stream(
                                     learning["verify_post_repair"] = True
                                     learning.update(verify_status_for_learning(vres_fix))
                                     _compile_fixed = bool(vres_fix.get("ok"))
-                                    yield "data: " + json.dumps({
+                                    yield _sse({
                                         "type": "replace",
                                         "content": full,
                                         "engine": "llm_repaired",
-                                    }) + "\n\n"
+                                    })
                                     if _compile_fixed:
-                                        yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': 'Verilator OK after mechanical repair'})}\n\n"
+                                        yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'Verilator OK after mechanical repair'})
                                     else:
                                         vres = vres_fix  # feed latest errors to the LLM pass
                             except Exception:
@@ -3180,7 +3191,7 @@ async def generate_stream(
                             try:
                                 from tb_class_lint import repair_class_sv_tb as _mech
 
-                                yield f"data: {json.dumps({'type': 'progress', 'stage': 'repair', 'message': f'Compiler-error self-repair via {resolved_model}…'})}\n\n"
+                                yield _sse({'type': 'progress', 'stage': 'repair', 'message': f'Compiler-error self-repair via {resolved_model}…'})
                                 cand_raw, _oks = await llm_repair_class_sv(
                                     provider=resolved_provider,
                                     model=resolved_model,
@@ -3227,19 +3238,19 @@ async def generate_stream(
                                         )
                                         learning.update(verify_status_for_learning(vres2))
                                         learning["verify_compiler_repair"] = True
-                                        yield "data: " + json.dumps({
+                                        yield _sse({
                                             "type": "replace",
                                             "content": full,
                                             "engine": "llm_repaired",
-                                        }) + "\n\n"
-                                        yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': 'Verilator OK after compiler-error self-repair'})}\n\n"
+                                        })
+                                        yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'Verilator OK after compiler-error self-repair'})
                             except Exception:
                                 logger.exception("compiler-error self-repair failed")
 
                     # 3) Closed loop: sim-run → classify/repair ≤N → skeleton → mutation → evidence
                     if dut_source == "spec":
                         learning["sim_gate"] = "skipped_no_rtl"
-                        yield f"data: {json.dumps({'type': 'progress', 'stage': 'verify', 'message': 'No RTL — bench compiled against a port stub; simulation skipped'})}\n\n"
+                        yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'No RTL — bench compiled against a port stub; simulation skipped'})
                     elif tb_meth == "sv" and rtl_sources:
                         try:
                             from tb_class_lint import repair_class_sv_tb as _loop_mech
@@ -3302,7 +3313,7 @@ async def generate_stream(
                                 ],
                             )
                             for ev in loop.events:
-                                yield f"data: {json.dumps(ev)}\n\n"
+                                yield _sse(ev)
                             if loop.tb_sv and loop.tb_sv.strip():
                                 full = loop.tb_sv
                             if loop.engine:
@@ -3460,13 +3471,13 @@ async def generate_stream(
                     logger.exception("TB quality review failed")
             if formal_info:
                 done_payload["formal"] = formal_info
-            yield f"data: {json.dumps(done_payload)}\n\n"
+            yield _sse(done_payload)
         except Exception as e:
             logger.exception("Generation error")
             # Timeout exceptions often have empty str() — keep the class name
             err = str(e).strip() or type(e).__name__
             await db.generations.update_one({"id": gen_id}, {"$set": {"status": "error", "error": err}})
-            yield f"data: {json.dumps({'type': 'error', 'error': err})}\n\n"
+            yield _sse({'type': 'error', 'error': err})
 
     async def _guarded_event_gen():
         try:
@@ -3477,9 +3488,7 @@ async def generate_stream(
             await db.generations.update_one(
                 {"id": gen_id}, {"$set": {"status": "error", "error": str(busy)}}
             )
-            yield "data: " + json.dumps(
-                {"type": "error", "error": str(busy), "retry_after_s": busy.retry_after_s}
-            ) + "\n\n"
+            yield _sse({"type": "error", "error": str(busy), "retry_after_s": busy.retry_after_s})
 
     async def _producer() -> None:
         """Drive event_gen to completion, persisting every event.
@@ -3497,9 +3506,7 @@ async def generate_stream(
         except Exception as exc:  # never lose the terminal status
             logger.exception("durable producer failed")
             await rec.record(
-                "data: " + json.dumps(
-                    {"type": "error", "error": str(exc).strip() or type(exc).__name__}
-                ) + "\n\n"
+                _sse({"type": "error", "error": str(exc).strip() or type(exc).__name__})
             )
             try:
                 await db.generations.update_one(
@@ -3515,7 +3522,7 @@ async def generate_stream(
         return StreamingResponse(
             _guarded_event_gen(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers=_SSE_HEADERS,
         )
 
     # Durable: the producer is detached from this request.
@@ -3528,7 +3535,7 @@ async def generate_stream(
 
         try:
             async for ev in tail_events(db, gen_id, after=0):
-                yield "data: " + json.dumps(ev) + "\n\n"
+                yield _sse(ev)
         except asyncio.CancelledError:
             # Client left. The producer keeps running and the events are on
             # disk, so a reconnect with ?after=<seq> resumes the stream.
@@ -3537,11 +3544,7 @@ async def generate_stream(
     return StreamingResponse(
         _tail(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "X-ChipSutra-Job": gen_id,
-        },
+        headers={**_SSE_HEADERS, "X-ChipSutra-Job": gen_id},
     )
 
 @api.get("/generations/{gen_id}/stream")
@@ -3565,12 +3568,12 @@ async def resume_generation_stream(
 
     async def _tail():
         async for ev in tail_events(db, gen_id, after=after):
-            yield "data: " + json.dumps(ev) + "\n\n"
+            yield _sse(ev)
 
     return StreamingResponse(
         _tail(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-ChipSutra-Job": gen_id},
+        headers={**_SSE_HEADERS, "X-ChipSutra-Job": gen_id},
     )
 
 
@@ -3935,9 +3938,7 @@ async def generation_signoff_report(gen_id: str, user=Depends(get_current_user))
 
 @api.get("/projects/{pid}/generations")
 async def list_generations(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    docs = await db.generations.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return docs
+    return await _recent_runs(db.generations, pid, user["id"], 200)
 
 
 class GenerationFeedbackIn(BaseModel):
@@ -4223,9 +4224,7 @@ async def parse_coverage(
 
 @api.get("/projects/{pid}/coverage")
 async def list_coverage_runs(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    docs = await db.coverage_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(50)
-    return docs
+    return await _recent_runs(db.coverage_runs, pid, user["id"], 50)
 
 
 @api.get("/projects/{pid}/coverage/trends")
@@ -4723,12 +4722,169 @@ async def _stream_with_timeout(proc, timeout_s: float):
             return
         yield (line, False)
 
+
+_SYNTH_ARTIFACTS = ("synth.json", "synth_netlist.v")
+_COMPUTE_BUSY_MSG = (
+    "EDA compute is busy (per-user job limit or a full queue). Retry in a few seconds."
+)
+
+
+class RunInputError(RuntimeError):
+    """An EDA run failed for a reason ChipSutra wrote itself (missing files, no top). Safe to show."""
+
+
+def _client_error(exc: BaseException, ctx: str) -> str:
+    """Text for a failed run step that is safe to stream to the client.
+
+    Authored `RunInputError` text is shown as is. Other exceptions are logged
+    server-side; public deployments show only a generic note.
+    """
+    if isinstance(exc, RunInputError):
+        return f"{ctx}: {exc}"
+    logger.warning("%s failed", ctx, exc_info=exc)
+    if PUBLIC_MODE:
+        return f"{ctx}: internal error ({type(exc).__name__}); details are in the server log"
+    return f"{ctx}: {exc}"
+
+
+def _level_error_colon(line: str) -> str:
+    return "error" if "error:" in line.lower() else "info"
+
+
+def _level_error_word(line: str) -> str:
+    return "error" if "error" in line.lower() else "info"
+
+
+def _level_verilator_build(line: str) -> str:
+    low = line.lower()
+    if "%Error" in line or "error:" in low:
+        return "error"
+    return "warn" if "%Warning" in line or "warning:" in low else "info"
+
+
+def _level_verilator_lint(line: str) -> str:
+    return "error" if "%Error" in line else ("warn" if "%Warning" in line else "info")
+
+
+def _level_info(_line: str) -> str:
+    return "info"
+
+
+class _ToolRun:
+    """One sandboxed EDA process whose stdout+stderr is streamed as SSE log frames.
+
+    Each non-empty output line goes to `logs` (the run document log) and `lines`.
+    On timeout the process is killed, `timeout_msg` is logged, and `timed_out` is set.
+    """
+
+    def __init__(
+        self,
+        cmd: List[str],
+        *,
+        cwd: str,
+        logs: List[str],
+        timeout_s: float,
+        timeout_msg: str,
+        level_of: Callable[[str], str] = _level_error_colon,
+        env: Optional[dict] = None,
+        emit: bool = True,
+    ):
+        self.cmd = list(cmd)
+        self.cwd = cwd
+        self.logs = logs
+        self.timeout_s = timeout_s
+        self.timeout_msg = timeout_msg
+        self.level_of = level_of
+        self.env = env
+        self.emit = emit
+        self.lines: List[str] = []
+        self.rc: Optional[int] = None
+        self.timed_out = False
+
+    async def events(self):
+        proc = await sandboxed_exec(
+            *self.cmd,
+            cwd=self.cwd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=self.env,
+        )
+        assert proc.stdout is not None
+        async for raw, timed_out in _stream_with_timeout(proc, self.timeout_s):
+            if timed_out:
+                self.timed_out = True
+                self.logs.append(self.timeout_msg)
+                if self.emit:
+                    yield _sse_log(self.timeout_msg, "error")
+                break
+            line = raw.decode("utf-8", errors="ignore").rstrip()
+            if not line:
+                continue
+            self.lines.append(line)
+            self.logs.append(line)
+            if self.emit:
+                yield _sse_log(line, self.level_of(line))
+        self.rc = await proc.wait()
+
+    async def run(self) -> int:
+        """Run to completion without streaming."""
+        async for _ in self.events():
+            pass
+        return self.rc if self.rc is not None else -1
+
+
+def _eda_stream(evgen, *, user_id: str, coll, run_id: str, id_key: str) -> StreamingResponse:
+    """SSE response holding one `eda` compute slot for the whole run."""
+
+    async def guarded():
+        try:
+            async with acquire_compute_slot("eda", user_id=user_id):
+                async for frame in evgen():
+                    yield frame
+        except ComputeBusyError as busy:
+            logger.info("eda compute busy for %s: %s", user_id, busy)
+            await coll.update_one({"id": run_id}, {"$set": {"status": "error", "log": _COMPUTE_BUSY_MSG}})
+            yield _sse_log(_COMPUTE_BUSY_MSG, "error")
+            yield _sse({"type": "done", "status": "error", id_key: run_id})
+
+    return StreamingResponse(guarded(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+async def _artifact_events(project_id: str, work_dir: str, names: Sequence[str], artifact_ids: List[str]):
+    """Persist tool outputs that exist in work_dir as project artifacts; yield one SSE frame each."""
+    for art_name in names:
+        art_path = os.path.join(work_dir, art_name)
+        if not os.path.isfile(art_path):
+            continue
+        with open(art_path, encoding="utf-8", errors="ignore") as fh:
+            text = fh.read()
+        saved = await _persist_project_text_file(
+            project_id=project_id,
+            filename=art_name,
+            content=text,
+            kind="artifact",
+            content_type="application/json" if art_name.endswith(".json") else "text/plain",
+        )
+        artifact_ids.append(saved["id"])
+        yield _sse({"type": "artifact", "file_id": saved["id"], "filename": saved["original_filename"]})
+
+
+async def _recent_runs(coll, pid: str, user_id: str, limit: int = 30) -> List[dict]:
+    await require_project(pid, user_id, "viewer")
+    return await coll.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(limit)
+
+
 async def _write_files_to_dir(file_ids: List[str], project_id: str, work_dir: str) -> List[str]:
     """Fetch RTL/TB files and write them to work_dir. Return list of local paths."""
-    written = []
     if not file_ids:
-        return written
+        return []
     fdocs = await db.files.find({"id": {"$in": file_ids}, "project_id": project_id, "is_deleted": {"$ne": True}}, {"_id": 0}).to_list(50)
+    return [path for path, _ in _write_file_docs(fdocs, work_dir)]
+
+
+def _write_file_docs(fdocs: Sequence[dict], work_dir: str) -> List[tuple]:
+    """Write non-empty project files into work_dir as .v/.sv. Return (path, text) pairs."""
+    out = []
     for f in fdocs:
         content = _get_file_text(f)
         if not content:
@@ -4738,10 +4894,10 @@ async def _write_files_to_dir(file_ids: List[str], project_id: str, work_dir: st
         if not local_name.endswith((".v", ".sv")):
             local_name += ".sv"
         p = os.path.join(work_dir, local_name)
-        with open(p, "w") as fh:
+        with open(p, "w", encoding="utf-8") as fh:
             fh.write(content)
-        written.append(p)
-    return written
+        out.append((p, content))
+    return out
 
 @api.post("/simulate/stream")
 async def simulate_stream(inp: SimulateIn, user=Depends(get_current_user)):
@@ -4773,7 +4929,7 @@ async def simulate_stream(inp: SimulateIn, user=Depends(get_current_user)):
         log_lines = []
         def log(line: str, level: str = "info"):
             log_lines.append(line)
-            return f"data: {json.dumps({'type':'log','level':level,'line':line})}\n\n"
+            return _sse_log(line, level)
 
         from commercial_sim_pack import looks_like_uvm, uvm_refuse_message, uvm_test_name
 
@@ -4795,14 +4951,14 @@ async def simulate_stream(inp: SimulateIn, user=Depends(get_current_user)):
                 {"id": sim_id},
                 {"$set": {"status": "export", "engine": "vendor_export", "logs": [uvm_refuse_message(test)]}},
             )
-            yield f"data: {json.dumps({'type':'meta','simulation_id': sim_id, 'engine': 'vendor_export'})}\n\n"
+            yield _sse({'type':'meta','simulation_id': sim_id, 'engine': 'vendor_export'})
             yield log(uvm_refuse_message(test), "warn")
             yield log("Use Export vendor pack in Simulate for filelist + Questa/VCS/Xcelium scripts.", "info")
-            yield f"data: {json.dumps({'type':'vendor_pack','test': test, 'simulation_id': sim_id})}\n\n"
-            yield f"data: {json.dumps({'type':'done','simulation_id': sim_id, 'status': 'export', 'engine': 'vendor_export'})}\n\n"
+            yield _sse({'type':'vendor_pack','test': test, 'simulation_id': sim_id})
+            yield _sse({'type':'done','simulation_id': sim_id, 'status': 'export', 'engine': 'vendor_export'})
             return
 
-        yield f"data: {json.dumps({'type':'meta','simulation_id': sim_id, 'engine': sim_doc['engine']})}\n\n"
+        yield _sse({'type':'meta','simulation_id': sim_id, 'engine': sim_doc['engine']})
 
         if not VERILATOR_BIN:
             if REFUSE_MOCK_SIM:
@@ -4816,7 +4972,7 @@ async def simulate_stream(inp: SimulateIn, user=Depends(get_current_user)):
                     {"id": sim_id},
                     {"$set": {"status": status, "engine": "unavailable", "logs": log_lines}},
                 )
-                yield f"data: {json.dumps({'type':'done','simulation_id': sim_id, 'status': status, 'engine': 'unavailable'})}\n\n"
+                yield _sse({'type':'done','simulation_id': sim_id, 'status': status, 'engine': 'unavailable'})
                 return
             # MOCK fallback (lab / demos only)
             yield log("[mock] Verilator not available in this environment", "warn")
@@ -4917,41 +5073,28 @@ int main(int argc, char** argv) {{
                                 yield log(f"$ {' '.join(cmd)}")
                                 yield log(f"[manifest] tools: {manifest.get('tool_versions', {})}")
                                 try:
-                                    proc = await sandboxed_exec(
-                                        *cmd, cwd=tmp,
-                                        stdout=asyncio.subprocess.PIPE,
-                                        stderr=asyncio.subprocess.STDOUT,
+                                    build = _ToolRun(
+                                        cmd, cwd=tmp, logs=log_lines, timeout_s=60.0,
+                                        timeout_msg="[verilator] compile timed out after 60s",
+                                        level_of=_level_verilator_build,
                                     )
-                                    assert proc.stdout is not None
-                                    timed_out = False
-                                    async for raw, is_timeout in _stream_with_timeout(proc, 60.0):
-                                        if is_timeout:
-                                            timed_out = True
-                                            yield log("[verilator] compile timed out after 60s", "error")
-                                            break
-                                        line = raw.decode("utf-8", errors="ignore").rstrip()
-                                        if not line: continue
-                                        lvl = "error" if "%Error" in line or "error:" in line.lower() else ("warn" if "%Warning" in line or "warning:" in line.lower() else "info")
-                                        yield log(line, lvl)
-                                    rc = await proc.wait()
-                                    if rc == 0 and not timed_out:
+                                    async for frame in build.events():
+                                        yield frame
+                                    rc = build.rc
+                                    if rc == 0 and not build.timed_out:
                                         # Run the built executable
                                         exe_path = os.path.join(tmp, "obj_dir", exe_name)
                                         if os.name == "nt" and os.path.exists(exe_path + ".exe"):
                                             exe_path += ".exe"
                                         if os.path.exists(exe_path):
                                             yield log(f"$ ./obj_dir/{exe_name}")
-                                            rp = await sandboxed_exec(exe_path, cwd=tmp,
-                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-                                            assert rp.stdout is not None
-                                            async for raw, is_timeout in _stream_with_timeout(rp, 30.0):
-                                                if is_timeout:
-                                                    yield log("[verilator] runtime exceeded 30s", "error")
-                                                    break
-                                                line = raw.decode("utf-8", errors="ignore").rstrip()
-                                                if not line: continue
-                                                yield log(line, "info")
-                                            _ = await rp.wait()
+                                            sim_run = _ToolRun(
+                                                [exe_path], cwd=tmp, logs=log_lines, timeout_s=30.0,
+                                                timeout_msg="[verilator] runtime exceeded 30s",
+                                                level_of=_level_info,
+                                            )
+                                            async for frame in sim_run.events():
+                                                yield frame
                                             vcd_file = os.path.join(tmp, "dump.vcd")
                                             if os.path.exists(vcd_file) and os.path.getsize(vcd_file) > 0:
                                                 # Store the waveform as a project file. Size is checked BEFORE reading it so a
@@ -5002,7 +5145,7 @@ int main(int argc, char** argv) {{
                                                         f"[coverage] overall={cov.get('overall')}% holes={len(cov.get('holes') or [])} (run {cov_id[:8]})",
                                                         "success",
                                                     )
-                                                    yield f"data: {json.dumps({'type':'coverage','coverage_run_id': cov_id, 'overall': cov.get('overall'), 'holes': cov.get('holes', [])[:20]})}\n\n"
+                                                    yield _sse({'type':'coverage','coverage_run_id': cov_id, 'overall': cov.get('overall'), 'holes': cov.get('holes', [])[:20]})
                                                 else:
                                                     yield log("[coverage] enabled but no coverage.dat found", "warn")
                                             status = "done"
@@ -5013,7 +5156,7 @@ int main(int argc, char** argv) {{
                                         yield log(f"[verilator] build failed with exit code {rc}", "error")
                                         status = "error"
                                 except Exception as e:
-                                    yield log(f"[verilator] execution error: {e}", "error")
+                                    yield log(_client_error(e, "[verilator] execution error"), "error")
                                     status = "error"
                             else:
                                 # Lint-only mode
@@ -5028,18 +5171,14 @@ int main(int argc, char** argv) {{
                                 await db.simulations.update_one({"id": sim_id}, {"$set": {"manifest": manifest}})
                                 yield log(f"$ {' '.join(cmd)}")
                                 try:
-                                    proc = await sandboxed_exec(
-                                        *cmd, cwd=tmp,
-                                        stdout=asyncio.subprocess.PIPE,
-                                        stderr=asyncio.subprocess.STDOUT,
+                                    lint = _ToolRun(
+                                        cmd, cwd=tmp, logs=log_lines, timeout_s=60.0,
+                                        timeout_msg="[verilator] lint timed out after 60s",
+                                        level_of=_level_verilator_lint,
                                     )
-                                    assert proc.stdout is not None
-                                    async for raw in proc.stdout:
-                                        line = raw.decode("utf-8", errors="ignore").rstrip()
-                                        if not line: continue
-                                        lvl = "error" if "%Error" in line else ("warn" if "%Warning" in line else "info")
-                                        yield log(line, lvl)
-                                    rc = await proc.wait()
+                                    async for frame in lint.events():
+                                        yield frame
+                                    rc = lint.rc
                                     findings = parse_verilator_findings("\n".join(log_lines))
                                     policy = await _project_lint_policy(inp.project_id) if inp.use_lint_policy else parse_policy("{}")
                                     lint_report = apply_lint_policy(findings, policy)
@@ -5047,7 +5186,7 @@ int main(int argc, char** argv) {{
                                         {"id": sim_id},
                                         {"$set": {"lint_report": lint_report}},
                                     )
-                                    yield f"data: {json.dumps({'type':'lint_report', **lint_report})}\n\n"
+                                    yield _sse({'type':'lint_report', **lint_report})
                                     if rc == 0 and lint_report["gate_ok"]:
                                         yield log("[verilator] ✓ lint passed. Design is well-formed.", "success")
                                         status = "done"
@@ -5061,33 +5200,20 @@ int main(int argc, char** argv) {{
                                         yield log(f"[verilator] finished with exit code {rc}", "error")
                                         status = "error"
                                 except Exception as e:
-                                    yield log(f"[verilator] execution error: {e}", "error")
+                                    yield log(_client_error(e, "[verilator] execution error"), "error")
                                     status = "error"
                 except Exception as e:
-                    yield log(f"[verilator] fatal: {e}", "error")
+                    yield log(_client_error(e, "[verilator] fatal"), "error")
                     status = "error"
 
         await db.simulations.update_one({"id": sim_id}, {"$set": {"status": status, "log": "\n".join(log_lines), "vcd_file_id": (locals().get('vcd_path')), "mode": inp.mode, "completed_at": datetime.now(timezone.utc).isoformat()}})
-        yield f"data: {json.dumps({'type': 'done', 'status': status, 'simulation_id': sim_id, 'vcd_file_id': locals().get('vcd_path')})}\n\n"
+        yield _sse({'type': 'done', 'status': status, 'simulation_id': sim_id, 'vcd_file_id': locals().get('vcd_path')})
 
-    async def _guarded_sim():
-        try:
-            async with acquire_compute_slot("eda", user_id=user["id"]):
-                async for frame in evgen():
-                    yield frame
-        except ComputeBusyError as busy:
-            await db.simulations.update_one({"id": sim_id}, {"$set": {"status": "error", "log": str(busy)}})
-            yield f"data: {json.dumps({'type': 'log', 'level': 'error', 'line': str(busy)})}\n\n"
-            yield f"data: {json.dumps({'type': 'done', 'status': 'error', 'simulation_id': sim_id})}\n\n"
-
-    return StreamingResponse(_guarded_sim(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return _eda_stream(evgen, user_id=user["id"], coll=db.simulations, run_id=sim_id, id_key="simulation_id")
 
 @api.get("/projects/{pid}/simulations")
 async def list_simulations(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    docs = await db.simulations.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(50)
-    return docs
+    return await _recent_runs(db.simulations, pid, user["id"], 50)
 
 
 TOOL_LOG_MAX_CHARS = 8000
@@ -5193,7 +5319,7 @@ async def _run_regression_cell(
                     with open(written[0], encoding="utf-8", errors="ignore") as fh:
                         top = _extract_top_module(fh.read())
                 if not top:
-                    raise RuntimeError("top module not detected")
+                    raise RunInputError("top module not detected")
                 basenames = [os.path.basename(p) for p in written]
                 if case.mode == "lint":
                     cmd = [VERILATOR_BIN, "--lint-only", "-Wno-fatal", "--top-module", top] + basenames
@@ -5239,41 +5365,20 @@ int main(int argc, char** argv) {{
                     file_hashes=sha256_paths(written),
                     extra={"seed": seed, "regression_id": regression_id},
                 )
-                proc = await sandboxed_exec(
-                    *cmd,
-                    cwd=tmp,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                )
-                assert proc.stdout is not None
-                async for raw, timed_out in _stream_with_timeout(proc, 90.0):
-                    line = raw.decode("utf-8", errors="ignore").rstrip()
-                    if line:
-                        logs.append(line)
-                    if timed_out:
-                        logs.append("Regression cell timed out")
-                        break
-                rc = await proc.wait()
+                rc = await _ToolRun(
+                    cmd, cwd=tmp, logs=logs, timeout_s=90.0,
+                    timeout_msg="Regression cell timed out", emit=False,
+                ).run()
                 if rc == 0 and case.mode == "run":
                     exe = os.path.join(tmp, "obj_dir", f"V{top}")
                     if os.name == "nt":
                         exe_win = exe + ".exe"
                         if os.path.exists(exe_win):
                             exe = exe_win
-                    rp = await sandboxed_exec(
-                        exe,
-                        cwd=tmp,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.STDOUT,
-                    )
-                    assert rp.stdout is not None
-                    async for raw, timed_out in _stream_with_timeout(rp, 30.0):
-                        line = raw.decode("utf-8", errors="ignore").rstrip()
-                        if line:
-                            logs.append(line)
-                        if timed_out:
-                            break
-                    rc = await rp.wait()
+                    rc = await _ToolRun(
+                        [exe], cwd=tmp, logs=logs, timeout_s=30.0,
+                        timeout_msg="Regression cell runtime exceeded 30s", emit=False,
+                    ).run()
                     if case.coverage:
                         cov = summarize_coverage_dat(tmp)
                         if cov:
@@ -5298,7 +5403,7 @@ int main(int argc, char** argv) {{
                 cell["status"] = "done" if rc == 0 else "error"
                 await db.simulations.update_one({"id": sim_id}, {"$set": {"manifest": manifest}})
             except Exception as e:
-                logs.append(str(e))
+                logs.append(_client_error(e, "[regress] cell failed"))
                 cell["status"] = "error"
     await db.simulations.update_one(
         {"id": sim_id},
@@ -5336,7 +5441,7 @@ async def regression_stream(inp: RegressionIn, user=Depends(get_current_user)):
     )
 
     async def evgen():
-        yield f"data: {json.dumps({'type':'meta','regression_id': regression_id, 'runs': len(cells), 'max_workers': max_workers})}\n\n"
+        yield _sse({'type':'meta','regression_id': regression_id, 'runs': len(cells), 'max_workers': max_workers})
         results = []
         event_q: asyncio.Queue = asyncio.Queue()
         sem = asyncio.Semaphore(max_workers)
@@ -5391,7 +5496,7 @@ async def regression_stream(inp: RegressionIn, user=Depends(get_current_user)):
                     {"$set": {"results": results, "passed": sum(1 for r in results if r.get("status") == "done"),
                               "failed": sum(1 for r in results if r.get("status") == "error")}},
                 )
-            yield f"data: {json.dumps(event)}\n\n"
+            yield _sse(event)
         await joiner
         results.sort(key=lambda r: r.get("index", 0))
         passed = sum(1 for r in results if r.get("status") == "done")
@@ -5407,19 +5512,14 @@ async def regression_stream(inp: RegressionIn, user=Depends(get_current_user)):
                 "completed_at": datetime.now(timezone.utc).isoformat(),
             }},
         )
-        yield f"data: {json.dumps({'type':'done','status': final_status, 'passed': passed, 'failed': failed, 'results': results})}\n\n"
+        yield _sse({'type':'done','status': final_status, 'passed': passed, 'failed': failed, 'results': results})
 
-    return StreamingResponse(
-        evgen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _eda_stream(evgen, user_id=user["id"], coll=db.regressions, run_id=regression_id, id_key="regression_id")
 
 
 @api.get("/projects/{pid}/regressions")
 async def list_regressions(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    return await db.regressions.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return await _recent_runs(db.regressions, pid, user["id"])
 
 
 @api.get("/projects/{pid}/regressions/trends")
@@ -6237,11 +6337,11 @@ async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
     })
 
     async def evgen():
-        yield f"data: {json.dumps({'type': 'meta', 'formal_id': formal_id, 'engine': 'sby' if SBY_BIN else 'mock'})}\n\n"
+        yield _sse({'type': 'meta', 'formal_id': formal_id, 'engine': 'sby' if SBY_BIN else 'mock'})
         logs = []
         def log(line: str, lvl: str = "info"):
             logs.append(line)
-            return f"data: {json.dumps({'type':'log','level':lvl,'line':line})}\n\n"
+            return _sse_log(line, lvl)
 
         if not SBY_BIN:
             yield log("[mock] SymbiYosys not available — running LLM-only formal hint mode", "warn")
@@ -6255,18 +6355,12 @@ async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
         else:
             with tempfile.TemporaryDirectory(prefix="chipsutra_formal_") as tmp:
                 try:
-                    written = []
-                    rtl_blobs = []
-                    for f in fdocs:
-                        text = _get_file_text(f)
-                        if not text: continue
-                        local = re.sub(r"[^A-Za-z0-9_.\-]", "_", f["original_filename"])
-                        if not local.endswith((".v", ".sv")): local += ".sv"
-                        p = os.path.join(tmp, local)
-                        with open(p, "w") as fh: fh.write(text)
-                        written.append(p)
-                        rtl_blobs.append(text)
-                    top = inp.top_module or _extract_top_module(open(written[0]).read())
+                    pairs = _write_file_docs(fdocs, tmp)
+                    if not pairs:
+                        raise RunInputError("No readable RTL files")
+                    written = [p for p, _ in pairs]
+                    rtl_blobs = [t for _, t in pairs]
+                    top = inp.top_module or _extract_top_module(rtl_blobs[0])
                     if top and inp.auto_props and not any(rtl_has_sva(t) for t in rtl_blobs):
                         pack = build_auto_formal(
                             rtl_text="\n\n".join(rtl_blobs),
@@ -6278,7 +6372,7 @@ async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
                         if pack.get("has_clocked_props") and pack.get("sva"):
                             sva_name = f"{top}_sva.sv"
                             sva_path = os.path.join(tmp, sva_name)
-                            with open(sva_path, "w") as fh:
+                            with open(sva_path, "w", encoding="utf-8") as fh:
                                 fh.write(pack["sva"])
                             written.append(sva_path)
                             yield log(
@@ -6290,7 +6384,7 @@ async def formal_stream(inp: FormalIn, user=Depends(get_current_user)):
                     else:
                         yield log(f"[sby] top module: {top}")
                         sby_file = os.path.join(tmp, "chipsutra.sby")
-                        with open(sby_file, "w") as fh:
+                        with open(sby_file, "w", encoding="utf-8") as fh:
                             fh.write(f"""[options]
 mode {inp.mode}
 depth {min(max(inp.depth, 1), 30)}
@@ -6308,20 +6402,15 @@ prep -top {top}
                         cmd = [SBY_BIN, "-f", "chipsutra.sby"]
                         yield log(f"$ {' '.join(cmd)}")
                         try:
-                            proc = await sandboxed_exec(*cmd, cwd=tmp,
-                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-                            assert proc.stdout is not None
-                            saw_prep_error = False
-                            async for raw, is_timeout in _stream_with_timeout(proc, 45.0):
-                                if is_timeout:
-                                    yield log("[sby] timed out after 45s", "error"); break
-                                line = raw.decode("utf-8", errors="ignore").rstrip()
-                                if not line: continue
-                                if "formalff" in line or "prep: ERROR" in line:
-                                    saw_prep_error = True
-                                lvl = "error" if "FAIL" in line or "ERROR" in line else ("success" if "PASS" in line else "info")
-                                yield log(line, lvl)
-                            rc = await proc.wait()
+                            sby = _ToolRun(
+                                cmd, cwd=tmp, logs=logs, timeout_s=45.0,
+                                timeout_msg="[sby] timed out after 45s",
+                                level_of=lambda ln: "error" if "FAIL" in ln or "ERROR" in ln else ("success" if "PASS" in ln else "info"),
+                            )
+                            async for frame in sby.events():
+                                yield frame
+                            rc = sby.rc
+                            saw_prep_error = any("formalff" in ln or "prep: ERROR" in ln for ln in sby.lines)
                             props = parse_sby_log("\n".join(logs))
                             cex_fid = None
                             for vcdp in find_cex_vcds(tmp)[:1]:
@@ -6337,7 +6426,7 @@ prep -top {top}
                                     else:
                                         yield log(f"[sby] {_wf_warn}", "warn")
                                 except Exception as e:
-                                    yield log(f"[sby] could not save CEX VCD: {e}", "warn")
+                                    yield log(_client_error(e, "[sby] could not save CEX VCD"), "warn")
                             manifest = build_manifest(
                                 engine="sby",
                                 mode=inp.mode,
@@ -6355,9 +6444,9 @@ prep -top {top}
                                 }},
                             )
                             if props:
-                                yield f"data: {json.dumps({'type':'properties','items': props})}\n\n"
+                                yield _sse({'type':'properties','items': props})
                             if cex_fid:
-                                yield f"data: {json.dumps({'type':'cex','file_id': cex_fid})}\n\n"
+                                yield _sse({'type':'cex','file_id': cex_fid})
                             status = "done" if rc == 0 else "error"
                             if rc == 0:
                                 yield log("[sby] ✓ formal verification passed", "success")
@@ -6366,15 +6455,14 @@ prep -top {top}
                             else:
                                 yield log(f"[sby] returned {rc} — see log for details.", "error")
                         except Exception as e:
-                            yield log(f"[sby] error: {e}", "error"); status = "error"
+                            yield log(_client_error(e, "[sby] error"), "error"); status = "error"
                 except Exception as e:
-                    yield log(f"[sby] fatal: {e}", "error"); status = "error"
+                    yield log(_client_error(e, "[sby] fatal"), "error"); status = "error"
 
         await db.formal_runs.update_one({"id": formal_id}, {"$set": {"status": status, "log": "\n".join(logs), "completed_at": datetime.now(timezone.utc).isoformat()}})
-        yield f"data: {json.dumps({'type':'done','status': status, 'formal_id': formal_id})}\n\n"
+        yield _sse({'type':'done','status': status, 'formal_id': formal_id})
 
-    return StreamingResponse(evgen(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return _eda_stream(evgen, user_id=user["id"], coll=db.formal_runs, run_id=formal_id, id_key="formal_id")
 
 # ---- Yosys synthesis / equivalence / eqy LEC ----
 YOSYS_BIN = shutil.which("yosys")
@@ -6550,7 +6638,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
         engine = "yosys" if YOSYS_BIN else "mock"
         if inp.mode == "eqy" and EQY_BIN and YOSYS_BIN:
             engine = "eqy"
-        yield f"data: {json.dumps({'type':'meta','synth_id': run_id,'engine': engine, 'mode': inp.mode})}\n\n"
+        yield _sse({'type':'meta','synth_id': run_id,'engine': engine, 'mode': inp.mode})
         logs: List[str] = []
         status = "error"
         stats: dict = {}
@@ -6560,7 +6648,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
         if not YOSYS_BIN:
             msg = "[mock] Yosys unavailable. Use Docker/OSS CAD Suite for synthesis / LEC."
             logs.append(msg)
-            yield f"data: {json.dumps({'type':'log','level':'warn','line':msg})}\n\n"
+            yield _sse_log(msg, 'warn')
             status = "mock"
             stats = {"note": msg, "equivalence": None}
         else:
@@ -6577,20 +6665,20 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         gold_written = await _write_files_to_dir(inp.gold_file_ids, inp.project_id, gold_dir)
                         gate_written = await _write_files_to_dir(inp.gate_file_ids, inp.project_id, gate_dir)
                         if not gold_written or not gate_written:
-                            raise RuntimeError("Multi-revision LEC needs readable gold and gate files")
+                            raise RunInputError("Multi-revision LEC needs readable gold and gate files")
                         gold_rel = ["gold/" + os.path.basename(p) for p in gold_written]
                         gate_rel = ["gate/" + os.path.basename(p) for p in gate_written]
                         written = gold_written + gate_written
                     else:
                         written = await _write_files_to_dir(inp.rtl_file_ids, inp.project_id, tmp)
                         if not written:
-                            raise RuntimeError("No readable RTL files")
+                            raise RunInputError("No readable RTL files")
                     top = inp.top_module
                     if not top:
                         with open(written[0], encoding="utf-8", errors="ignore") as fh:
                             top = _extract_top_module(fh.read())
                     if not top:
-                        raise RuntimeError("top module not detected")
+                        raise RunInputError("top module not detected")
                     basenames = gold_rel if multi_rev else [os.path.basename(p) for p in written]
                     effective_mode = inp.mode
                     if inp.mode == "eqy" and not EQY_BIN:
@@ -6603,7 +6691,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                             )
                         warn = f"[eqy] {note}"
                         logs.append(warn)
-                        yield f"data: {json.dumps({'type':'log','level':'warn','line':warn})}\n\n"
+                        yield _sse_log(warn, 'warn')
 
                     # --- eqy path: compare two revisions, or RTL vs its own synthesized netlist ---
                     if inp.mode == "eqy" and EQY_BIN:
@@ -6614,7 +6702,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                                 f"vs gate={', '.join(gate_rel)}"
                             )
                             logs.append(msg)
-                            yield f"data: {json.dumps({'type':'log','level':'info','line':msg})}\n\n"
+                            yield _sse_log(msg, 'info')
                         else:
                             syn_script = synth_script(top, basenames)
                             ys = os.path.join(tmp, "chipsutra_synth.ys")
@@ -6622,27 +6710,17 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                                 fh.write(syn_script)
                             synth_cmd = [YOSYS_BIN, "-s", os.path.basename(ys)]
                             logs.append("$ " + " ".join(synth_cmd))
-                            yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                            proc = await sandboxed_exec(
-                                *synth_cmd,
-                                cwd=tmp,
-                                stdout=asyncio.subprocess.PIPE,
-                                stderr=asyncio.subprocess.STDOUT,
+                            yield _sse_log(logs[-1], 'info')
+                            pre = _ToolRun(
+                                synth_cmd, cwd=tmp, logs=logs, timeout_s=90.0,
+                                timeout_msg="Yosys synth (for eqy) timed out",
                             )
-                            assert proc.stdout is not None
-                            async for raw, timed_out in _stream_with_timeout(proc, 90.0):
-                                line = raw.decode("utf-8", errors="ignore").rstrip()
-                                if line:
-                                    logs.append(line)
-                                    level = "error" if "error:" in line.lower() else "info"
-                                    yield f"data: {json.dumps({'type':'log','level':level,'line':line})}\n\n"
-                                if timed_out:
-                                    logs.append("Yosys synth (for eqy) timed out")
-                                    break
-                            src = await proc.wait()
+                            async for frame in pre.events():
+                                yield frame
+                            src = pre.rc
                             netlist = os.path.join(tmp, "synth_netlist.v")
                             if src != 0 or not os.path.isfile(netlist):
-                                raise RuntimeError("Could not synthesize gate netlist for eqy LEC")
+                                raise RunInputError("Could not synthesize gate netlist for eqy LEC")
                             gold_rel = basenames
                             gate_rel = ["synth_netlist.v"]
                             hash_paths.append(netlist)
@@ -6660,43 +6738,21 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                             extra={"gold": gold_rel, "gate": gate_rel, "multi_revision": multi_rev},
                         )
                         logs.append("$ " + " ".join(eqy_cmd))
-                        yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                        proc = await sandboxed_exec(
-                            *eqy_cmd,
-                            cwd=tmp,
-                            stdout=asyncio.subprocess.PIPE,
-                            stderr=asyncio.subprocess.STDOUT,
+                        yield _sse_log(logs[-1], 'info')
+                        eqy = _ToolRun(
+                            eqy_cmd, cwd=tmp, logs=logs, timeout_s=180.0,
+                            timeout_msg="eqy timed out", level_of=_level_error_word,
                         )
-                        assert proc.stdout is not None
-                        async for raw, timed_out in _stream_with_timeout(proc, 180.0):
-                            line = raw.decode("utf-8", errors="ignore").rstrip()
-                            if line:
-                                logs.append(line)
-                                level = "error" if "error" in line.lower() else "info"
-                                yield f"data: {json.dumps({'type':'log','level':level,'line':line})}\n\n"
-                            if timed_out:
-                                logs.append("eqy timed out")
-                                break
-                        rc = await proc.wait()
+                        async for frame in eqy.events():
+                            yield frame
+                        rc = eqy.rc
                         stats = parse_eqy_log("\n".join(logs))
                         stats.update(parse_yosys_log("\n".join(logs)))
                         stats["engine"] = "eqy"
                         status = "done" if rc == 0 and stats.get("equivalence") != "fail" and not stats.get("errors") else "error"
                         # also export synth artifacts from the gate netlist step
-                        for art_name in ("synth.json", "synth_netlist.v"):
-                            art_path = os.path.join(tmp, art_name)
-                            if os.path.isfile(art_path):
-                                with open(art_path, encoding="utf-8", errors="ignore") as fh:
-                                    text = fh.read()
-                                saved = await _persist_project_text_file(
-                                    project_id=inp.project_id,
-                                    filename=art_name,
-                                    content=text,
-                                    kind="artifact",
-                                    content_type="application/json" if art_name.endswith(".json") else "text/plain",
-                                )
-                                artifact_ids.append(saved["id"])
-                                yield f"data: {json.dumps({'type':'artifact','file_id': saved['id'], 'filename': saved['original_filename']})}\n\n"
+                        async for frame in _artifact_events(inp.project_id, tmp, _SYNTH_ARTIFACTS, artifact_ids):
+                            yield frame
                         await db.synth_runs.update_one(
                             {"id": run_id},
                             {"$set": {
@@ -6707,7 +6763,7 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                                 "note": note,
                             }},
                         )
-                        yield f"data: {json.dumps({'type':'stats','stats':stats, 'note': note})}\n\n"
+                        yield _sse({'type':'stats','stats':stats, 'note': note})
                     else:
                         # synth or equiv (including eqy fallback)
                         script = (
@@ -6728,45 +6784,19 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                             extra={"requested_mode": inp.mode, "note": note} if note else {"requested_mode": inp.mode},
                         )
                         logs.append("$ " + " ".join(cmd))
-                        yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                        proc = await sandboxed_exec(
-                            *cmd,
-                            cwd=tmp,
-                            stdout=asyncio.subprocess.PIPE,
-                            stderr=asyncio.subprocess.STDOUT,
-                        )
-                        assert proc.stdout is not None
-                        async for raw, timed_out in _stream_with_timeout(proc, 90.0):
-                            line = raw.decode("utf-8", errors="ignore").rstrip()
-                            if line:
-                                logs.append(line)
-                                level = "error" if "error:" in line.lower() else "info"
-                                yield f"data: {json.dumps({'type':'log','level':level,'line':line})}\n\n"
-                            if timed_out:
-                                logs.append("Yosys timed out")
-                                break
-                        rc = await proc.wait()
+                        yield _sse_log(logs[-1], 'info')
+                        yosys = _ToolRun(cmd, cwd=tmp, logs=logs, timeout_s=90.0, timeout_msg="Yosys timed out")
+                        async for frame in yosys.events():
+                            yield frame
+                        rc = yosys.rc
                         stats = parse_yosys_log("\n".join(logs))
                         if note:
                             stats["note"] = note
                             stats["fallback"] = "yosys-equiv"
                         status = "done" if rc == 0 and not stats.get("errors") else "error"
                         if effective_mode == "synth" or inp.mode == "eqy":
-                            for art_name in ("synth.json", "synth_netlist.v"):
-                                art_path = os.path.join(tmp, art_name)
-                                if not os.path.isfile(art_path):
-                                    continue
-                                with open(art_path, encoding="utf-8", errors="ignore") as fh:
-                                    text = fh.read()
-                                saved = await _persist_project_text_file(
-                                    project_id=inp.project_id,
-                                    filename=art_name,
-                                    content=text,
-                                    kind="artifact",
-                                    content_type="application/json" if art_name.endswith(".json") else "text/plain",
-                                )
-                                artifact_ids.append(saved["id"])
-                                yield f"data: {json.dumps({'type':'artifact','file_id': saved['id'], 'filename': saved['original_filename']})}\n\n"
+                            async for frame in _artifact_events(inp.project_id, tmp, _SYNTH_ARTIFACTS, artifact_ids):
+                                yield frame
                         await db.synth_runs.update_one(
                             {"id": run_id},
                             {"$set": {
@@ -6777,10 +6807,10 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                                 "note": note,
                             }},
                         )
-                        yield f"data: {json.dumps({'type':'stats','stats':stats, 'note': note})}\n\n"
+                        yield _sse({'type':'stats','stats':stats, 'note': note})
                 except Exception as e:
-                    logs.append(str(e))
-                    yield f"data: {json.dumps({'type':'log','level':'error','line':str(e)})}\n\n"
+                    logs.append(_client_error(e, "[synth]"))
+                    yield _sse_log(logs[-1], 'error')
         await db.synth_runs.update_one(
             {"id": run_id},
             {"$set": {
@@ -6792,19 +6822,14 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                 "completed_at": datetime.now(timezone.utc).isoformat(),
             }},
         )
-        yield f"data: {json.dumps({'type':'done','status':status,'synth_id':run_id,'stats':stats,'artifact_ids':artifact_ids,'note':note})}\n\n"
+        yield _sse({'type':'done','status':status,'synth_id':run_id,'stats':stats,'artifact_ids':artifact_ids,'note':note})
 
-    return StreamingResponse(
-        evgen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _eda_stream(evgen, user_id=user["id"], coll=db.synth_runs, run_id=run_id, id_key="synth_id")
 
 
 @api.get("/projects/{pid}/synth-runs")
 async def list_synth_runs(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    return await db.synth_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return await _recent_runs(db.synth_runs, pid, user["id"])
 
 
 class CocotbScaffoldIn(BaseModel):
@@ -6879,7 +6904,7 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
         has_v = bool(VERILATOR_BIN)
         has_c = cocotb_available()
         engine = "cocotb" if (has_make and has_v and has_c) else "mock"
-        yield f"data: {json.dumps({'type':'meta','cocotb_run_id': run_id, 'engine': engine})}\n\n"
+        yield _sse({'type':'meta','cocotb_run_id': run_id, 'engine': engine})
 
         if not has_c or not has_make or not has_v:
             missing = []
@@ -6895,7 +6920,7 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                 "then re-run. Scaffold files remain in the project."
             )
             logs.append(msg)
-            yield f"data: {json.dumps({'type':'log','level':'warn','line':msg})}\n\n"
+            yield _sse_log(msg, 'warn')
             status = "mock"
             stats = {"missing": missing, "status_hint": "mock"}
         else:
@@ -6917,7 +6942,7 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                     try:
                         cmd = build_make_cmd(inp.sim or "verilator")
                     except RuntimeError as e:
-                        raise RuntimeError(str(e))
+                        raise RunInputError(str(e))
                     manifest = build_manifest(
                         engine="cocotb",
                         mode="make",
@@ -6927,25 +6952,15 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                         extra={"makefile": makefile.get("original_filename"), "test": test_py.get("original_filename")},
                     )
                     logs.append("$ " + " ".join(cmd))
-                    yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                    proc = await sandboxed_exec(
-                        *cmd,
-                        cwd=tmp,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.STDOUT,
+                    yield _sse_log(logs[-1], 'info')
+                    make = _ToolRun(
+                        cmd, cwd=tmp, logs=logs, timeout_s=180.0, timeout_msg="cocotb make timed out",
+                        level_of=lambda ln: "error" if "error" in ln.lower() or "fail" in ln.lower() else "info",
                         env={**os.environ},
                     )
-                    assert proc.stdout is not None
-                    async for raw, timed_out in _stream_with_timeout(proc, 180.0):
-                        line = raw.decode("utf-8", errors="ignore").rstrip()
-                        if line:
-                            logs.append(line)
-                            level = "error" if "error" in line.lower() or "fail" in line.lower() else "info"
-                            yield f"data: {json.dumps({'type':'log','level':level,'line':line})}\n\n"
-                        if timed_out:
-                            logs.append("cocotb make timed out")
-                            break
-                    rc = await proc.wait()
+                    async for frame in make.events():
+                        yield frame
+                    rc = make.rc
                     stats = parse_cocotb_log("\n".join(logs))
                     status = "done" if rc == 0 else "error"
                     await db.cocotb_runs.update_one(
@@ -6953,8 +6968,8 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                         {"$set": {"manifest": manifest, "stats": stats}},
                     )
                 except Exception as e:
-                    logs.append(str(e))
-                    yield f"data: {json.dumps({'type':'log','level':'error','line':str(e)})}\n\n"
+                    logs.append(_client_error(e, "[cocotb]"))
+                    yield _sse_log(logs[-1], 'error')
 
         await db.cocotb_runs.update_one(
             {"id": run_id},
@@ -6965,19 +6980,14 @@ async def cocotb_stream(inp: CocotbStreamIn, user=Depends(get_current_user)):
                 "completed_at": datetime.now(timezone.utc).isoformat(),
             }},
         )
-        yield f"data: {json.dumps({'type':'done','status':status,'cocotb_run_id':run_id,'stats':stats})}\n\n"
+        yield _sse({'type':'done','status':status,'cocotb_run_id':run_id,'stats':stats})
 
-    return StreamingResponse(
-        evgen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _eda_stream(evgen, user_id=user["id"], coll=db.cocotb_runs, run_id=run_id, id_key="cocotb_run_id")
 
 
 @api.get("/projects/{pid}/cocotb-runs")
 async def list_cocotb_runs(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    return await db.cocotb_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return await _recent_runs(db.cocotb_runs, pid, user["id"])
 
 
 class OpenStaScaffoldIn(BaseModel):
@@ -7131,7 +7141,7 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
         else:
             engine = "mock"
         top = inp.top_module or _extract_top_module(_get_file_text(netlist_doc))
-        yield f"data: {json.dumps({'type':'meta','sta_id': run_id,'engine': engine,'top_module': top})}\n\n"
+        yield _sse({'type':'meta','sta_id': run_id,'engine': engine,'top_module': top})
 
         if engine == "mock":
             missing = []
@@ -7146,7 +7156,7 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                 "sky130/foundry .lib for real STA — see docs/STA_LIBERTY.md."
             )
             logs.append(note)
-            yield f"data: {json.dumps({'type':'log','level':'warn','line':note})}\n\n"
+            yield _sse_log(note, 'warn')
             status = "mock"
             stats = {"missing": missing, "status_hint": "mock", "engine": "opensta"}
         else:
@@ -7163,7 +7173,7 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                         liberty_text = _get_file_text(liberty_doc)
                     else:
                         liberty_text = Path(demo_path).read_text(encoding="utf-8")
-                        yield f"data: {json.dumps({'type':'log','level':'info','line':'[sta] using ChipSutra demo liberty (not a foundry PDK)'})}\n\n"
+                        yield _sse_log('[sta] using ChipSutra demo liberty (not a foundry PDK)', 'info')
                     liberty_path = os.path.join(tmp, liberty_name)
                     with open(liberty_path, "w", encoding="utf-8") as fh:
                         fh.write(liberty_text)
@@ -7174,7 +7184,7 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                             "(no library/cell sections) — link_design will probably fail"
                         )
                         logs.append(warn)
-                        yield f"data: {json.dumps({'type':'log','level':'warn','line':warn})}\n\n"
+                        yield _sse_log(warn, 'warn')
 
                     if sdc_doc:
                         sdc_name = _sta_local_name(sdc_doc, "chipsutra.sdc")
@@ -7184,7 +7194,7 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                         sdc_text = default_sdc_stub(inp.clock_name or "clk", float(inp.period_ns or 10.0))
                         msg = f"[sta] No SDC supplied — generated a default stub ({inp.clock_name} @ {inp.period_ns}ns)"
                         logs.append(msg)
-                        yield f"data: {json.dumps({'type':'log','level':'info','line':msg})}\n\n"
+                        yield _sse_log(msg, 'info')
                     sdc_path = os.path.join(tmp, sdc_name)
                     with open(sdc_path, "w", encoding="utf-8") as fh:
                         fh.write(sdc_text)
@@ -7210,24 +7220,14 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                         extra={"netlist": netlist_name, "liberty": liberty_name, "sdc": sdc_name},
                     )
                     logs.append("$ " + " ".join(cmd))
-                    yield f"data: {json.dumps({'type':'log','level':'info','line':logs[-1]})}\n\n"
-                    proc = await sandboxed_exec(
-                        *cmd,
-                        cwd=tmp,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.STDOUT,
+                    yield _sse_log(logs[-1], 'info')
+                    sta = _ToolRun(
+                        cmd, cwd=tmp, logs=logs, timeout_s=300.0,
+                        timeout_msg="OpenSTA timed out after 300s", level_of=_level_error_word,
                     )
-                    assert proc.stdout is not None
-                    async for raw, timed_out in _stream_with_timeout(proc, 300.0):
-                        line = raw.decode("utf-8", errors="ignore").rstrip()
-                        if line:
-                            logs.append(line)
-                            level = "error" if "error" in line.lower() else "info"
-                            yield f"data: {json.dumps({'type':'log','level':level,'line':line})}\n\n"
-                        if timed_out:
-                            logs.append("OpenSTA timed out after 300s")
-                            break
-                    rc = await proc.wait()
+                    async for frame in sta.events():
+                        yield frame
+                    rc = sta.rc
                     stats = parse_sta_log("\n".join(logs))
                     status = "done" if rc == 0 and not stats.get("errors") else "error"
                     await db.sta_runs.update_one(
@@ -7235,10 +7235,10 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                         {"$set": {"manifest": manifest, "stats": stats, "top_module": top}},
                     )
                 except Exception as e:
-                    logs.append(str(e))
-                    yield f"data: {json.dumps({'type':'log','level':'error','line':str(e)})}\n\n"
+                    logs.append(_client_error(e, "[sta]"))
+                    yield _sse_log(logs[-1], 'error')
 
-        yield f"data: {json.dumps({'type':'stats','stats':stats,'note':note})}\n\n"
+        yield _sse({'type':'stats','stats':stats,'note':note})
         await db.sta_runs.update_one(
             {"id": run_id},
             {"$set": {
@@ -7250,19 +7250,14 @@ async def sta_stream(inp: StaRunIn, user=Depends(get_current_user)):
                 "completed_at": datetime.now(timezone.utc).isoformat(),
             }},
         )
-        yield f"data: {json.dumps({'type':'done','status':status,'sta_id':run_id,'stats':stats,'note':note})}\n\n"
+        yield _sse({'type':'done','status':status,'sta_id':run_id,'stats':stats,'note':note})
 
-    return StreamingResponse(
-        evgen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _eda_stream(evgen, user_id=user["id"], coll=db.sta_runs, run_id=run_id, id_key="sta_id")
 
 
 @api.get("/projects/{pid}/sta-runs")
 async def list_sta_runs(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    return await db.sta_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return await _recent_runs(db.sta_runs, pid, user["id"])
 
 
 # ---- One-click Lab: lint → sim → synth → STA ----
@@ -7361,11 +7356,11 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
 
     async def evgen():
         results: List[dict] = []
-        yield f"data: {json.dumps({'type': 'meta', 'lab_id': lab_id, 'stages': stages})}\n\n"
+        yield _sse({'type': 'meta', 'lab_id': lab_id, 'stages': stages})
 
         for stage in stages:
             sid = stage["id"]
-            yield f"data: {json.dumps({'type': 'stage_start', 'stage': sid, 'label': stage['label']})}\n\n"
+            yield _sse({'type': 'stage_start', 'stage': sid, 'label': stage['label']})
             status = "error"
             note = None
             try:
@@ -7380,7 +7375,7 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
                     note = vr.get("note")
                     for line in (vr.get("log") or note or "verible lint").splitlines()[:40]:
                         if line:
-                            yield f"data: {json.dumps({'type': 'log', 'stage': sid, 'level': 'info', 'line': line})}\n\n"
+                            yield _sse({'type': 'log', 'stage': sid, 'level': 'info', 'line': line})
                     resp = None
                 elif sid == "lint":
                     resp = await simulate_stream(
@@ -7438,10 +7433,10 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
                                         nonlocal_sdc = fdoc["id"]
                                         break
                                 msg = "[lab] OpenSTA SDC scaffold generated"
-                                yield f"data: {json.dumps({'type': 'log', 'stage': sid, 'level': 'info', 'line': msg})}\n\n"
+                                yield _sse({'type': 'log', 'stage': sid, 'level': 'info', 'line': msg})
                         except Exception as e:
-                            warn = f"[lab] STA scaffold skipped: {e}"
-                            yield f"data: {json.dumps({'type': 'log', 'stage': sid, 'level': 'warn', 'line': warn})}\n\n"
+                            warn = _client_error(e, "[lab] STA scaffold skipped")
+                            yield _sse({'type': 'log', 'stage': sid, 'level': 'warn', 'line': warn})
                     resp = await sta_stream(
                         StaRunIn(
                             project_id=inp.project_id,
@@ -7455,7 +7450,7 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
                         user,
                     )
                 else:
-                    yield f"data: {json.dumps({'type': 'log', 'stage': sid, 'level': 'error', 'line': f'unknown stage {sid}'})}\n\n"
+                    yield _sse({'type': 'log', 'stage': sid, 'level': 'error', 'line': f'unknown stage {sid}'})
                     resp = None
 
                 if resp is not None:
@@ -7464,27 +7459,27 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
                         if et == "done":
                             status = event.get("status") or "error"
                             note = event.get("note") or note
-                            yield f"data: {json.dumps({**event, 'stage': sid})}\n\n"
+                            yield _sse({**event, 'stage': sid})
                         elif et == "log":
-                            yield f"data: {json.dumps({**event, 'stage': sid})}\n\n"
+                            yield _sse({**event, 'stage': sid})
                         elif et in ("meta", "stats", "artifact", "lint_report"):
-                            yield f"data: {json.dumps({**event, 'stage': sid})}\n\n"
+                            yield _sse({**event, 'stage': sid})
                             if et == "stats" and event.get("note"):
                                 note = event.get("note")
             except HTTPException as he:
                 status = "error"
                 msg = f"[lab] {sid} HTTP {he.status_code}: {he.detail}"
-                yield f"data: {json.dumps({'type': 'log', 'stage': sid, 'level': 'error', 'line': msg})}\n\n"
+                yield _sse({'type': 'log', 'stage': sid, 'level': 'error', 'line': msg})
             except Exception as e:
                 status = "error"
-                msg = f"[lab] {sid} failed: {e}"
-                yield f"data: {json.dumps({'type': 'log', 'stage': sid, 'level': 'error', 'line': msg})}\n\n"
+                msg = _client_error(e, f"[lab] {sid} failed")
+                yield _sse({'type': 'log', 'stage': sid, 'level': 'error', 'line': msg})
 
             failed = stage_failed(sid, status)
             results.append({"stage": sid, "status": status, "failed": failed, "note": note})
-            yield f"data: {json.dumps({'type': 'stage_done', 'stage': sid, 'status': status, 'failed': failed, 'note': note})}\n\n"
+            yield _sse({'type': 'stage_done', 'stage': sid, 'status': status, 'failed': failed, 'note': note})
             if failed and inp.stop_on_fail:
-                yield f"data: {json.dumps({'type': 'log', 'stage': sid, 'level': 'error', 'line': f'[lab] aborting pipeline after {sid} failure'})}\n\n"
+                yield _sse({'type': 'log', 'stage': sid, 'level': 'error', 'line': f'[lab] aborting pipeline after {sid} failure'})
                 break
 
         overall = pipeline_status(results)
@@ -7498,19 +7493,14 @@ async def lab_stream(inp: LabIn, user=Depends(get_current_user)):
                 }
             },
         )
-        yield f"data: {json.dumps({'type': 'done', 'status': overall, 'lab_id': lab_id, 'results': results})}\n\n"
+        yield _sse({'type': 'done', 'status': overall, 'lab_id': lab_id, 'results': results})
 
-    return StreamingResponse(
-        evgen(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return StreamingResponse(evgen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @api.get("/projects/{pid}/lab-runs")
 async def list_lab_runs(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    return await db.lab_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return await _recent_runs(db.lab_runs, pid, user["id"])
 
 
 # ---- CDC / RDC analyzer (heuristic + optional Yosys JSON) ----
@@ -7548,7 +7538,7 @@ async def cdc_analyze(inp: CdcIn, user=Depends(get_current_user)):
             deep = analyze_deep(files)
         except Exception as e:
             deep = None
-            note = f"Deep CDC engine failed ({e}); using heuristic findings only"
+            note = _client_error(e, "Deep CDC engine failed") + "; using heuristic findings only"
 
     want_yosys = inp.engine in ("auto", "yosys-json")
     if want_yosys and YOSYS_BIN and files:
@@ -7556,45 +7546,39 @@ async def cdc_analyze(inp: CdcIn, user=Depends(get_current_user)):
             with tempfile.TemporaryDirectory(prefix="chipsutra_cdc_") as tmp:
                 written = await _write_files_to_dir(inp.rtl_file_ids, inp.project_id, tmp)
                 if not written:
-                    raise RuntimeError("No readable RTL for Yosys CDC")
+                    raise RunInputError("No readable RTL for Yosys CDC")
                 top = inp.top_module
                 if not top:
                     with open(written[0], encoding="utf-8", errors="ignore") as fh:
                         top = _extract_top_module(fh.read())
                 if not top:
-                    raise RuntimeError("top module not detected for Yosys CDC")
+                    raise RunInputError("top module not detected for Yosys CDC")
                 basenames = [os.path.basename(p) for p in written]
                 script = synth_script(top, basenames, write_verilog=False)
                 ys = os.path.join(tmp, "cdc.ys")
                 with open(ys, "w", encoding="utf-8") as fh:
                     fh.write(script)
-                proc = await sandboxed_exec(
-                    YOSYS_BIN, "-s", "cdc.ys",
-                    cwd=tmp,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
+                yosys = _ToolRun(
+                    [YOSYS_BIN, "-s", "cdc.ys"], cwd=tmp, logs=[], timeout_s=90.0,
+                    timeout_msg="Yosys CDC synth timed out", emit=False,
                 )
-                assert proc.stdout is not None
-                out_lines = []
-                async for raw, timed_out in _stream_with_timeout(proc, 90.0):
-                    if timed_out:
-                        raise RuntimeError("Yosys CDC synth timed out")
-                    if raw:
-                        out_lines.append(raw.decode("utf-8", errors="ignore"))
-                rc = await proc.wait()
+                async with acquire_compute_slot("eda", user_id=user["id"]):
+                    rc = await yosys.run()
+                if yosys.timed_out:
+                    raise RunInputError(yosys.timeout_msg)
                 json_path = os.path.join(tmp, "synth.json")
                 if rc != 0 or not os.path.isfile(json_path):
-                    raise RuntimeError("Yosys did not produce synth.json for CDC")
+                    raise RunInputError("Yosys did not produce synth.json for CDC")
                 with open(json_path, encoding="utf-8", errors="ignore") as fh:
                     structural = analyze_yosys_json(fh.read(), filename="synth.json")
                 used_engine = "yosys-json"
         except Exception as e:
-            note = f"Yosys-JSON CDC unavailable ({e}); using heuristic only"
+            note = _client_error(e, "Yosys-JSON CDC unavailable") + "; using heuristic only"
             structural = None
             used_engine = "heuristic"
             if inp.engine == "yosys-json":
                 # still return heuristic with clear fallback rather than hard-fail
-                note = f"Requested yosys-json failed: {e}. Fell back to heuristic."
+                note = _client_error(e, "Requested yosys-json failed") + ". Fell back to heuristic."
     elif want_yosys and not YOSYS_BIN:
         note = "Yosys not on PATH — CDC used heuristic engine only"
         if inp.engine == "yosys-json":
@@ -7638,8 +7622,7 @@ async def cdc_analyze(inp: CdcIn, user=Depends(get_current_user)):
 
 @api.get("/projects/{pid}/cdc")
 async def list_cdc_runs(pid: str, user=Depends(get_current_user)):
-    await require_project(pid, user["id"], "viewer")
-    return await db.cdc_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(30)
+    return await _recent_runs(db.cdc_runs, pid, user["id"])
 
 # Add a new AI module: formal_hints (LLM)
 MODULE_PROMPTS["formal_hints"] = "You are a formal-verification expert. Given the RTL below, generate 8–12 SVA-style formal properties suitable for SymbiYosys / JasperGold: mix of `assert property`, `assume property`, and `cover property`. Include a short comment for each explaining the intent and expected proof depth. Output only SystemVerilog code."

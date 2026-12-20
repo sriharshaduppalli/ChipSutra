@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from core.sv import port_names
 from tb_architecture import analyze_tb_architecture
 
 _SEEN = re.compile(r"\bseen\s*\+\+", re.I)
@@ -16,15 +17,6 @@ _NOOP_CHECK = re.compile(r"function\s+bit\s+check\s*\(\s*\)\s*;\s*return\s+1\s*;
 _NOOP_CONSTRAINT = re.compile(r"constraint\s+\w+\s*\{\s*1\s*;\s*\}", re.I)
 _CLK = re.compile(r"\b(clk|clock|aclk|pclk|sclk|hclk)\b", re.I)
 _RST = re.compile(r"\b(rst_n|rstn|reset_n|aresetn|presetn|hresetn|rst|reset)\b", re.I)
-
-
-def _port_names(ports: Optional[Sequence[dict]]) -> List[str]:
-    out = []
-    for p in ports or []:
-        n = str((p or {}).get("name") or "").strip()
-        if n:
-            out.append(n)
-    return out
 
 
 def review_generated_tb(
@@ -79,7 +71,7 @@ def review_generated_tb(
         )
 
     missing_ports = []
-    for n in _port_names(ports):
+    for n in port_names(ports):
         if n.lower() in ("clk", "clock", "aclk", "pclk"):
             continue
         if not re.search(rf"\b{re.escape(n)}\b", body):
