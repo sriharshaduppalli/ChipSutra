@@ -75,6 +75,24 @@ def test_parse_json_scale_and_maps():
     assert "apb0" in block
 
 
+def test_config_file_path_from_request_needs_a_dv_root(tmp_path, monkeypatch):
+    cfg_file = tmp_path / "dv.json"
+    cfg_file.write_text('{"scale": "soc"}', encoding="utf-8")
+    monkeypatch.delenv("CHIPSUTRA_DV_FILE_ROOTS", raising=False)
+    monkeypatch.delenv("CHIPSUTRA_DV_CONFIG", raising=False)
+    assert parse_dv_config(str(cfg_file), env=False)["scale"] != "soc"
+    monkeypatch.setenv("CHIPSUTRA_DV_FILE_ROOTS", str(tmp_path))
+    assert parse_dv_config(str(cfg_file), env=False)["scale"] == "soc"
+
+
+def test_operator_config_path_is_read_without_dv_roots(tmp_path, monkeypatch):
+    cfg_file = tmp_path / "dv.json"
+    cfg_file.write_text('{"scale": "chiplet"}', encoding="utf-8")
+    monkeypatch.delenv("CHIPSUTRA_DV_FILE_ROOTS", raising=False)
+    monkeypatch.setenv("CHIPSUTRA_DV_CONFIG", str(cfg_file))
+    assert parse_dv_config(None)["scale"] == "chiplet"
+
+
 def test_parse_memory_map_from_prompt():
     cfg = parse_dv_config(
         None,

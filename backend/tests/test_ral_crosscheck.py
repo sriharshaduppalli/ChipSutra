@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from core.paths import DV_FILE_ROOTS_ENV
 from dv_user_config import attach_knobs, merge_with_design, parse_dv_config
 from dv_verify import verify_testbench
 from rtl_ports import extract_modules
@@ -17,6 +20,11 @@ REPO = Path(__file__).resolve().parents[1]
 HJSON = Path(__file__).resolve().parent / "fixtures" / "sample_uart.hjson"
 APB_RTL = (REPO / "scripts" / "eval_suite" / "duts" / "apb_regs.sv").read_text(encoding="utf-8")
 AXI_RTL = (REPO / "scripts" / "eval_suite" / "duts" / "axi_lite_slave.sv").read_text(encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _fixture_root(monkeypatch):
+    monkeypatch.setenv(DV_FILE_ROOTS_ENV, str(HJSON.parent))
 
 FOUR_REGS = [
     {"name": "REG0", "addr": "0x0", "access": "rw", "reset": "0x0"},

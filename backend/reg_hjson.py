@@ -10,6 +10,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
+from core.paths import dv_input_file
+
 _SWACCESS = {
     "rw": "RW",
     "ro": "RO",
@@ -262,9 +264,5 @@ def csr_list_from_hjson_path(path: Union[str, Path], *, limit: int = 64) -> List
 
 
 def resolve_hjson_path(raw: Any) -> Optional[Path]:
-    if not raw:
-        return None
-    p = Path(str(raw).strip().strip('"'))
-    if p.is_file():
-        return p
-    return None
+    """User-named HJSON file, only inside `CHIPSUTRA_DV_FILE_ROOTS`."""
+    return dv_input_file(raw)

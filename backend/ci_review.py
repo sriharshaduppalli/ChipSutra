@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.errors import public_error
+from core.paths import contained_path
 from debug_classify import classify_log
 
 _HDL_NAME = re.compile(r"^[ab]/(.+\.(?:v|sv|vh|svh))$", re.I)
@@ -185,9 +187,9 @@ def review_diff(diff: str = "", *, run_verilator: bool = True) -> Dict[str, Any]
 def _lint_one(vbin: str, name: str, body: str) -> Dict[str, Any]:
     import subprocess
 
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name).name) or "dut.sv"
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(name).name).lstrip(".") or "dut.sv"
     with tempfile.TemporaryDirectory(prefix="chipsutra_ci_") as tmp:
-        path = Path(tmp) / safe
+        path = contained_path(tmp, safe)
         path.write_text(body, encoding="utf-8")
         try:
             proc = subprocess.run(
@@ -198,7 +200,7 @@ def _lint_one(vbin: str, name: str, body: str) -> Dict[str, Any]:
                 cwd=tmp,
             )
         except Exception as e:
-            return {"file": name, "ok": False, "log": str(e)[:400]}
+            return {"file": name, "ok": False, "log": public_error(e, "Verilator lint")}
         log = ((proc.stderr or "") + "\n" + (proc.stdout or ""))[-2000:]
         return {"file": name, "ok": proc.returncode == 0, "log": log}
 
@@ -257,4 +259,4 @@ def maybe_post_github_comment(
     except urllib.error.HTTPError as e:
         return {"posted": False, "reason": f"http {e.code}"}
     except Exception as e:
-        return {"posted": False, "reason": str(e)[:200]}
+        return {"posted": False, "reason": public_error(e, "GitHub comment")}
