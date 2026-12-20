@@ -1,6 +1,5 @@
-# ChipVerify Testbench Example Adder (teaching map)
 # Layered Pure SV around a combinational adder; TB clock for sync; independent golden; bug injection.
-# Curriculum: ChipVerify SystemVerilog Testbench Example Adder. Prefer user RTL ports/polarity.
+# Prefer user RTL ports/polarity.
 
 ## Example overview
 - DUT is **combinational** (no DUT clock): `sum`/`carry` from `a + b`, gated by reset.
@@ -13,7 +12,7 @@
 - Industry / ChipSutra active-low reset golden:
   - `!rstn` → `{carry,sum} == 0`
   - `rstn` → `{carry,sum} == a + b` (9-bit concat)
-- ChipVerify article also shows an **inverted-reset bug** (`if (rstn) clear else add`) — scoreboard must follow the **spec**, not the buggy RTL, so errors appear when polarity is wrong.
+- The reference example also shows an **inverted-reset bug** (`if (rstn) clear else add`) — scoreboard must follow the **spec**, not the buggy RTL, so errors appear when polarity is wrong.
 - Always match **user RTL** reset polarity; never invent `rstn` vs `rst_n` names.
 
 ## Transaction (Packet)

@@ -119,10 +119,9 @@ MODULE_HINTS: dict[str, tuple[str, ...]] = {
         "cover property",
         "assume",
         "bind",
-        "fast-track",
         "multiclock",
     ),
-    "spec2rtl": ("fpga", "latch", "synth", "yosys", "mathlib", "fixed-point", "cordic"),
+    "spec2rtl": ("fpga", "latch", "synth", "yosys", "real", "fixed-point", "cordic"),
     "checkers": ("checker", "scoreboard", "protocol", "assertion"),
     "covergroups": (
         "coverage",
@@ -147,7 +146,7 @@ MODULE_HINTS: dict[str, tuple[str, ...]] = {
         "closure",
         "constraint",
     ),
-    "formal_hints": ("sva", "assume", "cover", "formal", "restrict", "bounded", "proof", "fast-track", "multiclock"),
+    "formal_hints": ("sva", "assume", "cover", "formal", "restrict", "bounded", "proof", "multiclock"),
     "testplan": ("verification plan", "simulation", "formal", "emulation", "fpga"),
 }
 
@@ -778,7 +777,7 @@ PROTOCOL_ALIASES: dict[str, tuple[str, ...]] = {
         "icarus",
         "waveform",
         "pdk",
-        "chipverify lab",
+        "eda lab",
     ),
     "refresher": (
         "quick refresher",
@@ -883,7 +882,7 @@ def load_chunks(knowledge_dir: Optional[Path] = None) -> List[dict]:
 
 
 def _term_in_text(term: str, text: str) -> bool:
-    """Match protocol terms; short tokens use word boundaries (avoid can in ChipVerify, stb in testbench)."""
+    """Match protocol terms; short tokens use word boundaries (avoid can in scan, stb in testbench)."""
     t = (term or "").lower().strip()
     if not t:
         return False

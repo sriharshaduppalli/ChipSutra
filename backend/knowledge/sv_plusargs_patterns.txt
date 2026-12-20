@@ -1,6 +1,5 @@
-# SystemVerilog command-line plusargs (ChipVerify)
+# SystemVerilog command-line plusargs
 # Avoid TB recompilation: pass +ARGS at sim runtime (like bash/perl flags).
-# Curriculum: https://chipverify.com — SystemVerilog Command Line Arguments
 
 ## Why plusargs
 - Recompile is expensive; regressions need many seeds / modes / txn counts on the same binary.
@@ -59,7 +58,7 @@ endmodule
 // +NUMBER=100
 ```
 
-## Plusarg edge cases (ChipVerify)
+## Plusarg edge cases
 - `+STRING` without `=` → not recognized by `$value$plusargs("STRING=%s", ...)`.
 - `+STRING=` → empty string value.
 - `++STRING=Joey` → first `+` introduces the plusarg; remaining `+STRING` can match a pattern that includes `+` in the user string.

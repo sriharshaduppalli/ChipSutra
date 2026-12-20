@@ -1,6 +1,5 @@
 # Verification languages & TB methodologies (RAG)
-# Curriculum spine aligned with industry teaching paths such as ChipVerify
-# (https://chipverify.com/tutorials/systemverilog and UVM tutorials).
+# Curriculum spine aligned with common industry SystemVerilog and UVM teaching paths.
 # Original ChipSutra wording — do not paste third-party tutorial text verbatim.
 # Prefer user RTL/spec over examples.
 
@@ -73,8 +72,6 @@ Recommended study order for humans (and for expanding this RAG over time):
 5. UVM (components, phases, sequences, config_db, coverage, RAL).
 Accellera UVM User’s Guide 1.2 is the apply-the-library map (`uvm_users_guide_emit.txt`); UG 1.1 is older.
 VIP Recommended Practices 1.0 + OVM-VMM interop kit: mix only when asked (`ovm_vmm_interop_emit.txt`).
-Primary open tutorial map: https://chipverify.com/tutorials/systemverilog
-UVM path: https://chipverify.com/tutorials/uvm
 When adding new RAG chunks, prefer short imperative rules + anti-patterns, not essay copies.
 
 ## SV language pillars used by every solid TB
@@ -86,11 +83,8 @@ When adding new RAG chunks, prefer short imperative rules + anti-patterns, not e
 - Assertions: see `sva_patterns.txt` — concurrent props, bind, formal-friendly bounds.
 - Threads/IPC: fork/join*, events, semaphores, mailboxes (layered SV / VIP glue).
 
-## Deep curriculum cross-links (ChipVerify topic map)
-Full SV tutorial hub: https://chipverify.com/tutorials/systemverilog
-UVM hub: https://chipverify.com/tutorials/uvm
-
-| ChipVerify pillar | ChipSutra RAG file |
+## Deep curriculum cross-links
+| Topic pillar | ChipSutra RAG file |
 |-------------------|--------------------|
 | Intro / why SV + TB | verification_methodologies_curriculum.txt |
 | Data types + control flow | sv_datatypes_control_patterns.txt |
@@ -187,8 +181,8 @@ UVM hub: https://chipverify.com/tutorials/uvm
 
 Author new RAG as original imperative bullets; never paste tutorial pages wholesale.
 
-## ChipVerify coverage status
-All major ChipVerify SystemVerilog tutorial pillars above have a dedicated or shared RAG file.
+## Curriculum coverage status
+All major SystemVerilog tutorial pillars above have a dedicated or shared RAG file.
 Intentionally light / out-of-scope for codegen: interview Q banks, browser lab UX, vendor GUI steps.
 Verification-planning terms also appear in vlsi_protocols_compact.txt / glossary.
 

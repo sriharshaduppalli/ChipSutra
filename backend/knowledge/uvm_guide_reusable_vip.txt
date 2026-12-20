@@ -1,6 +1,5 @@
 # Guide - Developing Reusable Verification Components
-# VIP portability rules for ChipSutra emit / review. ChipSutra original wording.
-# Curriculum: ChipVerify Guide - Developing Reusable Verification Components.
+# VIP portability rules for ChipSutra emit / review.
 # Pair with: uvm_agent.txt, uvm_callback.txt, uvm_factory_override.txt, uvm_config_db.txt,
 # uvm_transaction.txt, uvm_guide_using_vip.txt.
 

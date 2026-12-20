@@ -1,6 +1,5 @@
 # UVM Event Pool
-# Named global/local lookup for uvm_event handles. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Event Pool.
+# Named global/local lookup for uvm_event handles.
 # Pair with: uvm_event.txt, uvm_config_db.txt, sv_threads_ipc_patterns.txt.
 
 ## What

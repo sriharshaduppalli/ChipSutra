@@ -1,6 +1,5 @@
 # UVM Register Backdoor Access
-# HDL path slices, UVM_BACKDOOR vs frontdoor. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Register Backdoor Access.
+# HDL path slices, UVM_BACKDOOR vs frontdoor.
 # Pair with: uvm_ral_env.txt, uvm_ral_connect.txt, uvm_ral_classes.txt.
 
 ## Frontdoor vs backdoor

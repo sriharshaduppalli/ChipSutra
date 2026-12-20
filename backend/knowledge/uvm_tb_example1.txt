@@ -1,13 +1,12 @@
 # UVM Testbench Example 1 (reg/memory)
-# Classic UVM stack for a simple register/memory DUT. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Testbench Example 1.
+# Classic UVM stack for a simple register/memory DUT.
 # Pair with: uvm_first_tb_dut.txt, uvm_transaction.txt, uvm_tb_example_pattern.txt,
 # uvm_guide_using_vip.txt. Compare mentally to Pure SV layered TB for same DUT.
 
 ## What it verifies
 Simple addressable memory/register file: write stores `wdata` at `addr`; read returns
 stored data (or a known uninitialized default, e.g. `0x1234` in this demo).
-Handshake: `sel` + wait `ready` (driver). Same shape as ChipVerify first-TB / Pure SV lab.
+Handshake: `sel` + wait `ready` (driver). Same shape as the first-TB chapter / Pure SV lab.
 
 ## Component map
 ```

@@ -1,6 +1,5 @@
 # UVM Virtual Sequence
 # Container that starts multiple sequences on different sequencers (multi-interface SoC).
-# ChipSutra original wording. Curriculum: ChipVerify UVM Virtual Sequence.
 # Pair with: uvm_virtual_sequencer.txt (next), uvm_sequence_start.txt, uvm_sequence_usage.txt.
 
 ## Why

@@ -1,6 +1,5 @@
 # UVM Monitor [uvm_monitor]
 # Passive observe: IF signals -> sequence_item; broadcast via analysis_port. Never drive.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Monitor.
 # Pair with: uvm_driver.txt, uvm_transaction.txt, uvm_first_tb_dut.txt.
 
 ## Role

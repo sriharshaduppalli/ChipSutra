@@ -1,7 +1,6 @@
-# SystemVerilog Quick Refresher (ChipVerify cheat-sheet map)
+# SystemVerilog Quick Refresher
 # SV = Verilog superset (IEEE 1800). This file is an INDEX + RTL golden rules.
 # Deep detail lives in sibling pillar files — do not invent DUT ports.
-# Curriculum: ChipVerify SystemVerilog Quick Refresher.
 
 ## What SV adds (map to ChipSutra knowledge)
 | Topic | ChipSutra deep file |

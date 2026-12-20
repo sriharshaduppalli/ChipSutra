@@ -1,5 +1,4 @@
 # SystemVerilog interfaces, modports, clocking (deep RAG)
-# Curriculum map: https://chipverify.com/systemverilog/systemverilog-interface
 # Original ChipSutra wording. Bundle only signals that exist on user DUT/VIP.
 
 ## Why interfaces

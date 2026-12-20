@@ -1,6 +1,5 @@
 # UVM TLM Nonblocking Get Port
 # try_get / can_get — consumer pull without stalling inside a get task.
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM Non-blocking Get Port.
 # Pair with: uvm_tlm_blocking_get.txt, uvm_tlm_nonblocking_put.txt, uvm_tlm.txt.
 
 ## Blocking vs nonblocking get

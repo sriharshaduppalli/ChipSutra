@@ -31,7 +31,7 @@ ChipSutra is an **AI verification copilot** with a growing OSS EDA engine layer 
 - **FST** via `fst2vcd`; **UCIS/IMC/URG/CSV** coverage adapters
 - **Closed-loop UX**: Generate hole tests + Apply seeds → Regression; sim log **auto-attach** to `tool_log`
 - Optional **Redis** rate limiter (`REDIS_URL`, compose `--profile redis`)
-- Native **SVA / covergroup lint** + optional [AsFigo SVALint / FCOVLint](./ASFIGO_LINTERS.md) PATH wrappers
+- Native **SVA / covergroup / FPGA / TB-class lint** (ChipSutra rule set, no external linters required)
 
 ## Still missing (priority)
 

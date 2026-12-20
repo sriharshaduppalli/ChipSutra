@@ -1,6 +1,5 @@
 # UVM Sequencer [uvm_sequencer]
 # Pull-model bridge: sequences <-> driver. Does not generate stimulus or drive pins.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Sequencer.
 # Pair with: uvm_driver.txt. Sequences next: body() / start_item.
 
 ## Role

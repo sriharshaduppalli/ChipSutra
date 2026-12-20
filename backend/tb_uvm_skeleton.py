@@ -196,7 +196,7 @@ def _build_txn_fields(
             drive.append(f"      vif.{vld['name']} = req.{vld['name']};")
             sample.append(f"      t.{vld['name']} = vif.{vld['name']};")
         fields += [_obs_field(p) for p in outs]
-        # ChipVerify Example 2: outputs appear one cycle after the input sample.
+        # Registered-output DUT: outputs appear one cycle after the input sample.
         sample.append(f"      @(posedge vif.{tb_clk});")
         sample.append("      #1;")
         sample += [f"      t.{p['name']} = vif.{p['name']};" for p in outs]
@@ -494,7 +494,7 @@ def _scoreboard_body(
   endfunction
   function void write({txn} t);
     bit to_a;
-{vld_guard}    // MSB split — do not invent a magic ChipVerify threshold unless the user spec says so.
+{vld_guard}    // MSB split — do not invent a magic threshold unless the user spec says so.
     to_a = (t.{an} < {thresh});
     if (to_a) begin
       if (t.{aa} !== t.{an} || t.{da} !== t.{dn}) begin

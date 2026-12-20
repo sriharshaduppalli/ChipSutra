@@ -1,6 +1,5 @@
 # UVM Register Environment
-# Adapter, predictor, reg_env integration for frontdoor RAL. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Register Environment.
+# Adapter, predictor, reg_env integration for frontdoor RAL.
 # Pair with: uvm_ral.txt, uvm_ral_classes.txt, uvm_tlm_analysis.txt, uvm_agent.txt.
 # Connect: uvm_ral_connect.txt. Backdoor: uvm_ral_backdoor.txt.
 

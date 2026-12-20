@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence
 
 VALID_SEVERITIES = ("error", "warning", "info")
-VALID_TARGETS = ("any", "rtl", "tb", "sva")
+VALID_TARGETS = ("any", "rtl", "tb", "sva", "fcov")
 
 
 @dataclass(frozen=True)

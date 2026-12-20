@@ -1,6 +1,5 @@
 # UVM Objection
 # End-of-phase control: raise/drop until count hits zero (+ optional drain).
-# ChipSutra original wording. Curriculum: ChipVerify UVM Objection.
 # Pair with: uvm_phases.txt, uvm_sequence_usage.txt, uvm_test.txt.
 
 ## Why objections

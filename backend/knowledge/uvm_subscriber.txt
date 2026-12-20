@@ -1,6 +1,5 @@
 # UVM Subscriber [uvm_subscriber]
 # Analysis-port listener: receive monitor broadcasts; typical home for functional coverage.
-# ChipSutra original wording. Curriculum: ChipVerify Subscriber.
 # Pair with: uvm_monitor.txt. Scoreboard often uses analysis_imp similarly.
 
 ## Role

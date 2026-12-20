@@ -1,6 +1,5 @@
 # UVM Agent [uvm_agent]
 # Reusable VIP unit: sequencer + driver + monitor (+ optional coverage); active/passive.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Agent.
 # Wires: uvm_driver, uvm_monitor, uvm_sequencer, uvm_subscriber. Scoreboard usually in env.
 
 ## Role

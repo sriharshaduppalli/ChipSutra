@@ -1,6 +1,5 @@
 # How to Use `uvm_do Sequence Macros
 # Catalog of `uvm_do*` / `uvm_do_on*` — create, randomize, start_item or start.
-# ChipSutra original wording. Curriculum: ChipVerify How to use `uvm_do sequence macros.
 # Expand/caveats: uvm_sequence_macros.txt. Pre-existing items: next article.
 
 ## What they do

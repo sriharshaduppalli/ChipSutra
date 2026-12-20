@@ -1,6 +1,5 @@
 # UVM Transaction / sequence_item
 # One operation as data: create, randomize, pass sequencer -> driver.
-# ChipSutra original wording. Curriculum: ChipVerify Defining the transaction class.
 # Chapter DUT: uvm_first_tb_dut.txt. Base object: uvm_object.txt.
 
 ## Why uvm_sequence_item (not bare uvm_object)

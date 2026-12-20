@@ -1,10 +1,9 @@
 # UVM Register Abstraction Layer (RAL)
 # Why RAL exists: registers, blocks, memory maps, high-level read/write.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Register Abstraction Layer.
 # Model: uvm_ral_classes.txt. Env: uvm_ral_env.txt. Connect: uvm_ral_connect.txt.
 # Backdoor: uvm_ral_backdoor.txt. End-to-end map: uvm_ral_example.txt.
 # Pair with: uvm_class_library.txt, uvm_patterns.txt, uvm_config_db.txt.
-# Note: ChipVerify first-TB DUT `reg_block` RTL is NOT the same as `uvm_reg_block`.
+# Note: the first-TB chapter DUT `reg_block` RTL is NOT the same as `uvm_reg_block`.
 
 ## What are registers
 Hardware CSRs store config, control, and status. Software often programs them over

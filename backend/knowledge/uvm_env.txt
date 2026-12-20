@@ -1,6 +1,5 @@
 # UVM Environment [uvm_env]
 # Owns agents + scoreboard (and more); wires reusable TB structure once for all tests.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Environment.
 # Pair with: uvm_agent.txt, uvm_scoreboard.txt. Test instantiates env — does not rebuild VIP.
 
 ## Role

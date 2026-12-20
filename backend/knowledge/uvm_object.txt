@@ -1,6 +1,5 @@
 # UVM Object [uvm_object]
 # Base for data (transactions, configs, results). Components use uvm_component (also inherits object).
-# ChipSutra original wording. Curriculum: ChipVerify UVM Object.
 # Next: transaction / sequence_item — `uvm_transaction.txt`. DUT contract: uvm_first_tb_dut.txt.
 # Full base-class chain (void/report/component/root): `uvm_base_classes.txt`.
 
@@ -25,7 +24,7 @@ endclass
 ```
 - `create` / `get_type_name` are virtual stubs — `` `uvm_object_utils `` generates real overrides.
 - `print`/`copy`/`compare` are not virtual; customize via `do_print` / `do_copy` / `do_compare` hooks
-  (dedicated ChipVerify articles later — use field macros first).
+  (dedicated notes later — use field macros first).
 
 ## new() vs create() (factory)
 | Call | Behavior |

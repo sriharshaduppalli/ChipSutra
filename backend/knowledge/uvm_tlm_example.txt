@@ -1,6 +1,5 @@
 # UVM TLM Hierarchical Example
 # Nested put/get + FIFOs + export forwarding across component layers.
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM Example.
 # Builds on: uvm_tlm.txt, blocking put/get, uvm_tlm_fifo.txt.
 
 ## Topology (mental model)

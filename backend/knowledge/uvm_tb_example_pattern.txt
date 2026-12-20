@@ -1,6 +1,5 @@
 # UVM Verification Testbench Example (pattern detector)
-# End-to-end FSM DUT + UVM TB map and bug-hunt lessons. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Verification Testbench Example.
+# End-to-end FSM DUT + UVM TB map and bug-hunt lessons.
 # Pair with: uvm_guide_using_vip.txt, uvm_scoreboard.txt, uvm_get_next_item.txt,
 # uvm_tb_example1.txt, uvm_tb_example2.txt.
 

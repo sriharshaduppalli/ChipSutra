@@ -1,6 +1,5 @@
 # Guide - Using Verification Components
-# Integrate third-party / reused UVCs into an env + test. ChipSutra original wording.
-# Curriculum: ChipVerify Guide - Using Verification Components.
+# Integrate third-party / reused UVCs into an env + test.
 # Pair with: uvm_guide_reusable_vip.txt, uvm_env.txt, uvm_virtual_sequencer.txt,
 # uvm_scoreboard.txt, uvm_config_db.txt.
 

@@ -1,6 +1,5 @@
 # Setting policy using uvm_comparer
 # Compare policy object: show_max, verbosity, field helpers, result trap.
-# ChipSutra original wording. Curriculum: ChipVerify Setting policy using uvm_comparer.
 # Pair with: uvm_object_compare.txt, uvm_printer.txt, uvm_object_copy.txt.
 
 ## Role

@@ -1,6 +1,5 @@
 # UVM TLM Sockets (TLM 2.0)
 # Bidirectional initiator/target sockets with b_transport (+ timing annotation).
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM Sockets.
 # Pair with: uvm_tlm.txt. Prefer put/get/analysis for RTL VIP smoke.
 
 ## What sockets are

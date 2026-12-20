@@ -1,6 +1,5 @@
 # Creating User-Defined UVM Phases
 # Custom phase class + insert into domain schedule. Advanced / rare.
-# ChipSutra original wording. Curriculum: ChipVerify Creating user-defined phases.
 # Pair with: uvm_phases.txt, uvm_objection.txt. Prefer standard phases for smoke.
 
 ## When (and when not)

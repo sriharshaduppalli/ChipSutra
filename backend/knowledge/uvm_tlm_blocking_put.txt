@@ -1,6 +1,5 @@
 # UVM TLM Blocking Put Port
 # Sender calls put(); receiver implements put as a task — blocks until it returns.
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM Blocking Put Port.
 # Pair with: uvm_tlm.txt, blocking get / fifo / analysis siblings.
 
 ## Roles

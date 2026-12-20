@@ -1,6 +1,5 @@
 # UVM Root [uvm_root]
 # Singleton top container; global handle uvm_top. Never user-new a second root.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Root.
 # Context: uvm_base_classes.txt, uvm_tb_top.txt (run_test), uvm_component.txt.
 
 ## What it is

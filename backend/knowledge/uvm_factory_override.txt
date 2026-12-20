@@ -1,6 +1,5 @@
 # UVM Factory Override
 # Substitute derived types via create() without editing every new() site.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Factory Override.
 # Pair with: uvm_object.txt, uvm_utility_field_macros.txt, uvm_test.txt.
 
 ## Why factory

@@ -1,6 +1,5 @@
-# SystemVerilog functions (ChipVerify)
+# SystemVerilog functions
 # Return a value for use in expressions; must not consume simulation time.
-# Curriculum: ChipVerify — SystemVerilog Functions
 
 ## Function rules
 - Primary purpose: return a value usable in an expression.

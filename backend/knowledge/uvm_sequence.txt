@@ -1,6 +1,5 @@
 # UVM Sequence [uvm_sequence]
 # Stimulus generator: body() creates items and sends them via sequencer to driver.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Sequence.
 # Pair with: uvm_sequencer.txt, uvm_driver.txt, uvm_transaction.txt.
 
 ## Role

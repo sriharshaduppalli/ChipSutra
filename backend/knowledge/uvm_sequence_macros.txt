@@ -1,6 +1,5 @@
 # Executing Sequence Macros
 # `uvm_do*` family expands to create/randomize/start_item or start — skips pre_body/post_body.
-# ChipSutra original wording. Curriculum: ChipVerify Executing sequence macros.
 # Pair with: uvm_sequence_start.txt, uvm_do article next, uvm_sequence_usage.txt.
 
 ## Tradeoff

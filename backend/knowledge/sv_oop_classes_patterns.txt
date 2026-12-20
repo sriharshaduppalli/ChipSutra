@@ -1,6 +1,5 @@
 # SystemVerilog classes & OOP (deep RAG)
-# Curriculum map: ChipVerify Classes & OOP chapters
-# https://chipverify.com/tutorials/systemverilog — prerequisite for UVM.
+# Classes & OOP — prerequisite for UVM.
 # Original ChipSutra wording.
 
 ## Why OOP in verification

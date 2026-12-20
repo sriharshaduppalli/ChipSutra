@@ -1,6 +1,5 @@
 # Connecting register env
-# Wire bus agent sequencer + monitor to RAL map/predictor. ChipSutra original wording.
-# Curriculum: ChipVerify Connecting register env.
+# Wire bus agent sequencer + monitor to RAL map/predictor.
 # Pair with: uvm_ral_env.txt, uvm_ral_classes.txt, uvm_agent.txt, uvm_sequencer.txt.
 
 ## Why connect

@@ -1,6 +1,5 @@
 # UVM Sequence Library
 # Specialized sequence that picks and runs registered sequence types by mode.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Sequence Library.
 # Pair with: uvm_sequence_usage.txt, uvm_sequence_start.txt, arbitration next.
 
 ## What it is

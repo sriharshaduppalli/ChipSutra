@@ -1,5 +1,4 @@
 # SystemVerilog constraints (deep RAG)
-# Curriculum map: https://chipverify.com/systemverilog/systemverilog-constraints
 # Original ChipSutra wording. Prefer user DUT legal space over examples.
 
 ## Why constraints (CRV vs directed)

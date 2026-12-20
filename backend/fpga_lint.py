@@ -1,7 +1,4 @@
-"""FPGA-oriented RTL lint (ChipSutra-native). Optional FPGALint CLI via asfigo_bridge.
-
-AsFigo/FPGALint is currently a stub repo; native heuristics still run.
-"""
+"""FPGA-oriented RTL lint (ChipSutra-native)."""
 from __future__ import annotations
 
 import re

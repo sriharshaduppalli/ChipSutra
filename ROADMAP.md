@@ -44,8 +44,7 @@ ChipSutra is an **AI verification copilot** (not a full sign-off EDA replacement
 - [x] Formal pack from Spec IR (`POST /formal/pack`) + CEX → Debug
 - [x] Simulator adapter interface (Verilator; Questa/VCS/Xcelium Enterprise stubs)
 - [x] Multi-revision LEC UI (gold vs gate file ids on eqy)
-- [x] Optional AsFigo SVALint / FCOVLint PATH adapters + native SVA/FCOV lint
-- [x] AsFigo SVCK / FPGALint / MathLib / IVL_UVM / Fast-Track SVA catalog hooks
+- [x] Native SVA / FCOV / FPGA / TB-class lint (ChipSutra rule set)
 
 ## In progress (Community — next 90 days)
 
@@ -71,7 +70,7 @@ Architecture spine for advanced DV / sign-off readiness:
 - [x] Screen recording / first-project wizard polish
 
 Industry gap matrix: **[docs/INDUSTRY_EDA_GAPS.md](./docs/INDUSTRY_EDA_GAPS.md)**.
-Optional SVA/FCOV linters: **[docs/ASFIGO_LINTERS.md](./docs/ASFIGO_LINTERS.md)**.
+Lint rules: **[docs/RULES.md](./docs/RULES.md)**.
 
 ## Enterprise backlog (not in OSS unless contributed)
 

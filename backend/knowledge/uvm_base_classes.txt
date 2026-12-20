@@ -1,6 +1,6 @@
 # UVM Base Classes (hierarchy overview)
-# Chain under every driver/monitor/txn. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Base Classes. Deep: uvm_object.txt, uvm_component.txt, uvm_class_hierarchy.txt.
+# Chain under every driver/monitor/txn.
+# Deep: uvm_object.txt, uvm_component.txt, uvm_class_hierarchy.txt.
 
 ## Two branches (day-to-day)
 ```

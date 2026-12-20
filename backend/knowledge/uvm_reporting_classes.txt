@@ -1,6 +1,5 @@
 # UVM Reporting Classes
-# Why UVM messages replace bare $display. ChipSutra original wording.
-# Curriculum: ChipVerify Reporting Classes (Reporting & Utilities).
+# Why UVM messages replace bare $display.
 # Pair with: uvm_base_classes.txt (uvm_report_object), uvm_root.txt, uvm_object_print.txt.
 # API detail: uvm_reporting_functions.txt.
 

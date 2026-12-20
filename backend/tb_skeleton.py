@@ -1600,7 +1600,7 @@ def render_class_sv_tb(
 ) -> str:
     """Emit a layered Pure SV class TB (NO UVM) — default Pure SV path.
 
-    Required components (ChipVerify-style):
+    Required components:
       Interface, Generator, Driver, Monitor, Scoreboard, Environment, Test + top.
 
     Combinational mux uses a layered class TB without virtual-interface handles

@@ -38,6 +38,14 @@ learning log) comes from `backend/core/layout.py`, each with an env override, so
 deployment can relocate it without code edits. Import the constant instead of building a path from
 `__file__`; `tests/test_layout.py` fails on new hand-built paths.
 
+## Own words, own rules
+
+Learn from any public tutorial, book or open-source project, but write ChipSutra's version in our
+own words and code: no source names in code, prompts, knowledge files or docs, and no pasted text.
+A new lint idea becomes a `CS-*` rule in `backend/rules/builtin.py` (then run
+`python scripts/gen_rules_doc.py`). `scripts/check_external_names.py` fails CI on known source
+names. Names of tools ChipSutra runs or imports (Verilator, Yosys, Questa, OpenTitan hjson) are fine.
+
 ## Development setup
 
 ### Option A — Docker (recommended)

@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Versioned pre-commit guard (activate once via: python scripts/install_git_hooks.py)
-# Blocks commits that introduce secrets, tracked debris, corrupted sources, stale docs/RULES.md,
+# Blocks commits that introduce secrets, third-party source names, tracked debris, corrupted sources, stale docs/RULES.md,
 # drift from toolchain.json, or insecure GitHub Actions workflows before they ever enter local git history.
 
 set -eu
@@ -12,6 +12,7 @@ fi
 
 "$PY" scripts/check_no_debris.py
 "$PY" scripts/check_secrets.py
+"$PY" scripts/check_external_names.py
 "$PY" scripts/check_source_sanity.py
 "$PY" scripts/gen_rules_doc.py --check
 "$PY" scripts/toolchain.py check

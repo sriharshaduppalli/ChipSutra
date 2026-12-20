@@ -1,6 +1,5 @@
-# Fast-Track SVA study map (ChipSutra original — not book listings)
-# Optional local catalog: clone https://github.com/AsFigo/ft_sva_BenCohen and set CHIPSUTRA_FT_SVA_DIR.
-# Do not paste those .sv bodies into Generate.
+# SVA style guide (ChipSutra)
+# How ChipSutra writes and reviews concurrent and immediate assertions.
 
 ## Concurrent vs immediate
 - Protocol/safety: concurrent `assert property (@(posedge clk) disable iff (!rst_n) ...);`

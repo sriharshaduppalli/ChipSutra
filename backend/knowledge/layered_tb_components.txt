@@ -1,6 +1,5 @@
 # Layered Pure SV testbench components (must-know)
-# ChipVerify-style roles for ChipSutra default Pure SV TBs. Prefer user RTL ports over examples.
-# Curriculum map: https://chipverify.com/tutorials/systemverilog
+# Layered roles for ChipSutra default Pure SV TBs. Prefer user RTL ports over examples.
 
 ## What is DUT / DUV
 - DUT = Design Under Test — the hardware written in Verilog / SystemVerilog / VHDL.
@@ -81,7 +80,7 @@ endmodule
 8. test — configure env knobs and start.
 9. top — clock, DUT bind, dumps, finish.
 
-## Worked examples (ChipVerify)
+## Worked examples
 - Example 1 (`reg_ctrl`): txn + driver (wait ready) + monitor + associative scoreboard; stim often in **test**. Map: `sv_tb_example_reg_ctrl.txt`.
 - Example 2 (`switch`): **generator** + `drv_done` event, dual-thread monitor + **semaphore**, address-range routing scoreboard. Map: `sv_tb_example_switch.txt`.
 - Example Adder: **combo DUT** + TB-only clock IF; scoreboard `{carry,sum}=a+b` with reset; bug-inject to prove checker. Map: `sv_tb_example_adder.txt`.

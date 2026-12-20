@@ -1,6 +1,5 @@
 # Hello UVM (minimal testbench)
 # Smallest runnable UVM: uvm_test + uvm_env + top run_test — no DUT/IF/config_db yet.
-# ChipSutra original wording. Curriculum: ChipVerify Hello UVM!
 # Next step for real VIP: DUT+IF contract in uvm_first_tb_dut.txt, then agent/driver/monitor.
 
 ## Goal

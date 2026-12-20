@@ -1,6 +1,5 @@
 # Using get() and put()
-# Alternate driver↔sequencer handshake with explicit response. ChipSutra original wording.
-# Curriculum: ChipVerify Using get() and put().
+# Alternate driver↔sequencer handshake with explicit response.
 # Pair with: uvm_get_next_item.txt (preferred), uvm_driver.txt, uvm_sequence.txt.
 
 ## When to use
@@ -41,7 +40,7 @@ endtask
 | `get_next_item` / `item_done` | After drive + `item_done` | (implicit in `finish_item`) |
 | `get` / `put` | Right after grant (often t=0) | `get_response` after `put` |
 
-ChipVerify log: `finish_item` @ 0; `put` + `get_response` @ 20ns with updated `data`.
+Reference log: `finish_item` @ 0; `put` + `get_response` @ 20ns with updated `data`.
 
 ## Connect
 Same as pull model:

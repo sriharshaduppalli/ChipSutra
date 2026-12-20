@@ -1,6 +1,5 @@
 # Build Your First UVM Testbench - DUT + interface contract
-# Chapter running example for ChipVerify UVM "Building Your First Testbench".
-# ChipSutra original wording. Later driver/monitor/agent articles reference THIS contract.
+# Later driver/monitor/agent articles reference THIS contract.
 # Do not invent ports — use user RTL when Generate has real DUT; use this when teaching UVM chapter flow.
 
 ## Running example purpose

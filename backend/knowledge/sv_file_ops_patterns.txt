@@ -1,6 +1,5 @@
-# SystemVerilog file operations (ChipVerify)
+# SystemVerilog file operations
 # Read/write disk files from the TB for vectors, logs, and stimulus tables.
-# Curriculum: ChipVerify — SystemVerilog file operations
 
 ## Open and close ($fopen / $fclose)
 - `$fopen(filename, mode)` returns a 32-bit integer **file descriptor** (fd). Use that handle for all I/O until closed.

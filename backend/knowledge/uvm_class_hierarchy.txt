@@ -1,8 +1,6 @@
-# UVM Class Hierarchy (ChipVerify Introduction map)
-# SV = language; UVM = class library/methodology on top. ChipSutra original wording.
+# UVM Class Hierarchy
+# SV = language; UVM = class library/methodology on top.
 # Pair with `uvm_basics_intro.txt` (what/why) and `uvm_patterns.txt` (emit APIs).
-# Curriculum: ChipVerify UVM Introduction. External: https://chipverify.com/tutorials/uvm
-
 ## Why UVM exists (problems it solves)
 Pre-UVM pain: inconsistent TB structure, hard VIP reuse, painful multi-team integration,
 every team reinvented reporting/config/connections.

@@ -136,7 +136,7 @@ trial_tb_generation.py   e2e_user_review.py
 
 Lint gates are hardcoded Python across `sva_lint`, `fcov_lint`, `fpga_lint`,
 `tb_class_lint`, `checker_lint`. A customer cannot add a rule, cannot set severity, and
-cannot see a published rule count. (See the AsFigo analysis: this is their entire wedge.)
+cannot see a published rule count.
 
 ---
 
@@ -225,7 +225,7 @@ a bug. Run the full suite after each commit.
 **Enterprise payoff:** named ownership (`CODEOWNERS` per router), smaller blast radius, and the
 first realistic path to testing the API surface.
 
-### Phase 3 — generic rule packs (1 PR, the AsFigo lesson)
+### Phase 3 — generic rule packs (1 PR)
 
 1. `rules/schema.py` — a rule is `{id, severity, enabled, check, message, doc_url, pack}`.
 2. `rules/registry.py` — loads built-in rules plus any `*.py`/`*.json` pack from
@@ -236,7 +236,7 @@ first realistic path to testing the API surface.
 4. Every finding carries `rule_id` + `pack`, so a waiver can target a specific rule.
 5. Generate `docs/RULES.md` from the registry (id, severity, pack, one-line description), and
    fail CI if the file is stale. This is the published rule count.
-6. `CHIPSUTRA_RULES_OFF=RULE_ID,...` to disable, mirroring the AsFigo config semantics.
+6. `CHIPSUTRA_RULES_OFF=RULE_ID,...` to disable individual rules.
 
 **Enterprise payoff:** a customer's guidelines become importable, and waivers become
 per-rule instead of per-gate — which is what a DV lead actually needs at sign-off.

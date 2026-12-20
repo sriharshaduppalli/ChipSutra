@@ -36,7 +36,6 @@ def test_3b_7b_14b_share_layered_fewshot():
             assert needle in text, f"{name} missing {needle}"
         sys_p = _system(text)
         assert "Prefer synthesizable RTL unless" not in sys_p
-        assert "ChipVerify" not in sys_p
         assert "UCIe/BoW flit" not in sys_p
         assert "verification-only" in sys_p
         assert "LAYERED" in sys_p

@@ -3,7 +3,7 @@
 # Deep detail lives in sibling sv_*_patterns.txt / covergroup_patterns.txt / sva_patterns.txt.
 
 ## Quick refresher index
-- One-screen SV cheat sheet + synth rules + pitfalls: `sv_quick_refresher.txt` (ChipVerify Quick Refresher map).
+- One-screen SV cheat sheet + synth rules + pitfalls: `sv_quick_refresher.txt`.
 - Use that file when the user asks for a refresher / cheat sheet; use pillar `sv_*_patterns.txt` for depth.
 - UVM intro (what/why, OVM→UVM, hierarchy, phases, config_db): `uvm_basics_intro.txt` — only when methodology=uvm.
 
@@ -89,44 +89,44 @@ Forbidden: inventing IF signals not on DUT; driving DUT outputs through IF.
 Forbidden: `a=b=c=new()` sharing one mailbox; unbounded `wait` without timeout on handshakes.
 
 ## Functions vs tasks (must)
-- ChipVerify: `function` returns a value and **must not** consume time (no `@`/`#`/`wait`/`fork`); cannot call tasks.
+- `function` returns a value and **must not** consume time (no `@`/`#`/`wait`/`fork`); cannot call tasks.
 - Default args pass **by value**; `ref` needs `function automatic` / automatic task.
 - ChipSutra: `function bit check` / `function void predict`; timeful `run`/`reset` are **tasks**. Detail: `sv_functions_patterns.txt`.
 
 ## `define macros (advanced; use sparingly)
-- ChipVerify: text substitution; args/defaults; SV `` `"..." `" `` for arg-in-string; `` `` `` token paste; `` `ifdef `` flags.
+- text substitution; args/defaults; SV `` `"..." `" `` for arg-in-string; `` `` `` token paste; `` `ifdef `` flags.
 - ChipSutra: prefer parameters; allow UVM utils macros and `` `ifdef VERILATOR ``; avoid custom macro soup. Detail: `sv_advanced_features_patterns.txt`.
 
 ## Callbacks (advanced; extensibility)
-- ChipVerify: registerable callback objects or empty `virtual` pre_/post_ hooks so tests extend behavior without editing base driver/env.
+- registerable callback objects or empty `virtual` pre_/post_ hooks so tests extend behavior without editing base driver/env.
 - ChipSutra smoke: skip callbacks; emit hooks/`uvm_callback` when user asks for inject/logging extensibility. Detail: `sv_advanced_features_patterns.txt`.
 
 ## Packages (advanced; shared types)
-- ChipVerify: `package`...`endpackage` shares typedef/enum/functions; `import pkg::*` or `pkg::item`; local names beat wildcard; enum labels need import/`pkg::LABEL`.
+- `package`...`endpackage` shares typedef/enum/functions; `import pkg::*` or `pkg::item`; local names beat wildcard; enum labels need import/`pkg::LABEL`.
 - ChipSutra single-file smoke: types inline; emit packages for multi-file/UVM/shared protocol types. Detail: `sv_advanced_features_patterns.txt`.
 
 ## Scope resolution :: , extern, local/protected (advanced)
-- ChipVerify: `extern` → `Class::method` out-of-body; `local` = this class only; `protected` = class + subclasses; default = public.
+- `extern` → `Class::method` out-of-body; `local` = this class only; `protected` = class + subclasses; default = public.
 - Also: `pkg::name`, statics, UVM `config_db`/`type_id::create`, `std::randomize`.
 - ChipSutra Pure SV smoke: methods **inline**, members usually public; emit `extern`/`local`/`protected` when user asks or building extensible VIP.
 - Detail: `sv_advanced_features_patterns.txt`.
 
 ## Program block (know; rarely emit)
-- ChipVerify: `program`/`endprogram` is a TB container that runs in the **reactive region** to cut DUT/TB races and hold tasks/classes/`initial`.
+- `program`/`endprogram` is a TB container that runs in the **reactive region** to cut DUT/TB races and hold tasks/classes/`initial`.
 - ChipSutra default still emits `module <dut>_tb` (Verilator-friendly layered stack). Emit `program` only if the user asks.
 - Deep detail: `sv_advanced_features_patterns.txt` (What is a program block / syntax / vs ChipSutra default).
 
 ## Plusargs (optional regression knobs)
-- ChipVerify: `$test$plusargs("FLAG")` for presence; `$value$plusargs("NAME=%d", v)` for `+NAME=value` (case-sensitive, prefix match, no spaces around `=`).
+- `$test$plusargs("FLAG")` for presence; `$value$plusargs("NAME=%d", v)` for `+NAME=value` (case-sensitive, prefix match, no spaces around `=`).
 - Use to avoid recompile for `+SEED=` / `+N=` / `+TEST=` when the user asks; default smoke may keep fixed seed/N.
 - Detail: `sv_plusargs_patterns.txt`.
 
 ## File operations (optional logs / vectors)
-- ChipVerify: `$fopen`/`$fclose` (fd); modes `r/w/a/r+/w+/a+`; write `$fdisplay`/`$fwrite`; read `$fgets` / `$feof` loop; parse `$fscanf`; know MCD (OR channels / stdout LSB).
+- `$fopen`/`$fclose` (fd); modes `r/w/a/r+/w+/a+`; write `$fdisplay`/`$fwrite`; read `$fgets` / `$feof` loop; parse `$fscanf`; know MCD (OR channels / stdout LSB).
 - Default smoke uses `$dumpfile` only; emit file I/O when user wants stimulus/golden/log files. Always `$fclose` before `$finish`.
 - Detail: `sv_file_ops_patterns.txt`.
 
-## Worked TB examples (ChipVerify)
+## Worked TB examples
 - Example 1 `reg_ctrl`: ready-based regfile; stim-in-test variant; per-addr scoreboard. Detail: `sv_tb_example_reg_ctrl.txt`.
 - Example 2 `switch`: generator + event sync; semaphore dual-thread monitor; addr-range route golden. Detail: `sv_tb_example_switch.txt`.
 - Example Adder: combo adder; TB clock for sync; independent `{carry,sum}=a+b`; mutate DUT to prove SB. Detail: `sv_tb_example_adder.txt`.

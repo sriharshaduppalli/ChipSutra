@@ -1,6 +1,5 @@
-# ChipVerify Testbench Example 2 — switch (teaching map)
 # Layered Pure SV with generator + event sync + dual-thread monitor (semaphore).
-# Curriculum: ChipVerify SystemVerilog Testbench Example 2. Prefer user RTL ports over examples.
+# Prefer user RTL ports over examples.
 
 ## Example 2 overview
 - DUT: address-range **switch / demux** — when `vld`, routes `{addr,data}` to port A if `addr` in low range, else port B; clears the unused port.

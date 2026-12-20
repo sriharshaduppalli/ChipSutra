@@ -1,6 +1,5 @@
 # UVM Field Macros
 # Field-type catalog + flags for automated copy/compare/print/pack.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Field Macros.
 # Overview/utils: uvm_utility_field_macros.txt. Ops: print/compare/copy/pack articles.
 
 ## Role

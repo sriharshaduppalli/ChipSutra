@@ -89,11 +89,11 @@ def inject_protocol_golden(protocol: str, *, methodology: str = "sv") -> str:
     return golden_ref_for_protocol(protocol)
 
 
-# ChipVerify UVM Example 1 topology (ChipSutra wording — not a page dump).
+# UVM first-TB topology (ChipSutra wording).
 # This is the graph 7B must copy. Concept RAG pages (subscriber, TLM get/put)
 # are not a substitute for this end-to-end connect recipe.
 UVM_EXAMPLE1_WIRING = """
-UVM first-TB wiring (ChipVerify Example 1 shape) — emit ALL of these for THIS DUT:
+UVM first-TB wiring — emit ALL of these for THIS DUT:
   class <dut>_txn extends uvm_sequence_item;  // rand DUT inputs; observe outputs
   class <dut>_driver extends uvm_driver#(<dut>_txn);
     run_phase: seq_item_port.get_next_item(req); drive vif; item_done();
@@ -122,7 +122,7 @@ UVM Example 2 (address switch) — SAME graph as Example 1, different golden:
   driver: pulse vld+addr+data one clk, then vld=0
   monitor extends uvm_monitor (smoke = ONE thread, not dual-thread+semaphore):
     if (rst_n && vld) capture addr/data; next posedge capture A/B outs; ap.write
-  scoreboard write(): route by USER addr split (ChipVerify demo [0:'h3F] only if that is the DUT);
+  scoreboard write(): route by USER addr split (a [0:'h3F] split only if that is the DUT);
     low range → addr_a/data_a === addr/data; else addr_b/data_b === addr/data
   agent/env/test/seq: identical Example 1 TLM (sqr↔drv, mon.ap→sb.imp, seq.body start_item)
 NEVER invent addr_a/addr_b if those ports are not on THIS DUT.
@@ -322,7 +322,7 @@ Scale: Pure SV = Verilator block smoke. UVM = multi-agent / virtual seq / RAL (c
 Never mix: uvm_driver+mailbox get; class *_generator in UVM; run_test/analysis_port in Pure SV; monitor extends uvm_subscriber; `uvm_do in Pure SV; program block unless asked.
 """.strip()
 
-# Default Pure SV = layered ChipVerify-style OOP (NO UVM).
+# Default Pure SV = layered OOP testbench (NO UVM).
 TESTBENCH_RULES = """
 HARD RULES for Pure SV LAYERED class testbench (match premium-model quality):
 1. Use ONLY the DUT module name and ports from the attached RTL / parsed port list. Never invent signals.

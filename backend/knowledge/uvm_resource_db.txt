@@ -1,6 +1,5 @@
 # Understanding the UVM Resource Database
 # Global typed name/value store with scope; config_db sits on top.
-# ChipSutra original wording. Curriculum: ChipVerify Understanding the resource database.
 # Pair with: uvm_configure_components.txt, uvm_config_db.txt (API/examples next).
 
 ## What it is
