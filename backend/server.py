@@ -14,7 +14,7 @@ import logging
 import asyncio
 import contextvars
 from datetime import datetime, timezone, timedelta
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 import bcrypt
 import jwt
@@ -121,6 +121,7 @@ from signoff_autopilot import (
     run_auto_verify_pipeline,
 )
 from equiv_check import run_equivalence
+from debug_agent import repair_design, repair_view
 from sva_kill import assertion_kill_view, strengthen_assertions
 from verify_strategies import (
     PROFILES as VERIFY_PROFILES,
@@ -768,6 +769,7 @@ async def startup():
     await db.cdc_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.equiv_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.assertion_kill_runs.create_index([("project_id", 1), ("created_at", -1)])
+    await db.repair_runs.create_index([("project_id", 1), ("created_at", -1)])
     await db.simulations.create_index([("project_id", 1), ("created_at", -1)])
     await db.regressions.create_index([("project_id", 1), ("created_at", -1)])
     await db.synth_runs.create_index([("project_id", 1), ("created_at", -1)])
@@ -4008,7 +4010,7 @@ async def project_assertion_score(pid: str, inp: AssertionScoreIn, user=Depends(
     if len(sva_text) > 200_000:
         raise HTTPException(400, "SVA text is too large (limit 200 KB).")
 
-    llm = None
+    llm: Optional[Callable[[str], Awaitable[str]]] = None
     model_used = None
     if inp.use_llm:
         route = resolve_model(
@@ -4017,8 +4019,10 @@ async def project_assertion_score(pid: str, inp: AssertionScoreIn, user=Depends(
         prov = route.get("provider") or inp.model_provider or "ollama"
         model_used = route.get("model") or inp.model_name or "chipsutra-vlsi:7b"
 
-        async def llm(p: str) -> str:
+        async def _assert_llm(p: str) -> str:
             return await _assertion_llm(p, provider=prov, model=model_used)
+
+        llm = _assert_llm
 
     res = await strengthen_assertions(
         rtl_sources,
@@ -4044,6 +4048,101 @@ async def project_assertion_score(pid: str, inp: AssertionScoreIn, user=Depends(
     await db.assertion_kill_runs.insert_one(dict(doc))
     doc.pop("_id", None)
     return doc
+
+
+_REPAIR_SYSTEM = (
+    "You are an RTL debug engineer. Reply only with lines of the form "
+    "`FIX <line number>: <complete replacement line>`, nothing else."
+)
+
+
+class RepairIn(BaseModel):
+    rtl_file_ids: List[str] = Field(default_factory=list)
+    tb_file_id: Optional[str] = None
+    seeds: List[int] = Field(default_factory=lambda: [1, 7, 13])
+    max_candidates: int = 48
+    use_llm: bool = False
+    model_provider: str = "ollama"
+    model_name: str = ""
+    apply: bool = False
+
+
+@api.post("/projects/{pid}/debug/repair")
+async def project_debug_repair(pid: str, inp: RepairIn, user=Depends(get_current_user)):
+    """Localize the bug behind a failing testbench and return simulator-verified patches."""
+    await require_project(pid, user["id"], "editor", api_key=user.get("_api_key"))
+    rtl_sources, rtl_ids = await _load_project_rtl(pid, inp.rtl_file_ids)
+    if not rtl_sources:
+        raise HTTPException(400, "No readable RTL files found in this project. Upload or create an RTL file first.")
+    tb_query: Dict[str, Any] = {"project_id": pid, "is_deleted": {"$ne": True}}
+    if inp.tb_file_id:
+        tb_query["id"] = inp.tb_file_id
+    else:
+        tb_query["kind"] = "tb"
+    tb_docs = await db.files.find(tb_query, {"_id": 0}).to_list(5)
+    tb_docs = [d for d in tb_docs if str(d.get("original_filename") or "").lower().endswith((".sv", ".v"))]
+    if not tb_docs:
+        raise HTTPException(400, "No SystemVerilog testbench found. Generate or upload a testbench first.")
+    tb_doc = tb_docs[-1]
+    tb_sv = _get_file_text(tb_doc) or ""
+
+    llm: Optional[Callable[[str], Awaitable[str]]] = None
+    model_used = None
+    if inp.use_llm:
+        route = resolve_model(
+            provider=inp.model_provider or "ollama", requested_model=inp.model_name or "", model_tier="7b"
+        )
+        prov = route.get("provider") or inp.model_provider or "ollama"
+        model_used = route.get("model") or inp.model_name or "chipsutra-vlsi:7b"
+
+        async def _repair_llm(p: str) -> str:
+            txt, _ = await _llm_complete_once(
+                p, system=_REPAIR_SYSTEM, provider=prov, model=model_used, module="debug", num_predict=200
+            )
+            return txt
+
+        llm = _repair_llm
+
+    res = await repair_design(
+        rtl_sources,
+        tb_sv,
+        tb_name=tb_doc.get("original_filename") or "dut_tb.sv",
+        seeds=tuple(int(s) for s in (inp.seeds or [1, 7, 13])[:6]) or (1,),
+        max_candidates=max(1, min(int(inp.max_candidates or 48), 120)),
+        llm_complete=llm,
+    )
+    view = repair_view(res)
+    doc = {
+        "id": str(uuid.uuid4()),
+        "project_id": pid,
+        "user_id": user["id"],
+        "rtl_file_ids": rtl_ids,
+        "tb_file_id": tb_doc.get("id"),
+        "model": model_used,
+        "applied": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        **view,
+    }
+    if inp.apply and res.get("status") == "repaired" and not res.get("ambiguous"):
+        stem, dot, ext = str(res.get("patched_file") or "dut.sv").rpartition(".")
+        saved = await _persist_project_text_file(
+            project_id=pid,
+            filename=f"{stem or 'dut'}_repaired{dot}{ext}" if dot else f"{ext}_repaired.sv",
+            content=res["patched_rtl"],
+            kind="artifact",
+        )
+        doc["applied"] = True
+        doc["repaired_file_id"] = (saved or {}).get("id")
+    await db.repair_runs.insert_one(dict(doc))
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/projects/{pid}/debug/repair")
+async def project_debug_repair_list(pid: str, user=Depends(get_current_user)):
+    await require_project(pid, user["id"], "viewer", api_key=user.get("_api_key"))
+    rows = await db.repair_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(20)
+    return {"runs": rows}
 
 
 @api.get("/projects/{pid}/formal/assertion-score")
