@@ -51,7 +51,7 @@ _DIR_WORDS_IN = re.compile(r"\b(?:input|clock|reset|trigger|enable|select|strobe
 _DIR_WORDS_OUT = re.compile(r"\b(?:output|status|flag|indicator|interrupt|irq)\b", re.I)
 _EXPLICIT_IN = re.compile(r"\binput\b", re.I)
 _EXPLICIT_OUT = re.compile(r"\boutput\b", re.I)
-_BIT_WIDTH = re.compile(r"\b(\d{1,4})[ \t]*-?[ \t]*bits?\b", re.I)
+_BIT_WIDTH = re.compile(r"\b(\d{1,4})(?:[ \t]*-)?[ \t]*bits?\b", re.I)
 # "- Timing: ..." section bullets. Each word of the label starts with a letter, so
 # the label and the space before ':' cannot both claim the same blank.
 _SECTION = re.compile(
