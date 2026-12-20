@@ -251,6 +251,10 @@ def test_export_experience_rows(store, tmp_path):
     pref = json.loads((tmp_path / "lora" / "chipsutra_pref.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert set(pref) >= {"prompt", "chosen", "rejected"}
     assert (tmp_path / "lora" / "experience_meta.json").is_file()
+    # The meta file and the model card are committed, so they must not carry local paths.
+    assert meta["dir"] == "lora" and meta["files"]["sft"] == "chipsutra_exp_sft.jsonl"
+    meta_text = (tmp_path / "lora" / "experience_meta.json").read_text(encoding="utf-8")
+    assert tmp_path.as_posix() not in meta_text.replace("\\\\", "/"), "absolute path in committed meta"
 
 
 def test_learning_cycle_writes_model_card(store, tmp_path, monkeypatch):
@@ -264,5 +268,19 @@ def test_learning_cycle_writes_model_card(store, tmp_path, monkeypatch):
     card = (tmp_path / "model" / "MODEL_CARD.md").read_text(encoding="utf-8")
     assert "Exemplar memory" in card and "1 proven benches" in card
     assert "QLoRA fine-tune | collecting" in card
+    assert "- Files: `lora`" in card and str(tmp_path) not in card
     msgs = (tmp_path / "model" / "MESSAGES_candidate.txt").read_text(encoding="utf-8")
     assert 'MESSAGE user """' in msgs and "counter_scoreboard" in msgs
+
+
+def test_shown_path_never_exposes_an_absolute_path(tmp_path):
+    from core.layout import REPO_DIR, shown_path
+
+    assert shown_path(REPO_DIR / "models" / "chipsutra-vlsi" / "learning" / "f.jsonl") == "models/chipsutra-vlsi/learning/f.jsonl"
+    assert shown_path(tmp_path / "out" / "f.jsonl") == "f.jsonl"
+
+
+def test_learning_status_and_health_do_not_expose_server_paths(store):
+    st, health = ll.learning_status(), ll.learning_health()
+    for value in (st["dir"], health["dir"]):
+        assert not Path(value).is_absolute() and ":" not in value, value

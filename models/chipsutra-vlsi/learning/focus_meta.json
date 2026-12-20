@@ -1,6 +1,6 @@
 {
   "count": 32,
-  "out": "C:\\Users\\sriha\\Projects\\ChipSutra\\models\\chipsutra-vlsi\\learning\\chipsutra_focus.jsonl",
+  "out": "models/chipsutra-vlsi/learning/chipsutra_focus.jsonl",
   "purpose": "Policy and classify rows for ChipSutra-VLSI. Not a full testbench corpus. Do not train until the focus set is reviewed and the skeleton gate is still green.",
   "tags": [
     "decision",

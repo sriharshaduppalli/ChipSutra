@@ -133,7 +133,7 @@ def write_model_card(path: Path, *, exp_meta: dict, gate: dict | None, messages_
         f"- SFT rows: {exp_meta.get('sft', 0)}",
         f"- Repair rows: {exp_meta.get('repair', 0)}",
         f"- Preference pairs: {exp_meta.get('pref', 0)}",
-        f"- Files: `{Path(exp_meta.get('files', {}).get('sft', '')).parent}`",
+        f"- Files: `{exp_meta.get('dir', '')}`",
     ]
     if messages_written is not None:
         rows.append(f"- Modelfile MESSAGE candidates written: {messages_written} (review `MESSAGES_candidate.txt`)")

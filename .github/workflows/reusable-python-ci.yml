@@ -88,6 +88,8 @@ jobs:
               r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})|"
               r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
           )
+          home = re.compile(r"(?:\b[A-Za-z]:[\\/]+|/)(?:Users|home)[\\/]+([^\\/\s\"'`<>%$]+)[\\/]")
+          home_ok = re.compile(r"(?i)^(?:x+|me|you|your_?(?:user|name)|user(?:name)?|runner|public|default|shared|\w*example\w*)$")
           bad_name = re.compile(r"(?:^|/)(?:\.env(?:\.(?!example$)[^/]+)?|id_rsa[^/]*|[^/]*\.(?:pem|key|p12|pfx))$")
           files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
           hits = []
@@ -102,6 +104,9 @@ jobs:
               for i, line in enumerate(txt.splitlines(), 1):
                   if rx.search(line):
                       hits.append(f"{f}:{i}: credential-shaped token")
+                  for m in home.finditer(line):
+                      if not home_ok.match(m.group(1)):
+                          hits.append(f"{f}:{i}: local home-folder path")
           if hits:
               sys.stderr.write("Secret hygiene check failed:\n" + "\n".join(f"  - {h}" for h in hits) + "\n")
               raise SystemExit(1)

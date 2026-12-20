@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from core.layout import EVAL_SUITE_DIR, GOLDEN_DIR, KNOWLEDGE_DIR, storage_dir  # noqa: E402
+from core.layout import EVAL_SUITE_DIR, GOLDEN_DIR, KNOWLEDGE_DIR, shown_path, storage_dir  # noqa: E402
 
 SUITE = EVAL_SUITE_DIR
 GOLDEN = GOLDEN_DIR
@@ -208,7 +208,7 @@ def write_focus(out: Path) -> int:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     meta = {
         "count": len(rows),
-        "out": str(out),
+        "out": shown_path(out),
         "purpose": "Policy and classify rows for ChipSutra-VLSI. Not a full testbench corpus. Do not train until the focus set is reviewed and the skeleton gate is still green.",
         "tags": sorted({r["tag"].split(":")[0] for r in rows}),
     }
@@ -313,7 +313,8 @@ def write_experience(out_dir: Path, *, min_pairs: int | None = None) -> dict:
         "pairs": pairs,
         "pairs_needed": need,
         "ready": pairs >= need,
-        "files": {k: str(v) for k, v in files.items()},
+        "dir": shown_path(out_dir),
+        "files": {k: shown_path(v) for k, v in files.items()},
         "status": learning_status(),
         "purpose": (
             "Experience rows from real ChipSutra use. Train only when ready=true and "
@@ -569,7 +570,7 @@ def main() -> int:
 
     meta = {
         "count": len(rows),
-        "out": str(out),
+        "out": shown_path(out),
         "tags": sorted({r["tag"].split(":")[0] for r in rows}),
     }
     (out.parent / "dataset_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
