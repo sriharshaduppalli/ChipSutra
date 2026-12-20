@@ -10,7 +10,7 @@ import re
 from typing import List, Optional, Sequence, Tuple
 
 from core.sv_patterns import SCOREBOARD_CLASS as _SCOREBOARD_CLASS
-from core.sv_patterns import Block, BlockMatch, ident_with, initial_prologue
+from core.sv_patterns import Block, BlockMatch, first_gap_before, ident_with, initial_prologue
 from tb_lint import (
     _GOOD_CLOCK,
     _HAS_DUMP,
@@ -54,6 +54,7 @@ _CLASS_BLOCK = Block(r"\bclass\b", r"\bendclass\b", re.I)
 _SB_CLASS_DECL = Block(rf"class\s+{ident_with('scoreboard')}\s*;", r"\bendclass\b", re.I)
 _CHECK_ENDTASK = Block(r"function\s+bit\s+check\b", r"\bendtask\b", re.I)
 _DUT_CONN = Block(r"\bdut\s*\(", r"\)\s*;", re.I)
+_FUNCTION_OR_TASK = re.compile(r"(?:function|task)\b")
 
 
 def _strip_classes(sv: str) -> str:
@@ -1099,9 +1100,9 @@ def inject_scoreboard_expected(
         )
         decl = f"  logic {w} expected;\n" if w else "  logic expected;\n"
         # After class header / utils; prefer before first function
-        fm = re.search(r"\n(\s*)(?:function|task)\b", blk)
-        if fm:
-            return blk[: fm.start()] + "\n" + decl + blk[fm.start() + 1 :]
+        at = first_gap_before(blk, _FUNCTION_OR_TASK)
+        if at >= 0:
+            return blk[:at] + "\n" + decl + blk[at + 1 :]
         return re.sub(r"(class\s+\w+\s*;\s*\n)", r"\1" + decl, blk, count=1, flags=re.I)
 
     return _SCOREBOARD_CLASS.sub(_fix, body)

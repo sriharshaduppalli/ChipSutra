@@ -101,7 +101,7 @@ _LEGACY_PORT = re.compile(
 )
 _PARAM_ASSIGN = re.compile(
     r"parameter\s+(?:(?:int|integer|logic|bit|longint)\s+)?"
-    r"(?:\[\s*[^\]]+\s*\]\s+)?"
+    r"(?:\[[^\[\]]+\]\s+)?"
     r"(\w+)\s*=\s*(\d+)",
     re.IGNORECASE,
 )
@@ -180,7 +180,7 @@ def resolve_width_expr(width: str, params: Optional[Dict[str, int]] = None) -> T
 
     # [$clog2(DEPTH+1)-1:0] or [$clog2(DEPTH)-1:0]
     m = re.match(
-        r"\[\s*\$clog2\s*\(\s*(\w+)\s*([+-]\s*\d+)?\s*\)\s*-\s*1\s*:\s*0\s*\]",
+        r"\[\s*\$clog2\s*\(\s*(\w+)(?:\s*([+-]\s*\d+))?\s*\)\s*-\s*1\s*:\s*0\s*\]",
         w,
         re.I,
     )
@@ -195,7 +195,7 @@ def resolve_width_expr(width: str, params: Optional[Dict[str, int]] = None) -> T
 
     # [$clog2(DEPTH):0] — holds 0..DEPTH (one extra bit vs clog2-1)
     m = re.match(
-        r"\[\s*\$clog2\s*\(\s*(\w+)\s*([+-]\s*\d+)?\s*\)\s*:\s*0\s*\]",
+        r"\[\s*\$clog2\s*\(\s*(\w+)(?:\s*([+-]\s*\d+))?\s*\)\s*:\s*0\s*\]",
         w,
         re.I,
     )

@@ -21,7 +21,7 @@ import tb_semantic
 import tb_uvm_lint as ul
 from core.numbers import _SV_LIT
 from core.sv import sub_block_comments
-from core.sv_patterns import CIRCULAR_GOLDEN, SCOREBOARD_CLASS, initial_prologue
+from core.sv_patterns import CIRCULAR_GOLDEN, SCOREBOARD_CLASS, first_gap_before, initial_prologue
 from spec_ir import _PORT_KV
 
 RUNS = 4000
@@ -249,6 +249,38 @@ CASES = {
         cl._braces_to_endfunction,
         ("function", "void", "new", "f", "(", ")", "{", "}", "x") + WS,
     ),
+    "first_gap_before": (
+        lambda s: (m.start() if (m := re.search(r"\n(\s*)(?:function|task)\b", s)) else -1),
+        lambda s: first_gap_before(s, cl._FUNCTION_OR_TASK),
+        ("function", "task", "endfunction", "x", "\n", "\n") + WS,
+    ),
+    "param_assign": (
+        lambda s: re.findall(
+            r"parameter\s+(?:(?:int|integer|logic|bit|longint)\s+)?"
+            r"(?:\[\s*[^\]]+\s*\]\s+)?(\w+)\s*=\s*(\d+)",
+            s,
+            re.I,
+        ),
+        rtl_ports._PARAM_ASSIGN.findall,
+        ("parameter", "int", "[", "]", "7:0", "W", "=", "8", " ", " "),
+    ),
+    "clog2_width": (
+        lambda s: [
+            (m.groups() if (m := re.match(p, s, re.I)) else None)
+            for p in (
+                r"\[\s*\$clog2\s*\(\s*(\w+)\s*([+-]\s*\d+)?\s*\)\s*-\s*1\s*:\s*0\s*\]",
+                r"\[\s*\$clog2\s*\(\s*(\w+)\s*([+-]\s*\d+)?\s*\)\s*:\s*0\s*\]",
+            )
+        ],
+        lambda s: [
+            (m.groups() if (m := re.match(p, s, re.I)) else None)
+            for p in (
+                r"\[\s*\$clog2\s*\(\s*(\w+)(?:\s*([+-]\s*\d+))?\s*\)\s*-\s*1\s*:\s*0\s*\]",
+                r"\[\s*\$clog2\s*\(\s*(\w+)(?:\s*([+-]\s*\d+))?\s*\)\s*:\s*0\s*\]",
+            )
+        ],
+        ("[", "$clog2", "(", ")", "D", "+", "-", "1", ":", "0", "]", " ", " "),
+    ),
     "rst_settle_repair": (
         lambda s: re.sub(
             r"(rst_n\s*=\s*(?:1'b1|1)\s*;\s*\n)(\s*for\s*\()", r"\1<S>\2", s, count=1, flags=re.I
@@ -284,6 +316,9 @@ SEEDS = {
     "block_write": "function write(t x); #1; endfunction",
     "block_void_write": "function void write(t x); a; endfunction",
     "block_c_new": "function new(x) { a }",
+    "first_gap_before": "class c;\n \n  function",
+    "param_assign": "parameter int [7:0] W = 8",
+    "clog2_width": "[$clog2(D + 1) - 1:0]",
     "rst_settle_repair": "rst_n = 1;\n \n  for (",
     "scoreboard_class": "class my_scoreboard;\n endclass",
     "circular_golden": "expected = rd_data_q + 1",
@@ -291,6 +326,11 @@ SEEDS = {
     "test_instance_sub": "\n  a_test t(x);",
     "port_kv": "\n- clk: input, [7:0]",
     "dut_inst": "m #(x) dut (",
+}
+
+# Inputs outside a rewrite's documented bound (see CHANGELOG "Security").
+OUT_OF_BOUND = {
+    "param_assign": re.compile(r"\[[^\]]*\[").search,
 }
 
 
@@ -313,6 +353,8 @@ def samples(name: str, tokens):
 def _matched(want, s) -> bool:
     if isinstance(want, tuple):
         return bool(want[0])
+    if type(want) is int:
+        return want >= 0
     if isinstance(want, list):
         return any(want)
     return want not in (None, False, s)
@@ -321,8 +363,11 @@ def _matched(want, s) -> bool:
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_rewrite_matches_reference(name):
     old, new, tokens = CASES[name]
+    out_of_bound = OUT_OF_BOUND.get(name, lambda s: False)
     hits = 0
     for s in samples(name, tokens):
+        if out_of_bound(s):
+            continue
         want = old(s)
         assert new(s) == want, f"{name} differs on {s!r}"
         hits += _matched(want, s)

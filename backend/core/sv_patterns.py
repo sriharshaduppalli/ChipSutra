@@ -101,6 +101,29 @@ CIRCULAR_GOLDEN = re.compile(
     re.I,
 )
 
+def first_newline_of_gap(text: str, i: int, lo: int = 0) -> int:
+    """Earliest `\\n` in the whitespace run that ends at `i` (not before `lo`), or -1.
+
+    Lets `\\n\\s*word` be found from `word` backwards instead of rescanning
+    every blank-line run from each of its newlines.
+    """
+    nl = -1
+    while i > lo and text[i - 1].isspace():
+        i -= 1
+        if text[i] == "\n":
+            nl = i
+    return nl
+
+
+def first_gap_before(text: str, word: re.Pattern, lo: int = 0) -> int:
+    """Start of the leftmost `\\n\\s*` + `word` match at or after `lo`, or -1."""
+    for w in word.finditer(text, lo):
+        nl = first_newline_of_gap(text, w.start(), lo)
+        if nl >= 0:
+            return nl
+    return -1
+
+
 _INITIAL_BEGIN = re.compile(r"initial\s+begin", re.I)
 _FOR_OPEN = re.compile(r"for\s*\(", re.I)
 
@@ -115,12 +138,5 @@ def initial_prologue(body: str) -> Optional[Tuple[int, int]]:
     if not m0:
         return None
     lo = m0.end()
-    for f in _FOR_OPEN.finditer(body, lo):
-        i, nl = f.start(), -1
-        while i > lo and body[i - 1].isspace():
-            i -= 1
-            if body[i] == "\n":
-                nl = i
-        if nl >= 0:
-            return lo, nl
-    return None
+    nl = first_gap_before(body, _FOR_OPEN, lo)
+    return (lo, nl) if nl >= 0 else None
