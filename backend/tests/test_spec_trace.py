@@ -1,5 +1,6 @@
 """Datasheet spec extraction, UART TX 8N1 golden, spec traceability, golden-fail hold."""
 import asyncio
+import time
 
 import pytest
 
@@ -88,6 +89,32 @@ def test_datasheet_ports_directions_and_widths():
     assert ports["tx_out"][0] == "output"
     assert ports["tx_busy"][0] == "output"
     assert ports["clk"][0] == "input" and ports["rst_n"][0] == "input"
+
+
+def test_datasheet_bullet_scanner_edge_cases():
+    from spec_ir import _datasheet_ports
+
+    text = "\n".join([
+        "- `tx_data`[7:0]` (data input)",
+        "  3) irq (interrupt output)",
+        "* tx_out   (serial output)",
+        "-tx_bad (no blank after the bullet)",
+        "- busy[] (empty width is not a width)",
+        "- wide[" + "9" * 50 + "] (width too long)",
+        "- long (" + "x" * 300 + ")",
+        "12. en (enable (active high) input)",
+        "- noparen 1-bit input",
+    ])
+    assert list(_datasheet_ports(text)) == [
+        ("tx_data", "[7:0]", "data input"),
+        ("irq", "", "interrupt output"),
+        ("tx_out", "", "serial output"),
+        ("en", "", "enable (active high"),
+    ]
+    attack = ("- " + "A" * 20000 + "\n") * 20 + "- " + "A" * 200000
+    t0 = time.perf_counter()
+    assert list(_datasheet_ports(attack)) == []
+    assert time.perf_counter() - t0 < 0.5
 
 
 def test_datasheet_requirements_items_timing_reset():

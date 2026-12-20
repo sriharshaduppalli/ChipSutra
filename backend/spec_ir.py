@@ -6,7 +6,7 @@ This module extracts a structured IR the LLM can emit against.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, Iterator, List, Tuple
 
 _PORT_LINE = re.compile(
     r"(?im)^\s*(?:[-*]\s+|•\s+|\d+[.)]\s+)?"
@@ -44,10 +44,9 @@ _RST_NAME = re.compile(r"\b(rst_n|rstn|reset_n|aresetn|presetn|hresetn|rst|reset
 # Datasheet bullet: "- tx_data[7:0] (8-bit parallel data input, ...)". The direction
 # comes from the parenthetical; a bullet whose description names no direction is
 # skipped rather than guessed.
-_PORT_DATASHEET = re.compile(
-    r"(?im)^[^\S\n]*(?:[-*•]|\d+[.)])[^\S\n]+`?([A-Za-z_]\w*)`?"
-    r"(?:(\[[^\]\n]{1,40}\])`?)?[^\S\n]*\(([^)\n]{1,240})\)",
-)
+_DATASHEET_NAME = re.compile(r"`?([A-Za-z_]\w*)`?")
+_DATASHEET_MAX_WIDTH = 40
+_DATASHEET_MAX_DESC = 240
 _DIR_WORDS_IN = re.compile(r"\b(?:input|clock|reset|trigger|enable|select|strobe|request)\b", re.I)
 _DIR_WORDS_OUT = re.compile(r"\b(?:output|status|flag|indicator|interrupt|irq)\b", re.I)
 _EXPLICIT_IN = re.compile(r"\binput\b", re.I)
@@ -75,6 +74,46 @@ _CLKS_PER_BIT = re.compile(
     re.I,
 )
 _FREQ_SCALE = {"ghz": 1e9, "mhz": 1e6, "khz": 1e3}
+
+
+def _datasheet_ports(blob: str) -> Iterator[Tuple[str, str, str]]:
+    """Yield (name, width, description) for bullets like "- tx_data[7:0] (...)".
+
+    Scans line by line with anchored matches only, so the cost stays linear.
+    """
+    for line in blob.split("\n"):
+        s = line.lstrip()
+        if s[:1] in ("-", "*", "•"):
+            s = s[1:]
+        else:
+            k = 0
+            while k < len(s) and s[k].isdigit():
+                k += 1
+            if k == 0 or s[k : k + 1] not in (".", ")"):
+                continue
+            s = s[k + 1 :]
+        if not s[:1].isspace():
+            continue
+        s = s.lstrip()
+        m = _DATASHEET_NAME.match(s)
+        if not m:
+            continue
+        name, s = m.group(1), s[m.end() :]
+        width = ""
+        if s.startswith("["):
+            j = s.find("]")
+            if not 1 < j <= _DATASHEET_MAX_WIDTH + 1:
+                continue
+            width, s = s[: j + 1], s[j + 1 :]
+            if s.startswith("`"):
+                s = s[1:]
+        s = s.lstrip()
+        if not s.startswith("("):
+            continue
+        j = s.find(")")
+        if not 1 < j <= _DATASHEET_MAX_DESC + 1:
+            continue
+        yield name, width, s[1:j]
 
 
 def _port_direction(desc: str) -> str:
@@ -197,12 +236,10 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
         if m.group(3).lower() in _PROSE_STOP and not (m.group(2) or m.group(4)):
             continue
         _add(m.group(3), m.group(1), m.group(2) or m.group(4) or "")
-    for m in _PORT_DATASHEET.finditer(blob):
-        name, desc = m.group(1), m.group(3)
+    for name, width, desc in _datasheet_ports(blob):
         direction = _port_direction(desc)
         if not direction or name.lower() in _PROSE_STOP:
             continue
-        width = m.group(2) or ""
         if not width:
             bw = _BIT_WIDTH.search(desc)
             width = f"{bw.group(1)}-bit" if bw and int(bw.group(1)) > 1 else ""
