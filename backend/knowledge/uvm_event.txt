@@ -1,6 +1,5 @@
 # UVM Event
-# uvm_event vs SV event; wait_trigger vs wait_ptrigger races. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Event.
+# uvm_event vs SV event; wait_trigger vs wait_ptrigger races.
 # Pair with: uvm_event_pool.txt, sv_threads_ipc_patterns.txt, uvm_callback.txt.
 
 ## What / when
@@ -30,7 +29,7 @@ m_event = new();
 | `reset()` | Clear active state / trigger time |
 | `get_trigger_time()` | Last trigger time; `0` if never triggered or after reset |
 
-## Timing cases (ChipVerify experiments)
+## Timing cases
 | Order | Wait API | Result |
 |-------|----------|--------|
 | wait then later trigger | `wait_trigger` | OK — waiter unblocks |

@@ -25,9 +25,16 @@ def test_iverilog_adapter_name_and_skip():
     assert "UVM" in blob or r.get("skipped") or "engine" in r
 
 
-def test_ivl_uvm_alias():
-    a = resolve_adapter("ivl_uvm")
-    assert a.name == "iverilog"
+def test_ivl_alias():
+    assert resolve_adapter("ivl").name == "iverilog"
+
+
+def test_iverilog_incdirs_keep_only_existing_dirs(tmp_path, monkeypatch):
+    import os
+    from sim_adapter import iverilog_incdirs
+
+    monkeypatch.setenv("CHIPSUTRA_IVERILOG_INCDIR", os.pathsep.join([str(tmp_path), str(tmp_path / "missing"), ""]))
+    assert iverilog_incdirs() == [str(tmp_path)]
 
 
 def test_vcs_and_xcelium_stubs():

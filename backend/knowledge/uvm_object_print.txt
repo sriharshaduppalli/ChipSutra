@@ -1,6 +1,5 @@
 # UVM Object Print
 # Print object fields via field macros, do_print, sprint, or convert2string.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Object Print.
 # Pair with: uvm_object.txt, uvm_object_compare.txt, uvm_object_copy.txt.
 
 ## Why print matters

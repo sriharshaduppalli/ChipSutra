@@ -1,5 +1,4 @@
 # Covergroup / functional coverage patterns (deep RAG)
-# Curriculum map: https://chipverify.com/systemverilog/systemverilog-functional-coverage
 # Prefer user RTL ports and real bins. Coverage ≠ proof of completeness if bins omit features.
 
 ## What functional coverage measures

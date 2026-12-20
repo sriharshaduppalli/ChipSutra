@@ -1,6 +1,5 @@
 # UVM Register Model Example
-# End-to-end traffic-light APB RAL stack map. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Register Model Example.
+# End-to-end traffic-light APB RAL stack map.
 # Pair with: uvm_ral.txt, uvm_ral_classes.txt, uvm_ral_env.txt, uvm_ral_connect.txt,
 # uvm_ral_backdoor.txt, uvm_agent.txt.
 

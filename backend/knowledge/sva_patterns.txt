@@ -1,5 +1,4 @@
 # SystemVerilog Assertions (SVA) patterns (deep RAG)
-# Curriculum map: https://chipverify.com/systemverilog/systemverilog-assertions
 # Bind to real DUT signals only. Prefer user clocks/resets.
 
 ## Why assertions

@@ -266,7 +266,7 @@ export default function SimulationPanel({ project, selectedFileIds, tbMethodolog
             <span className="text-amber-400"> (all project RTL)</span>
           )}
           · TB: <span className="text-emerald-400">{tbFile?.original_filename || "auto-detect"}</span>
-          {mode === "run" && <span> · Runs verilator --cc --build + captures VCD if TB has $dumpvars. Icarus/IVL_UVM is opt-in (`CHIPSUTRA_SIM_ADAPTER=iverilog`) — not UVM sign-off.</span>}
+          {mode === "run" && <span> · Runs verilator --cc --build + captures VCD if TB has $dumpvars. Icarus is opt-in (`CHIPSUTRA_SIM_ADAPTER=iverilog`) — not UVM sign-off.</span>}
         </div>
         <div className="flex-1 overflow-auto bg-[#0B0E14] p-4 font-mono text-[11px] scanline">
           {logs.length === 0 && !running && (

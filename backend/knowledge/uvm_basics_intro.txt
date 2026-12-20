@@ -1,9 +1,7 @@
-# UVM Basics / Introduction (ChipVerify curriculum map)
-# IEEE 1800.2 industry framework on SystemVerilog. ChipSutra original wording.
+# UVM Basics / Introduction
+# IEEE 1800.2 industry framework on SystemVerilog.
 # Deep emit patterns: `uvm_patterns.txt`. Hierarchy detail: `uvm_class_hierarchy.txt`.
 # Methodologies ladder: `verification_methodologies_curriculum.txt`.
-# Curriculum: ChipVerify UVM Tutorial / Introduction. External: https://chipverify.com/tutorials/uvm
-
 ## What UVM is
 - Universal Verification Methodology — class library + methodology for modular, reusable SoC/IP verification.
 - Built on SystemVerilog (IEEE 1800); standardized as IEEE 1800.2 (Accellera → IEEE).
@@ -114,4 +112,4 @@ Without OOP, UVM factory/phases are nonsense — for weak SV ask, prefer methodo
 1. SV OOP + IF + constraints -> 2. Hello UVM (`run_test`) — see `uvm_hello.txt`
 -> 3. item + driver -> 4. sequencer + monitor + scoreboard -> 5. agent/env/test
 -> 6. phases/config_db -> 7. TLM deep / factory overrides -> 8. coverage -> 9. RAL.
-Deep patterns continue in later ChipVerify UVM pages -> expand `uvm_patterns.txt` as ingested.
+Deep patterns continue in later UVM notes -> expand `uvm_patterns.txt` as ingested.

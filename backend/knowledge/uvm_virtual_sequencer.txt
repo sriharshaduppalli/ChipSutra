@@ -1,6 +1,5 @@
 # UVM Virtual Sequencer
 # Sequencer that holds handles to real sequencers — no driver, no items.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Virtual Sequencer.
 # Pair with: uvm_virtual_sequence.txt, uvm_sequencer.txt, uvm_env.txt.
 
 ## What it is

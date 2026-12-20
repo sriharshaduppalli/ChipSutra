@@ -1,0 +1,10 @@
+# Real and vector math in SystemVerilog (ChipSutra)
+
+## When to use
+- `real`, vector and matrix helpers are simulation-only: keep them in the TB or a sim-only package.
+- Import a user-supplied sim math package when the spec names one; never paste its source into the DUT.
+- FPGA / Yosys RTL: use integer/fixed-point or CORDIC/LUT — never `real`.
+
+## Modulo and real
+- SV `real` modulo is sim-oriented; do not treat it as synthesizable.
+- Keep golden math in the TB scoreboard when the DUT is integer RTL.

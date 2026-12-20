@@ -1,6 +1,5 @@
 # UVM Component [uvm_component]
 # Fixed-job, fixed-place TB infrastructure (driver, monitor, agent, env, test, scoreboard).
-# ChipSutra original wording. Curriculum: ChipVerify UVM Component.
 # Contrast data: uvm_object.txt / uvm_transaction.txt. Hierarchy overview: uvm_class_hierarchy.txt.
 
 ## Object vs component

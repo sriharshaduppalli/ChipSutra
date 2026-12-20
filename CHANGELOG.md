@@ -12,6 +12,13 @@ All notable changes to ChipSutra are recorded here. Format follows
 - Byte-exact snapshot pin for every TB, SVA, VIP-stub, RAL and lint output (755 cases).
 
 ### Changed
+- ChipSutra no longer names the third-party projects, tutorials or books it learned from. The
+  optional wrappers for external lint CLIs and add-on folders are removed; their useful checks are
+  now 14 native rules in the catalogue (`docs/RULES.md`, 24 rules), and Generate attaches catalogue
+  findings to SVA, coverage, RTL and testbench results. Knowledge files keep ChipSutra's own wording
+  without source labels. `scripts/check_external_names.py` enforces this in CI and pre-commit.
+  Icarus extra include dirs are now `CHIPSUTRA_IVERILOG_INCDIR`.
+- Rule checks are bounded to one statement or block, so every rule stays fast on adversarial input.
 - `toolchain.json` is the single source for Node/Python versions, base images, the OSS CAD Suite
   release, ports, public URLs, model tags and repo paths. Workflows and the Windows launchers read
   it; the remaining copies are verified by `scripts/toolchain.py check` in CI. CI now builds the

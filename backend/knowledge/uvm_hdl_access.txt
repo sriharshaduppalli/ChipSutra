@@ -1,6 +1,5 @@
 # HDL access routines
-# DPI/PLI backdoor peek/poke helpers. ChipSutra original wording.
-# Curriculum: ChipVerify HDL access routines.
+# DPI/PLI backdoor peek/poke helpers.
 # Pair with: uvm_ral_backdoor.txt (RAL uses these under the hood), uvm_config_db.txt.
 
 ## What / when

@@ -1,6 +1,5 @@
 # Using get_next_item()
-# Driver↔sequencer pull handshake (REQ/RSP). ChipSutra original wording.
-# Curriculum: ChipVerify Using get_next_item().
+# Driver↔sequencer pull handshake (REQ/RSP).
 # Pair with: uvm_driver.txt, uvm_sequencer.txt, uvm_sequence.txt.
 # Alternate style: uvm_get_put.txt.
 

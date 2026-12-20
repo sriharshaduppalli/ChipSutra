@@ -1,5 +1,5 @@
 # Verification stages (ChipSutra)
-# Block → subsystem → system/SoC. Curriculum map: ChipVerify Verification Stages
+# Block → subsystem → system/SoC.
 # (original ChipSutra wording; do not paste tutorial text).
 # ChipSutra scale knobs: block | ip | processor | subsystem | soc | chiplet.
 

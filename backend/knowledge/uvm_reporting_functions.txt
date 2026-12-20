@@ -1,6 +1,5 @@
 # UVM Reporting Functions
-# uvm_report_* API, `uvm_* macros, verbosity enum. ChipSutra original wording.
-# Curriculum: ChipVerify Reporting Functions.
+# uvm_report_* API, `uvm_* macros, verbosity enum.
 # Pair with: uvm_reporting_classes.txt, uvm_base_classes.txt, uvm_root.txt.
 
 ## Who has reporting

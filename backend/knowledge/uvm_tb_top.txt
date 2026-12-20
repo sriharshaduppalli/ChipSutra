@@ -1,6 +1,5 @@
 # UVM Testbench Top
 # Static SV module: clock, IF, DUT, config_db vif set, run_test(). Root of simulation.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Testbench Top.
 # Closes first-TB chapter with: uvm_first_tb_dut, uvm_test, uvm_driver (vif get).
 
 ## Role

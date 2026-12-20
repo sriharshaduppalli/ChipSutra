@@ -1,6 +1,5 @@
 # How to use uvm_printer
-# Table / tree / line printers, knobs, print() styles. ChipSutra original wording.
-# Curriculum: ChipVerify How to use uvm_printer.
+# Table / tree / line printers, knobs, print() styles.
 # Pair with: uvm_object_print.txt (macros / do_print / sprint), uvm_field_macros.txt.
 
 ## Why uvm_printer

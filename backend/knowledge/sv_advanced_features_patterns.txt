@@ -1,12 +1,10 @@
 # SystemVerilog advanced features (deep RAG)
-# Curriculum map: ChipVerify Advanced Features (package, extern, DPI, callback, macros).
 # Original ChipSutra wording. Use when scaling beyond single-file TB.
 
-## Why packages (ChipVerify)
+## Why packages
 - Verilog limitation: module objects are local — shared functions/types must be copy-pasted; hierarchical refs are verification-only / not synthesizable hardware sharing.
 - SystemVerilog `package`...`endpackage` is a separate namespace at the same level as top modules — share typedefs, enums, parameters, tasks/functions across modules/interfaces/programs.
 - Packages cannot contain hierarchical references except those created inside the package or imported.
-- Curriculum: ChipVerify — SystemVerilog Package.
 
 ## Package syntax and example
 ```systemverilog
@@ -59,12 +57,11 @@ import my_pkg::GREEN;          // enum label (labels not auto-imported with type
 - Prefer `automatic` for package helpers used in TB/RTL.
 - Avoid inventing packages the compile command does not include.
 
-## What is extern (ChipVerify)
+## What is extern
 - Long `class`...`endclass` bodies bury the member list under huge method implementations.
 - `extern` on a method **declaration** means: prototype stays in the class; **implementation is outside** the class body.
 - Out-of-body definition uses scope resolution: `function return_type ClassName::method(...); ... endfunction`
 - Also works with `extern task`, `extern virtual function`, etc.
-- Curriculum: ChipVerify — SystemVerilog 'extern'.
 
 ## extern example
 ```systemverilog
@@ -91,13 +88,12 @@ endmodule
 - Prototype signature must match the out-of-body definition (name, args, return type, `virtual`/`static` qualifiers).
 - Call instance methods with `handle.method()`; use `Class::` only for the definition (and for statics).
 
-## local vs protected (ChipVerify)
+## local vs protected
 - Access qualifiers control visibility of class properties/methods (encapsulation).
 - Default (no qualifier) = **public** — accessible via handle from outside.
 - **`local`**: only methods of *this* class. Not visible outside; **not** visible to subclasses.
 - **`protected`**: methods of this class **and subclasses** (inherited). Not visible from unrelated outside code via a handle.
 - Nonlocal methods that use `local` members can still be inherited/overridden by children (the method is public; the local data stays hidden).
-- Curriculum: ChipVerify — SystemVerilog local vs protected.
 
 ## local - outside class (error)
 ```systemverilog
@@ -149,11 +145,10 @@ endclass
 - Prefer public `predict`/`check`/`connect` APIs; hide internal `expected` / queues as `local` or `protected` if extending.
 - Don't over-qualify tiny generated classes — hurts readability with no reuse win.
 
-## What is a callback (ChipVerify)
+## What is a callback
 - Give a function to another component; at a hook point it "calls back" your function without knowing its body — loose coupling.
 - SystemVerilog style: a class defines **placeholder virtual methods** (hooks); users **extend** and override; the base env **registers** and invokes them.
 - Benefit: change TB behavior (error inject, logging, protocol tweak) without editing the original driver/env source.
-- Curriculum: ChipVerify — SystemVerilog Callback.
 
 ## Callback steps (register / implement / invoke)
 ```systemverilog
@@ -213,11 +208,10 @@ endclass
 - Emit registerable callbacks or virtual hooks when user asks for error injection, scoreboard side-band, or reusable VIP without forking the base file.
 - Always null-check registered callback handles before invoke.
 
-## What is `define (ChipVerify)
+## What is `define
 - Compiler directive for **global text substitution** before compile — not a function/task.
 - Classic uses: widths/constants, feature flags with `` `ifdef ``, small reusable snippets.
 - Prefer `parameter`/`localparam` for RTL constants when possible (typed, scoped); keep macros for UVM utils / compile switches.
-- Curriculum: ChipVerify — SystemVerilog `define Macro.
 
 ## `define without / with default arguments
 ```systemverilog
@@ -263,7 +257,7 @@ wire [`WIDTH-1:0] addr;
 - Use for reference models / crypto / file parsers — not for ChipSutra default codegen.
 - When user supplies DPI, call from scoreboard predict; don't invent C side.
 
-## What is a program block (ChipVerify)
+## What is a program block
 - A `module` builds synthesizable / hierarchical design structure (nets, instances, procedural HDL).
 - A testbench is a full verification environment — it must initialize and synchronize carefully to avoid races with the DUT.
 - SystemVerilog `program` ... `endprogram` was introduced to:
@@ -271,7 +265,6 @@ wire [`WIDTH-1:0] addr;
   2. Hold TB data: tasks, class objects, functions.
   3. Avoid DUT/TB races by running in the **reactive region** of the simulation cycle.
 - Reactive region runs late in the timestep (after design statements), so the TB sees updated DUT values → more deterministic across simulators.
-- Curriculum: ChipVerify — SystemVerilog Program Block.
 
 ## Program block syntax
 ```systemverilog
@@ -311,17 +304,16 @@ endmodule
   - Verilator / OSS flows have incomplete or awkward `program` support.
   - Layered class TB (IF/gen/drv/mon/sb/env/test) already lives in a module top with `always #5 clk`.
   - Race avoidance in our stack: drive after `@(posedge)`, sample with `#1`, independent scoreboard — not program reactive region.
-- Emit `program` **only if the user explicitly asks** for a program-block TB (e.g. legacy flow / interview / ChipVerify lab).
+- Emit `program` **only if the user explicitly asks** for a program-block TB (e.g. legacy flow / interview / lab).
 - Never mix program and module both driving the same interface without clocking / clear ownership.
 - Prefer `program automatic` if you must emit one (avoid static lifetime surprises).
 
-## Scope resolution operator :: (ChipVerify)
+## Scope resolution operator ::
 - `::` refers to an identifier **inside a named scope** (class, package, covergroup/coverpoint/cross, typedef).
 - LHS: class type / package / covergroup type / coverpoint or cross / typedef name.
 - RHS: variable, method, parameter, enum label, etc.
 - Why: same names in different scopes collide; `::` uniquely qualifies the member.
 - Also used for: static vars/methods from outside the class; `extern` out-of-body method defs; package types without `import`; disambiguating after `import pkg::*`.
-- Curriculum: ChipVerify — SystemVerilog Scope Resolution Operator.
 
 ## Scope resolution - extern methods
 ```systemverilog

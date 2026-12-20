@@ -1,6 +1,5 @@
-# ChipVerify Testbench Example 1 — reg_ctrl (teaching map)
 # Practical layered Pure SV: txn / driver / monitor / scoreboard / env / test / IF / top.
-# Curriculum: ChipVerify SystemVerilog Testbench Example 1. ChipSutra rewrites patterns (do not invent DUT ports).
+# ChipSutra rewrites patterns (do not invent DUT ports).
 
 ## Example 1 overview
 - DUT: parameterized register file / control block (`reg_ctrl`) with addr, sel, wr, wdata, rdata, ready, rstn.

@@ -1,6 +1,5 @@
 # UVM TLM Blocking Get Port
 # Consumer calls get(); producer implements get as a task — opposite of put.
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM Blocking Get Port.
 # Pair with: uvm_tlm.txt, uvm_tlm_blocking_put.txt, fifo / analysis siblings.
 
 ## Put vs get (direction)

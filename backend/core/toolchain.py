@@ -41,7 +41,6 @@ WSL_DISTRO_DEFAULT = "Ubuntu"
 @dataclass(frozen=True)
 class Tool:
     names: Tuple[str, ...]
-    env: str = ""
     shims_nt: Tuple[str, ...] = ()
     shims_posix: Tuple[str, ...] = ()
     root_env: str = ""
@@ -71,18 +70,11 @@ TOOLS: Dict[str, Tool] = {
     "bwrap": Tool(("bwrap",)),
     "wsl": Tool(("wsl",)),
     "sh": Tool(("sh",)),
-    # AsFigo BYOL linters (never vendored); their env names predate this registry.
-    "svalint": Tool(("svalint.py", "svalint"), env="CHIPSUTRA_SVALINT"),
-    "fcovlint": Tool(("fcovlint.py", "fcovlint"), env="CHIPSUTRA_FCOVLINT"),
-    "pyslint": Tool(("pyslint.py", "pyslint"), env="CHIPSUTRA_PYSLINT"),
-    "yoyolint": Tool(("yoyolint.py", "yoyolint"), env="CHIPSUTRA_YOYOLINT"),
-    "svck": Tool(("svck.py", "svck"), env="CHIPSUTRA_SVCK"),
-    "fpgalint": Tool(("fpgalint.py", "fpgalint"), env="CHIPSUTRA_FPGALINT"),
 }
 
 
 def tool_env_var(key: str) -> str:
-    return TOOLS[key].env or f"CHIPSUTRA_{key.upper()}_BIN"
+    return f"CHIPSUTRA_{key.upper()}_BIN"
 
 
 def _override(raw: str) -> Optional[str]:

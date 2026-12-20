@@ -1,6 +1,5 @@
 # Sequence Action Macros for Pre-Existing Items
 # `uvm_send*` / `uvm_rand_send*` / `uvm_create` — send without (or with) re-create/randomize.
-# ChipSutra original wording. Curriculum: ChipVerify Sequence action macros for pre-existing items.
 # Pair with: uvm_do.txt, uvm_sequence_macros.txt.
 
 ## `uvm_do` vs `uvm_send`

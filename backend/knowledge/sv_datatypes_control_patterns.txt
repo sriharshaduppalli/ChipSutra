@@ -1,5 +1,4 @@
 # SystemVerilog data types & control flow (deep RAG)
-# Curriculum map: ChipVerify Data Types + Control Flow & Loops.
 # Complements sv_uvm_syntax_core.txt + sv_fundamentals_must_know.txt.
 
 ## 2-state vs 4-state

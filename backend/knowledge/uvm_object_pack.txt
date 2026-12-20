@@ -1,6 +1,5 @@
 # UVM Object Pack / Unpack
 # Serialize class fields to bit/byte/int streams for DPI, files, sockets, co-sim.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Object Pack/Unpack.
 # Pair with: uvm_object.txt. Most smoke TBs never need pack — use when crossing SV boundary.
 
 ## When to use

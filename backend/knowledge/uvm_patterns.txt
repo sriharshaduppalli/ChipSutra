@@ -88,7 +88,7 @@ endmodule
 - `write`/`read`/`mirror`/`predict`; built-in sequences when map exists.
 - Never invent register addresses — require user map/IP-XACT/doc.
 
-## UVM + ChipVerify learning order
+## UVM learning order
 1. SV OOP + interfaces + constraints → 2. Hello UVM top/run_test → 3. item/driver
 → 4. sequencer/monitor/scoreboard → 5. phases/config_db → 6. coverage/RAL.
 Intro curriculum (what/why/OVM→UVM/7 pillars/prereqs): `uvm_basics_intro.txt`.
@@ -174,9 +174,7 @@ Using UVCs in an env: `uvm_guide_using_vip.txt`.
 Pattern-detect TB example: `uvm_tb_example_pattern.txt`.
 Reg/memory TB example 1: `uvm_tb_example1.txt`.
 Addr-switch TB example 2: `uvm_tb_example2.txt`.
-External: https://chipverify.com/tutorials/uvm
-
-## First-TB chapter map (ChipVerify order)
+## First-TB chapter map
 dut/IF (`uvm_first_tb_dut`) -> object -> txn -> component -> driver -> monitor ->
 subscriber -> sequencer -> sequence (+ usage) -> scoreboard -> agent -> env -> test -> top.
 

@@ -1,6 +1,5 @@
 # UVM Object Copy / Clone
 # Deep-copy fields via field macros or do_copy; clone = create + copy.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Object Copy/Clone.
 # Pair with: uvm_object.txt, uvm_object_print.txt, uvm_object_compare.txt.
 
 ## API

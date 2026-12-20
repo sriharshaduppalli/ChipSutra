@@ -4,13 +4,13 @@
   "updated": "2026-08-15",
   "purpose": "Structured curriculum for ChipSutra-VLSI continuous learning (RAG + Modelfile few-shots + lint gates + user feedback ratings).",
   "external_curriculum": {
-    "sv": "https://chipverify.com/tutorials/systemverilog",
-    "uvm": "https://chipverify.com/tutorials/uvm",
-    "constraints": "https://chipverify.com/systemverilog/systemverilog-constraints",
-    "coverage": "https://chipverify.com/systemverilog/systemverilog-functional-coverage",
-    "interfaces": "https://chipverify.com/systemverilog/systemverilog-interface",
-    "assertions": "https://chipverify.com/systemverilog/systemverilog-assertions",
-    "note": "Full ChipVerify SV pillar set mapped in verification_methodologies_curriculum.txt; RAG text is original ChipSutra wording.",
+    "sv": "
+    "uvm": "
+    "constraints": "
+    "coverage": "
+    "interfaces": "
+    "assertions": "
+    "note": "Full SV pillar set mapped in verification_methodologies_curriculum.txt; RAG text is original ChipSutra wording.",
     "amba_ref": "ARM AMBA IHI 0022L (AXI), IHI 0033C (AHB), IHI 0024E (APB) — reference IDs only; do not vendor PDFs or copy spec text."
   },
   "levels": {
@@ -218,7 +218,7 @@
     "on_version_bump": "Bump ChipSutra-VLSI-LLM VERSION; recreate ollama model",
     "on_each_generation": "Auto-score TB via lint; store learning{} on generation",
     "on_user_feedback": "POST /api/generations/{id}/feedback (+1/-1); refresh GET /api/kg/learning-score",
-    "on_curriculum_gap": "Map missing topic from ChipVerify checklist → new ## RAG chunk (original text)"
+    "on_curriculum_gap": "Map missing topic from the curriculum checklist → new ## RAG chunk (original text)"
   },
   "rag_sources": [
     "kg_sv_uvm_learning.txt",

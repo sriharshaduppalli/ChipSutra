@@ -1,6 +1,5 @@
 # Configure Components
 # Knobs, config_db/resource_db, and config objects — hide VIP wiring from tests.
-# ChipSutra original wording. Curriculum: ChipVerify Configure Components.
 # Deep: uvm_resource_db.txt, uvm_config_db.txt; examples next.
 
 ## Goal

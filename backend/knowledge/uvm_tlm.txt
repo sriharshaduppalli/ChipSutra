@@ -1,6 +1,5 @@
 # UVM TLM (Transaction Level Modeling)
 # Abstract component-to-component data flow via transaction ports — not wire-by-wire.
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM (chapter intro).
 # Deep ports next: blocking put/get, fifo, analysis, sockets, nonblocking, port→export→imp.
 
 ## What TLM is
@@ -47,7 +46,7 @@ Connect only in `connect_phase` after both ends exist (`uvm_phases.txt`).
 
 Do not invent exotic TLM sockets for simple APB/AXI smoke unless user asks.
 
-## Chapter file map (ChipVerify TLM — complete)
+## Chapter file map
 | Topic | File |
 |-------|------|
 | Blocking put | `uvm_tlm_blocking_put.txt` |

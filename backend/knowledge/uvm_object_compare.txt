@@ -1,6 +1,6 @@
 # UVM Object Compare
-# Deep field compare via field macros or do_compare. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Object Compare. Pair with: uvm_object.txt, uvm_object_print.txt, uvm_object_copy.txt.
+# Deep field compare via field macros or do_compare.
+# Pair with: uvm_object.txt, uvm_object_print.txt, uvm_object_copy.txt.
 
 ## API
 ```systemverilog

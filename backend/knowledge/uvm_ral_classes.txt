@@ -1,6 +1,5 @@
 # UVM Register Model Classes
-# uvm_reg_field / uvm_reg / uvm_reg_block, desired vs mirrored. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Register Model Classes.
+# uvm_reg_field / uvm_reg / uvm_reg_block, desired vs mirrored.
 # Pair with: uvm_ral.txt (why RAL), uvm_ral_env.txt (adapter/predictor), later: connect / backdoor.
 
 ## What is a register model

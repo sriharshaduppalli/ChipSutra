@@ -1,5 +1,4 @@
 # SystemVerilog arrays & collections (deep RAG)
-# Curriculum map: ChipVerify Arrays chapters (packed/unpacked/queue/dynamic/associative).
 # Original ChipSutra wording. Critical for scoreboards and payload modeling.
 
 ## Packed vs unpacked

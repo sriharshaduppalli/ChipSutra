@@ -1,6 +1,5 @@
 # UVM Test [uvm_test]
 # Builds env, configures knobs, starts sequence(s) with objections. Reuse one env across many tests.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Test.
 # Pair with: uvm_env.txt, uvm_sequence_usage.txt. Top calls run_test() — next article.
 
 ## Role

@@ -1,6 +1,5 @@
 # How to Execute Sequences via start()
 # Explicit seq.start(sequencer) lifecycle: pre_start / body / post_start + parent hooks.
-# ChipSutra original wording. Curriculum: ChipVerify How to execute sequences via start().
 # Pair with: uvm_sequence.txt, uvm_sequence_usage.txt, uvm_objection.txt.
 
 ## API

@@ -1,0 +1,9 @@
+# Icarus Verilog in ChipSutra
+
+## Scope
+- Icarus is an opt-in lint/sim adapter. ChipSutra Community closed-loop sim is Verilator Pure SV.
+- Icarus is not a UVM sign-off simulator. Prefer Pure SV for closed-loop PASS.
+
+## How ChipSutra uses it
+- `CHIPSUTRA_SIM_ADAPTER=iverilog` selects the Icarus adapter (lint via `iverilog -t null -g2012`).
+- Extra include directories: `CHIPSUTRA_IVERILOG_INCDIR` (path-separator list; missing dirs are skipped).

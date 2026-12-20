@@ -1,6 +1,5 @@
 # How to create and use a sequence (lifecycle)
 # Objections, start() vs `uvm_do, default_sequence. Complements uvm_sequence.txt (body API).
-# ChipSutra original wording. Curriculum: ChipVerify How to create and use a sequence.
 
 ## Sequence as container
 - One `uvm_sequence_item` = one transfer; a sequence = organized collection (or nested sequences).

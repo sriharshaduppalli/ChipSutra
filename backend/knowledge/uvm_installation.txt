@@ -1,6 +1,5 @@
-# UVM Installation (ChipVerify curriculum map)
+# UVM Installation
 # UVM is a SystemVerilog class library, not a separate app/installer.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Installation.
 # External: Accellera downloads / github.com/accellera-official/uvm-core
 
 ## UVM is a library, not an application

@@ -1,7 +1,6 @@
 """Functional-coverage lint + light repair for generated covergroups.
 
-ChipSutra-native regex heuristics (not a copy of AsFigo FCOVLint). Optional
-Verible FCOVLint stays behind asfigo_bridge when the user installs it.
+ChipSutra-native regex heuristics.
 """
 from __future__ import annotations
 

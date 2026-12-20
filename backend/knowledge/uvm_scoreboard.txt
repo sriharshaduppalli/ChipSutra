@@ -1,6 +1,5 @@
 # UVM Scoreboard
 # Predict expected DUT behavior; compare vs monitor transactions. Independent reference model.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Scoreboard.
 # Pair with: uvm_monitor.txt, uvm_subscriber.txt, uvm_first_tb_dut.txt.
 
 ## Role vs coverage

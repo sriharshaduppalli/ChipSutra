@@ -1,7 +1,6 @@
-# UVM Class Library (ChipVerify reference map)
+# UVM Class Library
 # Compact emit-oriented index of core Accellera UVM classes ChipSutra uses.
 # Not a full IEEE 1800.2 API dump. Deep how-to: sibling uvm_*.txt / uvm_patterns.txt.
-# Curriculum: ChipVerify UVM Class Library (searchable class browser).
 
 ## How to use this file
 - When methodology=uvm, pick classes from this index — real `uvm_*` types only.

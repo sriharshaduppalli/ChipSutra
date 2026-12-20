@@ -1,6 +1,5 @@
 # UVM Utility and Field Macros
 # Factory registration utils + field automation overview.
-# ChipSutra original wording. Curriculum: ChipVerify UVM utility & field macros.
 # Pair with: uvm_object.txt, uvm_object_print/compare/copy/pack, uvm_field_macros.txt (deep field catalog).
 
 ## Why utils exist

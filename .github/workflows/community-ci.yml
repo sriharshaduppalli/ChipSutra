@@ -55,6 +55,9 @@ jobs:
       - name: Guard against credential-shaped strings in tracked files
         run: python scripts/check_secrets.py
 
+      - name: Guard against third-party source names in tracked files
+        run: python scripts/check_external_names.py
+
       - name: Guard GitHub Actions workflow security and hygiene
         run: python scripts/check_workflows.py
 

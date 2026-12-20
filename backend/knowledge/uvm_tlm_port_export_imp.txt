@@ -1,6 +1,5 @@
 # UVM TLM Port → Export → Imp
 # Hierarchical chaining: promote ports up, exports down, imp at the leaf.
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM Port to Export to Imp.
 # Pair with: uvm_tlm.txt, uvm_tlm_blocking_put.txt, uvm_tlm_example.txt.
 
 ## Roles

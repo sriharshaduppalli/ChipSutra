@@ -1,6 +1,5 @@
 # UVM TLM FIFO (uvm_tlm_fifo)
 # Rate-decouple producer and consumer with a bounded transaction FIFO.
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM Fifo.
 # Pair with: uvm_tlm.txt, uvm_tlm_blocking_put.txt, uvm_tlm_blocking_get.txt.
 
 ## Why

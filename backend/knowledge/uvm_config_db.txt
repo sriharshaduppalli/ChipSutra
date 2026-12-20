@@ -1,6 +1,5 @@
 # UVM config_db
 # Typed hierarchical set/get for component configuration (on top of resource_db).
-# ChipSutra original wording. Curriculum: ChipVerify UVM config database.
 # Pair with: uvm_resource_db.txt, uvm_configure_components.txt, examples article next.
 
 ## What it is
@@ -62,7 +61,7 @@ static task wait_modified(uvm_component cntxt, string inst_name, string field_na
 Blocks until that field is set/changed again at the scope — rare; for runtime reconfig.
 
 ## Convenience typedefs
-`uvm_config_int` | `uvm_config_string` | `uvm_config_object` | `uvm_config_wrapper`  
+`uvm_config_int` | `uvm_config_string` | `uvm_config_object` | `uvm_config_wrapper`
 (aliases of `uvm_config_db#(…)` — prefer explicit `uvm_config_db#(T)` in ChipSutra emit.)
 
 ## Best practices

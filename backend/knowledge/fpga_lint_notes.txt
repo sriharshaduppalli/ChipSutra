@@ -1,5 +1,5 @@
 # FPGA RTL lint notes (ChipSutra original)
-# Optional CLI: https://github.com/AsFigo/FPGALint (repo is a stub; ChipSutra native fpga_lint always runs).
+# Checked by backend/fpga_lint.py on every Spec→RTL generation.
 
 ## Synth pitfalls
 - Avoid inferred latches: every `always @(*)` if needs an else / default assignment.

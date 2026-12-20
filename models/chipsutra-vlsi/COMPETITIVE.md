@@ -14,7 +14,7 @@ Goal: local `chipsutra-vlsi` TB generation matches or nearly matches Claude/GPT 
 
 ## Already in place (v1.3.x+)
 
-1. **Gold few-shot** in Modelfile (counter class-based Pure SV) — teaches shape, not ChipVerify dumps alone.
+1. **Gold few-shot** in Modelfile (counter class-based Pure SV) — teaches shape, not tutorial dumps alone.
 2. **Class-SV lint + mechanical repair** (`tb_class_lint.py`) — clock, `logic` stimulus, `function bit check`, `new()`, `errors`, NBA→blocking in model.
 3. **Generate path** keeps LLM output (no smoke-template replace); stamps `llm` / `llm_repaired`; reports `competitive` score in learning.
 4. **RAG curriculum** + methodology routing (SV class / procedural / UVM / OVM / VMM).

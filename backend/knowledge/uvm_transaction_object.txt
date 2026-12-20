@@ -1,6 +1,5 @@
 # Transaction Object
-# Checklist to build a uvm_sequence_item. ChipSutra original wording.
-# Curriculum: ChipVerify Transaction Object (Advanced Topics).
+# Checklist to build a uvm_sequence_item.
 # Pair with: uvm_transaction.txt (full field design), uvm_field_macros.txt, uvm_object_print.txt.
 
 ## What it is

@@ -1,5 +1,5 @@
 # Verification techniques (ChipSutra)
-# Complementary — not alternatives. Curriculum map: ChipVerify Verification Techniques
+# Complementary — not alternatives.
 # (original ChipSutra wording; do not paste tutorial text).
 
 ## four_techniques

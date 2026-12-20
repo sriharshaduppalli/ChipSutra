@@ -1,4 +1,4 @@
-# Open-source EDA lab flow (ChipVerify Lab-style)
+# Open-source EDA lab flow
 # One platform pattern: write HDL → simulate → synth (SkyWater) → STA → waves → lint.
 # ChipSutra maps many of these tools already; prefer user-installed binaries when present.
 

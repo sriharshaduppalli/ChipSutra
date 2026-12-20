@@ -1,6 +1,5 @@
 # UVM TLM Analysis Port
 # Broadcast transactions to 0..N listeners via write() — monitor/scoreboard path.
-# ChipSutra original wording. Curriculum: ChipVerify UVM TLM Analysis Port.
 # Pair with: uvm_tlm.txt, uvm_monitor.txt, uvm_subscriber.txt, uvm_scoreboard.txt.
 
 ## Why analysis (vs put/get)

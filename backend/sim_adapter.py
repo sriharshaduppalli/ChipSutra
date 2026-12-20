@@ -1,6 +1,7 @@
 """Simulator adapter interface.
 
-Community: Verilator (default) and optional Icarus (`iverilog`) + IVL_UVM include.
+Community: Verilator (default) and optional Icarus (`iverilog`, extra include dirs via
+CHIPSUTRA_IVERILOG_INCDIR).
 Questa/VCS/Xcelium stay Enterprise stubs — ChipSutra does not claim vendor UVM sign-off.
 """
 from __future__ import annotations
@@ -42,8 +43,13 @@ from core.toolchain import has_tool
 from core.names import safe_basename as _safe_name
 
 
+def iverilog_incdirs() -> List[str]:
+    raw = os.environ.get("CHIPSUTRA_IVERILOG_INCDIR") or ""
+    return [d for d in (x.strip() for x in raw.split(os.pathsep)) if d and Path(d).is_dir()]
+
+
 class IcarusAdapter:
-    """Icarus Verilog lint. Optional AsFigo IVL_UVM include — not Accellera UVM."""
+    """Icarus Verilog lint. Not UVM sign-off; closed-loop sim stays on Verilator."""
 
     name = "iverilog"
 
@@ -51,17 +57,13 @@ class IcarusAdapter:
         return has_tool("iverilog")
 
     def lint(self, sources: List[Tuple[str, str]]) -> Dict[str, Any]:
-        note = (
-            "Icarus lint. IVL_UVM (if set) is messaging/test only — "
-            "not Accellera UVM and not Verilator UVM sign-off."
-        )
+        note = "Icarus lint only — not UVM sign-off and not the Verilator closed-loop sim."
         if not self.available():
             return {"ok": False, "skipped": True, "reason": "iverilog not on PATH", "note": note}
-        ivl = (os.environ.get("CHIPSUTRA_IVL_UVM") or os.environ.get("IVL_UVM_HOME") or "").strip()
+        incdirs = iverilog_incdirs()
         cmd = ["iverilog", "-t", "null", "-g2012"]
-        if ivl:
-            inc = Path(ivl) / "ivl_uvm_src"
-            cmd += ["-I", str(inc if inc.is_dir() else ivl)]
+        for inc in incdirs:
+            cmd += ["-I", inc]
         with tempfile.TemporaryDirectory(prefix="chipsutra_iverilog_") as tmp:
             paths: List[str] = []
             for i, (name, body) in enumerate(sources[:16]):
@@ -85,7 +87,7 @@ class IcarusAdapter:
                 "engine": self.name,
                 "log": log,
                 "note": note,
-                "ivl_uvm": bool(ivl),
+                "incdirs": len(incdirs),
             }
 
 
@@ -111,7 +113,6 @@ ADAPTERS = {
     "verilator": VerilatorAdapter,
     "iverilog": IcarusAdapter,
     "ivl": IcarusAdapter,
-    "ivl_uvm": IcarusAdapter,
     "questa": lambda: _EnterpriseStub("questa"),
     "vcs": lambda: _EnterpriseStub("vcs"),
     "xcelium": lambda: _EnterpriseStub("xcelium"),

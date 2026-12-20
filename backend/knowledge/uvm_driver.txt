@@ -1,6 +1,5 @@
 # UVM Driver [uvm_driver]
 # Active component: sequencer items -> pin wiggles on virtual interface.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Driver.
 # Needs: uvm_transaction.txt, uvm_first_tb_dut.txt, uvm_component.txt.
 
 ## Role

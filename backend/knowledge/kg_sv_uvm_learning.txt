@@ -5,7 +5,7 @@
 ChipSutra verification knowledge is a directed graph: SV language → OOP/random → UVM → reuse/scalability → testcase strategy → inbuilt functions/constructs.
 Learning order (L1→L4): syntax → stimulus/check → architecture → closure/scale.
 Always: exact DUT ports; Verilator-friendly SV by default; UVM/OVM/VMM only when methodology asks; independent golden models (never exp=count+1).
-External curriculum map (study order): ChipVerify SV + UVM tutorials — https://chipverify.com/tutorials/systemverilog — also see verification_methodologies_curriculum.txt (methodologies ladder).
+External curriculum map (study order): SV + UVM tutorials —  — also see verification_methodologies_curriculum.txt (methodologies ladder).
 MUST-KNOW pillars (every generate): data types, arrays/collections, control-flow loops,
 classes/OOP, randomization, constraints, covergroups, assertions/SVA, interfaces, threads/IPC —
 see sv_fundamentals_must_know.txt and matching sv_*_patterns.txt / covergroup_patterns.txt / sva_patterns.txt.

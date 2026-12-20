@@ -1,5 +1,4 @@
 # SystemVerilog randomization techniques (deep RAG)
-# Curriculum map: ChipVerify Randomization chapters (complements constraints file).
 # See also: sv_constraints_patterns.txt. Original ChipSutra wording.
 
 ## Randomization goals

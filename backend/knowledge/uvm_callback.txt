@@ -1,6 +1,5 @@
 # UVM Callback
-# Extensible hooks without editing VIP source. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Callback.
+# Extensible hooks without editing VIP source.
 # Pair with: uvm_monitor.txt, uvm_factory_override.txt, uvm_event.txt,
 # sv_advanced_features_patterns.txt (Pure SV hooks).
 

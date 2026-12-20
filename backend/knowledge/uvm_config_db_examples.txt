@@ -1,6 +1,5 @@
 # uvm_config_db Examples
 # Path matching, scope precedence, and +UVM_CONFIG_DB_TRACE debug.
-# ChipSutra original wording. Curriculum: ChipVerify uvm_config_db Examples.
 # API reference: uvm_config_db.txt. Overview: uvm_configure_components.txt / uvm_resource_db.txt.
 
 ## Methods (recap)

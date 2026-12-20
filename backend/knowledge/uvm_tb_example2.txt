@@ -1,6 +1,5 @@
 # UVM Testbench Example 2 (address switch)
-# Packet switch: route by addr range to port A or B. ChipSutra original wording.
-# Curriculum: ChipVerify UVM Testbench Example 2.
+# Packet switch: route by addr range to port A or B.
 # Pair with: uvm_tb_example1.txt, uvm_tb_example_pattern.txt, uvm_monitor.txt,
 # uvm_scoreboard.txt, uvm_guide_using_vip.txt.
 

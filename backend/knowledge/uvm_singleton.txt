@@ -1,6 +1,5 @@
 # UVM Singleton Object
-# One shared instance via static get(). ChipSutra original wording.
-# Curriculum: ChipVerify UVM Singleton Object.
+# One shared instance via static get().
 # Pair with: uvm_config_db.txt, uvm_root.txt, uvm_configure_components.txt.
 
 ## What / why
@@ -31,7 +30,7 @@ sg.name = "shared";
 ```
 - `static local` handle + `static get()` — create once, return same handle.
 - First `get()` constructs; later calls reuse.
-- Test and env both see the same `name` after test sets it (ChipVerify demo).
+- Test and env both see the same `name` after test sets it.
 
 ## Usecase: parameter database
 Central list of SoC / interconnect parameters (widths, types, …) often generated

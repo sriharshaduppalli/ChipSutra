@@ -39,7 +39,7 @@ Prioritized for an India-first open-source EDA verification startup.
 | Formal tool age | ✅ OSS CAD Suite path; keep pinned/reproducible |
 | No regression matrix | ✅ Parallel workers 1–4 + coverage + trend summary |
 | No synthesis sanity | ✅ Yosys synth/equiv + eqy LEC (fallback) + OpenSTA scaffold |
-| Weak lint governance | ✅ Project policy + owned waivers; native SVA/FCOV lint; optional [AsFigo](https://github.com/AsFigo/SVALint) PATH adapters |
+| Weak lint governance | ✅ Project policy + owned waivers; native SVA/FCOV/FPGA/TB-class lint |
 | Basic waveform | ✅ VCD hierarchy/search/zoom/cursor; FST via fst2vcd when available |
 | Python TB path | ✅ cocotb scaffold + one-click runner (mock without tools) |
 | CI webhook stub | ✅ Worker: PR diff → lint → optional GitHub comment (`ci_review.py`) |

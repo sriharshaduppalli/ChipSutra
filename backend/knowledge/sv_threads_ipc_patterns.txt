@@ -1,5 +1,4 @@
 # SystemVerilog threads, processes & IPC (deep RAG)
-# Curriculum map: ChipVerify Threads & Processes + Interprocess Communication.
 # Original ChipSutra wording.
 
 ## Processes in TB

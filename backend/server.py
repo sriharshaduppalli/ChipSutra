@@ -336,6 +336,15 @@ def _sse(event: dict) -> str:
 def _sse_log(line: str, level: str = "info") -> str:
     return _sse({"type": "log", "level": level, "line": line})
 
+
+def _rule_findings(sv: str, target: str, *, limit: int = 20) -> list:
+    """Catalogue findings (docs/RULES.md) for a generated artifact; advisory, never edits the SV."""
+    try:
+        return evaluate_lint_rules(sv or "", target=target)[:limit]
+    except Exception:
+        logger.exception("rule catalogue evaluation failed")
+        return []
+
 _cors_raw = os.environ.get("CORS_ORIGINS", "http://localhost:3000" if PUBLIC_MODE else "*")
 _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 if PUBLIC_MODE and ("*" in _cors_origins or not _cors_origins):
@@ -899,7 +908,6 @@ async def health():
         "rag": llm_rag_status(),
         "rtl_ports": rtl_ports_status(),
         "lint_feedback": lint_feedback_status(),
-        "asfigo": __import__("asfigo_bridge").tool_status(),
         "eda_tools": tool_versions(),
         "cdc": {"engine": "chipsutra-cdc-v0|v1-yosys", "status": "experimental"},
         "google_auth": google_mode(),
@@ -1999,13 +2007,6 @@ async def generate_stream(
                 exemplar_used = {"exemplar": _ex.get("used"), "anti_patterns": _ex.get("anti_patterns")}
         except Exception:
             logger.exception("exemplar memory lookup failed")
-    try:
-        from asfigo_packs import prompt_block as _asfigo_pack_prompt
-        _pack = _asfigo_pack_prompt(module=inp.module)
-        if _pack:
-            system_msg += "\n\n" + _pack
-    except Exception:
-        pass
     if dv_cfg.get("enable_ral") and inp.module == "testbench":
         ral_rag = augment_generation_context(
             module=inp.module,
@@ -2155,7 +2156,7 @@ async def generate_stream(
                 "MUST include: DUT instance + interface + uvm_config_db set + run_test(); "
                 "scoreboard uvm_analysis_imp + write(); TLM only in connect_phase; "
                 "phase.raise_objection in test. "
-                "Copy ChipVerify first-TB wiring: monitor extends uvm_monitor (NOT uvm_subscriber); "
+                "Use the first-TB wiring: monitor extends uvm_monitor (NOT uvm_subscriber); "
                 "drv.seq_item_port.connect(sqr.seq_item_export); mon.ap.connect(sb.imp); "
                 "sequence class with task body() — never uvm_sequence#(T) seq=new(). "
                 "Real UVM only — not Pure-SV $urandom smoke.\n"
@@ -2826,18 +2827,7 @@ async def generate_stream(
                             }
                     if engine_tag != "auto_formal":
                         sva_learning = score_sva(final, required_ports=ports or None)
-                    try:
-                        from asfigo_bridge import merge_into
-                        from asfigo_packs import ft_sva_catalog
-                        merge_into(sva_learning, final, kind="svalint")
-                        cat = ft_sva_catalog()
-                        if cat.get("available"):
-                            sva_learning["ft_sva"] = {
-                                "chapters": cat.get("chapters"),
-                                "examples": (cat.get("examples") or [])[:8],
-                            }
-                    except Exception:
-                        pass
+                    sva_learning["rules"] = _rule_findings(final, "sva")
                 except Exception:
                     logger.exception("SVA lint failed; keeping raw LLM output")
                     engine_tag = "llm"
@@ -2858,11 +2848,7 @@ async def generate_stream(
                         ok_f, iss_f = lint_fcov(final, required_ports=ports or None)
                         engine_tag = "llm_repaired"
                     fcov_learning = score_fcov(final, required_ports=ports or None)
-                    try:
-                        from asfigo_bridge import merge_into
-                        merge_into(fcov_learning, final, kind="fcovlint")
-                    except Exception:
-                        pass
+                    fcov_learning["rules"] = _rule_findings(final, "fcov")
                 except Exception:
                     logger.exception("FCOV lint failed; keeping raw LLM output")
                     engine_tag = "llm"
@@ -2901,8 +2887,6 @@ async def generate_stream(
                 engine_tag = engine_tag if gated else "llm"
                 try:
                     from fpga_lint import lint_fpga, score_fpga
-                    from asfigo_bridge import merge_into
-                    from asfigo_packs import mathlib_status
                     from tb_lint import extract_sv as _extract_sv
 
                     body = _extract_sv(final) or final
@@ -2910,10 +2894,7 @@ async def generate_stream(
                     fpga_learning = score_fpga(body)
                     fpga_learning["ok"] = ok_f
                     fpga_learning["issues"] = iss_f
-                    merge_into(fpga_learning, body, kind="fpgalint")
-                    ml = mathlib_status()
-                    if ml.get("available"):
-                        fpga_learning["mathlib"] = {"root": ml.get("root"), "packages": ml.get("packages")}
+                    fpga_learning["rules"] = _rule_findings(body, "rtl")
                 except Exception:
                     logger.exception("FPGA lint failed; keeping RTL")
             elif inp.module == "debug":
@@ -3081,11 +3062,7 @@ async def generate_stream(
                             "final_score": auto["auto_score"],
                         }
                     )
-                try:
-                    from asfigo_bridge import merge_into
-                    merge_into(learning, body_sv, kind="svck")
-                except Exception:
-                    pass
+                learning["rules"] = _rule_findings(body_sv, "tb")
                 # Verilator when available (auto) or when CHIPSUTRA_VERIFY_TB=true — never template-replace.
                 _verify_env = os.environ.get("CHIPSUTRA_VERIFY_TB", "auto").lower()
                 _do_verify = _verify_env in ("1", "true", "yes") or (
@@ -6048,7 +6025,7 @@ class OrgPolicyIn(BaseModel):
 
 class RuleEvalIn(BaseModel):
     code: str
-    target: str = "any"  # any | rtl | tb | sva
+    target: str = "any"  # any | rtl | tb | sva | fcov
 
 
 async def _require_org(oid: str, user_id: str, minimum: str = "member") -> dict:

@@ -1,6 +1,5 @@
 # UVM Phases
 # Ordered component lifecycle: build -> connect -> run -> cleanup.
-# ChipSutra original wording. Curriculum: ChipVerify UVM Phases.
 # Pair with: uvm_component.txt, uvm_objection.txt (next), first-TB chapter files.
 
 ## Why phases exist
