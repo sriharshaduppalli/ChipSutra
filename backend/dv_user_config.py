@@ -36,12 +36,29 @@ _SCALE_ALIAS = {
 }
 
 
-def _as_dict(raw: Union[dict, str, None], *, operator_path: bool = False) -> Dict[str, Any]:
-    """Config from a dict, JSON text, or a file path.
+def _json_text(text: str) -> Optional[Dict[str, Any]]:
+    """Inline JSON config, or None when `text` is not JSON-shaped."""
+    if not (text.startswith("{") or text.startswith("[")):
+        return None
+    try:
+        val = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return val if isinstance(val, dict) else {"topology": val}
 
-    Request paths must lie inside `CHIPSUTRA_DV_FILE_ROOTS`; `operator_path` is for
-    the deployment's own `CHIPSUTRA_DV_CONFIG`, which may name any file.
-    """
+
+def _json_file(p: Optional[Path]) -> Dict[str, Any]:
+    if not p:
+        return {}
+    try:
+        val = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return val if isinstance(val, dict) else {}
+
+
+def _as_dict(raw: Union[dict, str, None]) -> Dict[str, Any]:
+    """Request config: a dict, JSON text, or a file inside `CHIPSUTRA_DV_FILE_ROOTS`."""
     if raw is None:
         return {}
     if isinstance(raw, dict):
@@ -49,24 +66,20 @@ def _as_dict(raw: Union[dict, str, None], *, operator_path: bool = False) -> Dic
     text = str(raw).strip()
     if not text:
         return {}
-    if text.startswith("{") or text.startswith("["):
-        try:
-            val = json.loads(text)
-            return val if isinstance(val, dict) else {"topology": val}
-        except json.JSONDecodeError:
-            return {}
-    if operator_path:
-        p = Path(text.strip('"'))
-        p = p if p.is_file() else None
-    else:
-        p = dv_input_file(text)
-    if p:
-        try:
-            val = json.loads(p.read_text(encoding="utf-8"))
-            return val if isinstance(val, dict) else {}
-        except (OSError, json.JSONDecodeError):
-            return {}
-    return {}
+    inline = _json_text(text)
+    return inline if inline is not None else _json_file(dv_input_file(text))
+
+
+def _env_config() -> Dict[str, Any]:
+    """The deployment's own `CHIPSUTRA_DV_CONFIG`: JSON text or any file path."""
+    text = (os.environ.get("CHIPSUTRA_DV_CONFIG") or "").strip()
+    if not text:
+        return {}
+    inline = _json_text(text)
+    if inline is not None:
+        return inline
+    p = Path(text.strip('"'))
+    return _json_file(p if p.is_file() else None)
 
 
 from core.numbers import as_int as _int
@@ -205,9 +218,7 @@ def parse_dv_config(
     """Normalize user DV config. Missing fields stay empty — never invent timings."""
     data = {}
     if env:
-        env_raw = os.environ.get("CHIPSUTRA_DV_CONFIG") or ""
-        if env_raw.strip():
-            data.update(_as_dict(env_raw, operator_path=True))
+        data.update(_env_config())
     data.update(_as_dict(raw))
     prompt_knobs = _knobs_from_prompt(prompt)
     knobs = dict(data.get("protocol_knobs") or data.get("knobs") or {})

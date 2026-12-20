@@ -12,11 +12,11 @@ def contained_path(root: Union[str, Path], rel: Union[str, Path]) -> Path:
     """`root/rel` resolved, or ValueError when it would land outside `root`.
 
     Absolute `rel` is allowed only if it already lies inside `root`; symlinks are
-    resolved before the check.
+    resolved before the check. `root` itself is refused: callers name a file.
     """
     base = os.path.realpath(root)
     full = os.path.realpath(os.path.join(base, rel))
-    if full != base and not full.startswith(base + os.sep):
+    if not full.startswith(base + os.sep):
         raise ValueError("Path escapes its root")
     return Path(full)
 
