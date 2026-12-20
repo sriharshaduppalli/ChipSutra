@@ -10,8 +10,9 @@ from typing import List, Optional, Sequence, Tuple, Dict, Any
 
 
 from core.sv_patterns import CIRCULAR_GOLDEN as _CIRCULAR_GOLDEN
+from core.sv_patterns import Block
 
-_CODE_FENCE = re.compile(r"```(?:systemverilog|verilog|sv)?([\s\S]*?)```", re.I)
+_CODE_FENCE = Block(r"```(?:systemverilog|verilog|sv)?", r"```", re.I)
 _BROKEN_CLOCK = re.compile(
     r"clk\s*=\s*~\s*clk\s*;\s*(?:#\d+\s*)?forever\s*@\s*\(\s*posedge\s+clk\s*\)",
     re.I,
@@ -59,7 +60,7 @@ def extract_sv(text: str) -> str:
     """Prefer fenced SV; else strip leading/trailing prose around module…endmodule."""
     if not text:
         return ""
-    fences = _CODE_FENCE.findall(text)
+    fences = _CODE_FENCE.bodies(text)
     if fences:
         # Pick the largest fence (usually the TB)
         body = max((f.strip() for f in fences), key=len)

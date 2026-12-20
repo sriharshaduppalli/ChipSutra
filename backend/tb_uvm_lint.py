@@ -5,7 +5,7 @@ import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from core.sv import port_bits, range_bits, sub_block_comments
-from core.sv_patterns import SCOREBOARD_CLASS, ident_with, iter_blocks
+from core.sv_patterns import SCOREBOARD_CLASS, Block, ident_with
 
 _FAKE_PUT = re.compile(r"\.\s*put\s*\(", re.I)
 _FAKE_CONFIGURE_VIF = re.compile(r"\.\s*configure\s*\(\s*vif\s*\)", re.I)
@@ -27,11 +27,18 @@ _UVM_OBJECT_BASES = re.compile(
     r"uvm_(?:object|sequence_item|sequence)\b",
     re.I,
 )
-_BUILD_PHASE_OPEN = re.compile(r"function\s+void\s+build_phase\s*\([^()]*\)\s*;", re.I)
-_WRITE_OPEN = re.compile(r"function\s+(?:void\s+)?write\s*\([^()]*\)\s*;", re.I)
-_VOID_WRITE_OPEN = re.compile(r"function\s+void\s+write\s*\([^()]*\)\s*;", re.I)
-_ENDFUNCTION = re.compile(r"\bendfunction\b", re.I)
-_ENDFUNCTION_ANY = re.compile(r"endfunction", re.I)
+_BUILD_PHASE = Block(r"function\s+void\s+build_phase\s*\([^()]*\)\s*;", r"\bendfunction\b", re.I)
+_WRITE = Block(r"function\s+(?:void\s+)?write\s*\([^()]*\)\s*;", r"endfunction", re.I)
+_VOID_WRITE = Block(r"function\s+void\s+write\s*\([^()]*\)\s*;", r"\bendfunction\b", re.I)
+_INTERFACE = Block(r"\binterface\s+\w+\b", r"\bendinterface\b", re.I)
+_MODPORT = Block(r"\bmodport\b", r";", re.I)
+_CLOCKING = Block(r"\bclocking\b", r"\bendclocking\b", re.I)
+_MONITOR_CLASS = Block(
+    rf"\bclass\s+{ident_with('monitor')}\s+extends\s+uvm_monitor\b", r"\bendclass\b", re.I
+)
+_ENV_CLASS = Block(r"\bclass\s+\w+\s+extends\s+uvm_env\b", r"\bendclass\b", re.I)
+_RUN_PHASE_FORK = Block(r"task\s+run_phase", r"\bfork\b", re.I)
+_MODULE = Block(r"\bmodule\b", r"\bendmodule\b", re.I)
 _IF_LOGIC_DECL = re.compile(
     r"\b(?:logic|wire|bit|reg)\s+(?:(?:signed|unsigned)\s+)?(?:(\[[^\]]+\])\s+)?([^;]+);",
     re.I,
@@ -44,10 +51,9 @@ _packed_width = range_bits
 def _interface_signal_widths(sv: str) -> Dict[str, int]:
     """logic/wire widths declared inside interface…endinterface blocks."""
     widths: Dict[str, int] = {}
-    for im in re.finditer(r"\binterface\s+\w+\b[\s\S]*?\bendinterface\b", sv or "", re.I):
-        block = im.group(0)
-        block = re.sub(r"\bmodport\b[\s\S]*?;", "", block, flags=re.I)
-        block = re.sub(r"\bclocking\b[\s\S]*?\bendclocking\b", "", block, flags=re.I)
+    for block in _INTERFACE.findall(sv or ""):
+        block = _MODPORT.sub("", block)
+        block = _CLOCKING.sub("", block)
         for line in block.splitlines():
             if re.search(r"\b(?:interface|endinterface)\b", line, re.I):
                 continue
@@ -163,8 +169,8 @@ def lint_uvm_tb(
                 issues.append("uvm_missing_object_utils")
 
         # TLM .connect only belongs in connect_phase (not build_phase)
-        for o, c in iter_blocks(sv, _BUILD_PHASE_OPEN, _ENDFUNCTION):
-            if re.search(r"\.\s*connect\s*\(", sv[o.end() : c.start()]):
+        for bp_body in _BUILD_PHASE.bodies(sv):
+            if re.search(r"\.\s*connect\s*\(", bp_body):
                 issues.append("uvm_connect_in_build")
                 break
 
@@ -201,12 +207,8 @@ def lint_uvm_tb(
         ):
             issues.append("uvm_monitor_is_subscriber")
 
-        for mm in re.finditer(
-            rf"\bclass\s+{ident_with('monitor')}\s+extends\s+uvm_monitor\b([\s\S]*?)\bendclass\b",
-            sv,
-            re.I,
-        ):
-            mbody = re.sub(r"//[^\n]*", "", mm.group(1))
+        for mon_body in _MONITOR_CLASS.bodies(sv):
+            mbody = re.sub(r"//[^\n]*", "", mon_body)
             if re.search(r"\bvif\s*\.\s*\w+\s*=", mbody):
                 issues.append("uvm_monitor_drives")
                 break
@@ -227,8 +229,8 @@ def lint_uvm_tb(
             issues.append("uvm_generic_seq_new")
 
         # Scoreboard write() is a function — time controls are a Pure SV run() leak
-        for o, c in iter_blocks(sv, _WRITE_OPEN, _ENDFUNCTION_ANY):
-            wbody = re.sub(r"//[^\n]*", "", sv[o.end() : c.start()])
+        for write_body in _WRITE.bodies(sv):
+            wbody = re.sub(r"//[^\n]*", "", write_body)
             wbody = sub_block_comments(wbody, lambda _c: "")
             if re.search(
                 r"@\s*\(?\s*(?:posedge|negedge)|(?<![\w`])#\s*\d+",
@@ -239,12 +241,8 @@ def lint_uvm_tb(
                 break
 
         # Env fork of generator threads is Pure SV concurrency leaking into UVM
-        for em in re.finditer(
-            r"\bclass\s+\w+\s+extends\s+uvm_env\b([\s\S]*?)\bendclass\b",
-            sv,
-            re.I,
-        ):
-            if re.search(r"task\s+run_phase[\s\S]*?\bfork\b", em.group(1), re.I):
+        for env_body in _ENV_CLASS.bodies(sv):
+            if _RUN_PHASE_FORK.search(env_body):
                 issues.append("uvm_env_fork_generator")
                 break
 
@@ -272,9 +270,9 @@ def lint_uvm_tb(
                 ):
                     issues.append("uvm_missing_analysis_imp")
             # Empty / placeholder golden — not a real checker
-            write_m = next(iter_blocks(sb_body, _VOID_WRITE_OPEN, _ENDFUNCTION), None)
+            write_m = _VOID_WRITE.search(sb_body)
             if write_m:
-                wbody = sb_body[write_m[0].end() : write_m[1].start()]
+                wbody = write_m.body
                 placeholder = bool(
                     re.search(
                         r"predict/check goes here|Independent predict",
@@ -545,12 +543,7 @@ def repair_uvm_tb(
     if "uvm_missing_dut_instance" in issues or "uvm_missing_run_test" in issues:
         top = render_uvm_top_only(mod)
         # Drop existing module…endmodule blocks
-        stripped = re.sub(
-            r"\bmodule\b[\s\S]*?\bendmodule\b",
-            "",
-            body,
-            flags=re.I,
-        ).rstrip()
+        stripped = _MODULE.sub("", body).rstrip()
         # LLM often truncates mid-top (`module foo` with no endmodule) — drop that stub
         stripped = re.sub(
             r"\bmodule\b[\s\S]*$",

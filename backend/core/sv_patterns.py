@@ -6,7 +6,7 @@ identifier wildcards are bounded and multi-line searches use plain scans.
 from __future__ import annotations
 
 import re
-from typing import Callable, Iterator, List, Optional, Tuple
+from typing import Callable, Iterator, List, Optional, Tuple, Union
 
 IDENT_MAX = 64
 
@@ -20,9 +20,78 @@ def ident_with(part: str) -> str:
     return rf"\w{{0,{IDENT_MAX}}}?{part}\w{{0,{IDENT_MAX}}}"
 
 
-SCOREBOARD_CLASS = re.compile(
-    rf"\bclass\s+{ident_with('scoreboard')}\b[\s\S]*?\bendclass\b", re.I
-)
+class BlockMatch:
+    """One `opener … closer` match; `group(0)`, `start()`, `end()` as in `re.Match`."""
+
+    __slots__ = ("string", "open", "close")
+
+    def __init__(self, string: str, open_m: re.Match, close_m: re.Match):
+        self.string, self.open, self.close = string, open_m, close_m
+
+    def start(self) -> int:
+        return self.open.start()
+
+    def end(self) -> int:
+        return self.close.end()
+
+    def group(self, idx: int = 0) -> str:
+        if idx:
+            raise IndexError("BlockMatch has only group 0; use .open / .body / .close")
+        return self.string[self.start() : self.end()]
+
+    @property
+    def body(self) -> str:
+        """Text between opener and closer — the regex's lazy `([\\s\\S]*?)`."""
+        return self.string[self.open.end() : self.close.start()]
+
+
+class Block:
+    """`opener[\\s\\S]*?closer` with the `re.Pattern` methods the linters use.
+
+    The combined regex rescans to EOF from every opener once no closer follows,
+    which is quadratic on a file of unclosed `class`/`function`/`module` lines.
+    Here the first such opener ends the scan: no later opener can match either.
+    """
+
+    def __init__(self, opener: str, closer: str, flags: int = 0):
+        self.opener = re.compile(opener, flags)
+        self.closer = re.compile(closer, flags)
+
+    def finditer(self, text: str) -> Iterator[BlockMatch]:
+        i = 0
+        while True:
+            o = self.opener.search(text, i)
+            if not o:
+                return
+            c = self.closer.search(text, o.end())
+            if not c:
+                return
+            yield BlockMatch(text, o, c)
+            i = c.end()
+
+    def search(self, text: str) -> Optional[BlockMatch]:
+        return next(self.finditer(text), None)
+
+    def findall(self, text: str) -> List[str]:
+        return [m.group(0) for m in self.finditer(text)]
+
+    def bodies(self, text: str) -> List[str]:
+        """`findall` of the regex with the body as its only group."""
+        return [m.body for m in self.finditer(text)]
+
+    def sub(self, repl: Union[str, Callable[[BlockMatch], str]], text: str) -> str:
+        """`re.sub`; a string `repl` is inserted literally (no backreferences)."""
+        out: List[str] = []
+        i = 0
+        for m in self.finditer(text):
+            out.append(text[i : m.start()])
+            out.append(repl(m) if callable(repl) else repl)
+            i = m.end()
+        out.append(text[i:])
+        return "".join(out)
+
+
+SCOREBOARD_CLASS = Block(rf"\bclass\s+{ident_with('scoreboard')}\b", r"\bendclass\b", re.I)
 
 # Expected value derived from a DUT output (`expected = count + 1`). The lookahead
 # keeps self-increment goldens (`expected_count = expected_count + 1`) legal.
@@ -31,43 +100,6 @@ CIRCULAR_GOLDEN = re.compile(
     rf"(?!(?:exp|expected|golden)){ident_with('(?:count|q|data_out|rd_data)')}\s*\+",
     re.I,
 )
-
-def iter_blocks(
-    text: str, opener: re.Pattern, closer: re.Pattern
-) -> Iterator[Tuple[re.Match, re.Match]]:
-    """(open, close) for each `re.finditer(opener + r"[\\s\\S]*?" + closer)` match.
-
-    The combined regex rescans to EOF from every opener once no closer follows;
-    here the first such opener ends the scan, since no later one can match.
-    """
-    i = 0
-    while True:
-        o = opener.search(text, i)
-        if not o:
-            return
-        c = closer.search(text, o.end())
-        if not c:
-            return
-        yield o, c
-        i = c.end()
-
-
-def sub_blocks(
-    text: str,
-    opener: re.Pattern,
-    closer: re.Pattern,
-    repl: Callable[[re.Match, str, re.Match], str],
-) -> str:
-    """`re.sub` form of `iter_blocks`; `repl(open, body, close)` gives the replacement."""
-    out: List[str] = []
-    i = 0
-    for o, c in iter_blocks(text, opener, closer):
-        out.append(text[i : o.start()])
-        out.append(repl(o, text[o.end() : c.start()], c))
-        i = c.end()
-    out.append(text[i:])
-    return "".join(out)
-
 
 _INITIAL_BEGIN = re.compile(r"initial\s+begin", re.I)
 _FOR_OPEN = re.compile(r"for\s*\(", re.I)

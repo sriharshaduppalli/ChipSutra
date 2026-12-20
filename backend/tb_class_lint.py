@@ -10,7 +10,7 @@ import re
 from typing import List, Optional, Sequence, Tuple
 
 from core.sv_patterns import SCOREBOARD_CLASS as _SCOREBOARD_CLASS
-from core.sv_patterns import ident_with, initial_prologue, sub_blocks
+from core.sv_patterns import Block, BlockMatch, ident_with, initial_prologue
 from tb_lint import (
     _GOOD_CLOCK,
     _HAS_DUMP,
@@ -50,11 +50,14 @@ def _width_for(name: str, port_specs: Optional[Sequence[dict]] = None) -> str:
     return _WIDTH_HINT.get(name.lower(), "")
 
 
+_CLASS_BLOCK = Block(r"\bclass\b", r"\bendclass\b", re.I)
+_SB_CLASS_DECL = Block(rf"class\s+{ident_with('scoreboard')}\s*;", r"\bendclass\b", re.I)
+_CHECK_ENDTASK = Block(r"function\s+bit\s+check\b", r"\bendtask\b", re.I)
+_DUT_CONN = Block(r"\bdut\s*\(", r"\)\s*;", re.I)
+
+
 def _strip_classes(sv: str) -> str:
-    return re.sub(r"\bclass\b[\s\S]*?\bendclass\b", "\n", sv, flags=re.I)
-
-
-_CLASS_BLOCK = re.compile(r"\bclass\b[\s\S]*?\bendclass\b", re.I)
+    return _CLASS_BLOCK.sub("\n", sv)
 _PARAM_DECL = re.compile(
     r"\b(?:parameter|localparam)\s+(?:int\s+|integer\s+)?(\w+)\s*=\s*([^,;\)\n]+)",
     re.I,
@@ -637,35 +640,25 @@ def _layered_syntax_broken(body: str) -> bool:
     return False
 
 
-_TASK_OPEN = re.compile(r"task\b", re.I)
-_FUNCTION_OPEN = re.compile(r"function\b(?!\s+void\s+connect)", re.I)
-_ENDTASK = re.compile(r"\bendtask\b", re.I)
-_ENDFUNCTION = re.compile(r"\bendfunction\b", re.I)
+_TASK_ENDFUNCTION = Block(r"task\b", r"\bendfunction\b", re.I)
+_FUNCTION_ENDTASK = Block(r"function\b(?!\s+void\s+connect)", r"\bendtask\b", re.I)
+_C_NEW = Block(r"function\s+(new)\s*\(([^()]*)\)\s*\{", r"\}", re.I)
+_C_VOID = Block(r"function\s+void\s+(\w+)\s*\(([^()]*)\)\s*\{", r"\}", re.I)
 
 
-_C_NEW_OPEN = re.compile(r"function\s+(new)\s*\(([^()]*)\)\s*\{", re.I)
-_C_VOID_OPEN = re.compile(r"function\s+void\s+(\w+)\s*\(([^()]*)\)\s*\{", re.I)
-_C_CLOSE = re.compile(r"\}")
-
-
-def _swap_ender(body: str, opener: re.Pattern, ender: re.Pattern, new_ender: str) -> str:
-    """`re.sub(rf"({opener}[\\s\\S]*?){ender}", rf"\\1{new_ender}", body)`, linear."""
-    return sub_blocks(body, opener, ender, lambda o, mid, _e: o.group(0) + mid + new_ender)
+def _swap_ender(body: str, block: Block, new_ender: str) -> str:
+    """Replace the closer of each block with `new_ender`."""
+    return block.sub(lambda m: m.string[m.start() : m.close.start()] + new_ender, body)
 
 
 def _braces_to_endfunction(body: str) -> str:
     """C-style `function new(...) { ... }` / `function void f(...) { ... }` → SV."""
-    body = sub_blocks(
-        body,
-        _C_NEW_OPEN,
-        _C_CLOSE,
-        lambda o, mid, _c: f"function {o.group(1)}({o.group(2)});\n{mid}\nendfunction",
+    body = _C_NEW.sub(
+        lambda m: f"function {m.open.group(1)}({m.open.group(2)});\n{m.body}\nendfunction", body
     )
-    return sub_blocks(
+    return _C_VOID.sub(
+        lambda m: f"function void {m.open.group(1)}({m.open.group(2)});\n{m.body}\nendfunction",
         body,
-        _C_VOID_OPEN,
-        _C_CLOSE,
-        lambda o, mid, _c: f"function void {o.group(1)}({o.group(2)});\n{mid}\nendfunction",
     )
 
 
@@ -675,8 +668,8 @@ def repair_layered_sv_syntax(body: str) -> str:
         return body
 
     # task … endfunction → endtask (and function … endtask → endfunction)
-    body = _swap_ender(body, _TASK_OPEN, _ENDFUNCTION, "endtask")
-    body = _swap_ender(body, _FUNCTION_OPEN, _ENDTASK, "endfunction")
+    body = _swap_ender(body, _TASK_ENDFUNCTION, "endtask")
+    body = _swap_ender(body, _FUNCTION_ENDTASK, "endfunction")
 
     body = _braces_to_endfunction(body)
 
@@ -715,9 +708,7 @@ def repair_layered_sv_syntax(body: str) -> str:
     if re.search(r"\bsb\.connect\s*\(", body, re.I) and not re.search(
         r"function\s+void\s+connect\s*\(", body, re.I
     ):
-        m_sb = re.search(
-            rf"(class\s+{ident_with('scoreboard')}\s*;[\s\S]*?)(\bendclass\b)", body, re.I
-        )
+        m_sb = _SB_CLASS_DECL.search(body)
         if m_sb:
             inject = (
                 "\n  function void connect(mailbox #(counter_rtl_txn) d2s, "
@@ -727,7 +718,7 @@ def repair_layered_sv_syntax(body: str) -> str:
             )
             # Prefer DUT-agnostic types from existing mailbox decls in the class
             mboxes = re.findall(
-                r"mailbox\s*#\s*\(\s*(\w+)\s*\)\s*(\w+)\s*;", m_sb.group(1), re.I
+                r"mailbox\s*#\s*\(\s*(\w+)\s*\)\s*(\w+)\s*;", m_sb.open.group(0) + m_sb.body, re.I
             )
             if len(mboxes) >= 2:
                 t0, n0 = mboxes[0]
@@ -738,7 +729,8 @@ def repair_layered_sv_syntax(body: str) -> str:
                     f"    {n0} = d2s; {n1} = m2s;\n"
                     "  endfunction\n"
                 )
-            body = body[: m_sb.start(2)] + inject + body[m_sb.start(2) :]
+            at = m_sb.close.start()
+            body = body[:at] + inject + body[at:]
 
     # Class instantiated like a module: counter_rtl_test t(vif);
     body = re.sub(
@@ -833,7 +825,7 @@ def repair_class_sv_tb(
             pass
 
     body = re.sub(r"\btask\s+(check)\s*\(", r"function bit \1(", body, flags=re.I)
-    m = re.search(r"function\s+bit\s+check\b[\s\S]*?\bendtask\b", body, re.I)
+    m = _CHECK_ENDTASK.search(body)
     if m:
         chunk = re.sub(r"\bendtask\b", "endfunction", m.group(0), count=1, flags=re.I)
         body = body[: m.start()] + chunk + body[m.end() :]
@@ -933,7 +925,7 @@ def repair_class_sv_tb(
 
     if not _GOOD_CLOCK.search(body) and re.search(rf"\b{re.escape(clk_name)}\b", body):
         insert_at = None
-        for m in re.finditer(r"\bdut\s*\([\s\S]*?\)\s*;", body, re.I):
+        for m in _DUT_CONN.finditer(body):
             insert_at = m.end()
         if insert_at is None:
             m_mod = re.search(r"\bmodule\s+\w+\s*;", body, re.I)
@@ -1093,7 +1085,7 @@ def inject_scoreboard_expected(
 ) -> str:
     """Declare `expected` inside scoreboard when predict/check assigns it undeclared."""
 
-    def _fix(m: re.Match) -> str:
+    def _fix(m: BlockMatch) -> str:
         blk = m.group(0)
         if not re.search(r"(?<![\w.])expected\s*=", blk):
             return blk
