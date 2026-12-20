@@ -53,7 +53,7 @@ def repair_fcov(sv: str) -> str:
     if not _HAS_CG.search(body) or _PER_INSTANCE.search(body):
         return body
     return re.sub(
-        r"(covergroup\s+\w+\s*(?:\([^;]*\))?\s*(?:@\s*\([^;]*\))?\s*;)",
+        r"(covergroup\s+\w+(?:\s*\([^;]{0,400}\))?(?:\s*@\s*\([^;]{0,400}\))?\s*;)",
         r"\1\n    option.per_instance = 1;",
         body,
         count=1,

@@ -5,7 +5,7 @@ import re
 from typing import Any, Optional, overload
 
 _SV_LIT = re.compile(
-    r"^(?:\d+\s*')?\s*([sS]?)\s*([hHdDbBoO])\s*([0-9a-fA-F_xXzZ]+)$"
+    r"^(?:\d+\s*')?\s*(?:([sS])\s*)?([hHdDbBoO])\s*([0-9a-fA-F_xXzZ]+)$"
 )
 
 

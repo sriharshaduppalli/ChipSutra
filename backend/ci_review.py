@@ -14,13 +14,30 @@ from typing import Any, Dict, List, Optional, Tuple
 from debug_classify import classify_log
 
 _HDL_NAME = re.compile(r"^[ab]/(.+\.(?:v|sv|vh|svh))$", re.I)
-_FILE_HEADER = re.compile(r"^diff --git a/(.+) b/(.+)$", re.M)
+_FILE_HEADER = "diff --git a/"
+
+
+def _header_new_path(line: str) -> Optional[str]:
+    """B path of `diff --git a/A b/B`, split like `^diff --git a/(.+) b/(.+)$`.
+
+    Greedy A ends at the last ` b/` that leaves a non-empty B.
+    """
+    if not line.startswith(_FILE_HEADER):
+        return None
+    rest = line[len(_FILE_HEADER) :]
+    j = rest.rfind(" b/")
+    if j == len(rest) - 3:
+        j = rest.rfind(" b/", 0, j)
+    return rest[j + 3 :] if j >= 1 else None
 
 
 def list_changed_hdl(diff: str) -> List[str]:
     names: List[str] = []
-    for m in _FILE_HEADER.finditer(diff or ""):
-        name = (m.group(2) or "").replace("\\", "/")
+    for line in (diff or "").splitlines():
+        name = _header_new_path(line)
+        if name is None:
+            continue
+        name = name.replace("\\", "/")
         low = name.lower()
         if low.endswith((".v", ".sv", ".vh", ".svh")) and name not in names:
             names.append(name)
@@ -38,11 +55,9 @@ def reconstruct_added(diff: str) -> List[Tuple[str, str]]:
                 files.append((current, "\n".join(buf) + "\n"))
             current = None
             buf = []
-            m = _FILE_HEADER.search(line)
-            if m:
-                name = m.group(2)
-                if name.lower().endswith((".v", ".sv", ".vh", ".svh")):
-                    current = name
+            name = _header_new_path(line)
+            if name and name.lower().endswith((".v", ".sv", ".vh", ".svh")):
+                current = name
             continue
         if current is None:
             continue

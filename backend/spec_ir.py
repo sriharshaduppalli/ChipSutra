@@ -14,13 +14,14 @@ _PORT_LINE = re.compile(
     r"(?:(\[[^\]]+\])\s+)?"
     r"([A-Za-z_]\w*)",
 )
+# Line-leading `[^\S\n]*` (not `\s*`): `^\s*` under re.M rescans every blank-line run.
 _PORT_KV = re.compile(
-    r"(?im)^\s*(?:[-*]\s+)?([A-Za-z_]\w*)\s*[:—-]\s*(input|output|inout|clock|reset)\b"
-    r"(?:\s*,?\s*(\[[^\]]+\]|\d+\s*-?\s*bit))?",
+    r"(?im)^[^\S\n]*(?:[-*]\s+)?([A-Za-z_]\w*)\s*[:—-]\s*(input|output|inout|clock|reset)\b"
+    r"(?:\s*(?:,\s*)?(\[[^\]]+\]|\d+\s*(?:-\s*)?bit))?",
 )
 # Markdown / ASCII table row: | name | input | 8-bit | ...   (also "in"/"out")
 _PORT_TABLE = re.compile(
-    r"(?im)^\s*\|?\s*`?([A-Za-z_]\w*)`?\s*\|\s*(input|output|inout|in|out|clock|reset)\s*\|\s*([^|\n]*)",
+    r"(?im)^[^\S\n]*(?:\|[^\S\n]*)?`?([A-Za-z_]\w*)`?\s*\|\s*(input|output|inout|in|out|clock|reset)\s*\|\s*([^|\n]*)",
 )
 _DIR_NORM = {"in": "input", "out": "output", "clock": "input", "reset": "input"}
 # English that follows "input"/"output" in prose without naming a pin.
@@ -34,8 +35,9 @@ _PROSE_STOP = {
     "buffer", "buffers", "stream", "streams", "channel", "channels", "section", "table",
 }
 _REQ = re.compile(
-    r"(?im)^\s*(?:(?:REQ[-_]?|R)(\d+)[.:)]\s+|(\d+)[.)]\s+|[-*]\s+(?:The DUT |DUT shall |shall |must ))"
-    r"(.+)$",
+    r"(?im)^[^\S\n]*(?:(?:REQ[-_]?|R)(\d+)[.:)]\s+|(\d+)[.)]\s+"
+    r"|[-*]\s+(?:The DUT |DUT shall |shall |must )[^\S\n]*)"
+    r"(\S.*)$",
 )
 _CLK_NAME = re.compile(r"\b(clk|clock|aclk|pclk|hclk|sclk)\b", re.I)
 _RST_NAME = re.compile(r"\b(rst_n|rstn|reset_n|aresetn|presetn|hresetn|rst|reset)\b", re.I)
@@ -105,7 +107,7 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
 
     for m in _REQ.finditer(blob):
         _add_req(m.group(1) or m.group(2) or str(len(reqs) + 1), m.group(3) or "")
-    for m in re.finditer(r"\bREQ[-_]?(\d+)\s*[:.)]\s*(.+?)(?:\.|$)", blob, re.I):
+    for m in re.finditer(r"\bREQ[-_]?(\d+)\s*[:.)]\s*(\S.*?)(?:\.|$)", blob, re.I):
         _add_req(m.group(1), m.group(2) or "")
 
     clocks = sorted(

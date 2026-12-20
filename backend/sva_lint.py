@@ -13,7 +13,7 @@ _NAMED_PROPERTY = re.compile(r"\bproperty\s+p_\w+", re.I)
 _LABELED_ASSERT = re.compile(r"\b\w+\s*:\s*(?:assert|cover|assume)\s+property\b", re.I)
 _BARE_ASSERT_PROP = re.compile(r"(?<![:\w])assert\s+property\s*\(", re.I)
 _FAIL_AB = re.compile(r"assert\s+property\s*\([^;]{0,400}\)\s*else\b", re.I | re.S)
-_TAUTOLOGY = re.compile(r"\|[=-]>\s*\(?\s*1(?:'b1)?\s*\)?", re.I)
+_TAUTOLOGY = re.compile(r"\|[=-]>\s*(?:\(\s*)?1(?:'b1)?", re.I)
 _CONC_IN_FF = re.compile(r"always_ff\b[\s\S]{0,240}assert\s+property\b", re.I)
 
 

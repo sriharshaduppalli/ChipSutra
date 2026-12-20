@@ -4,7 +4,8 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from core.sv import port_bits, range_bits
+from core.sv import port_bits, range_bits, sub_block_comments
+from core.sv_patterns import SCOREBOARD_CLASS, Block, ident_with
 
 _FAKE_PUT = re.compile(r"\.\s*put\s*\(", re.I)
 _FAKE_CONFIGURE_VIF = re.compile(r"\.\s*configure\s*\(\s*vif\s*\)", re.I)
@@ -26,10 +27,18 @@ _UVM_OBJECT_BASES = re.compile(
     r"uvm_(?:object|sequence_item|sequence)\b",
     re.I,
 )
-_BUILD_PHASE = re.compile(
-    r"function\s+void\s+build_phase\s*\([^)]*\)\s*;([\s\S]*?)\bendfunction\b",
-    re.I,
+_BUILD_PHASE = Block(r"function\s+void\s+build_phase\s*\([^()]*\)\s*;", r"\bendfunction\b", re.I)
+_WRITE = Block(r"function\s+(?:void\s+)?write\s*\([^()]*\)\s*;", r"endfunction", re.I)
+_VOID_WRITE = Block(r"function\s+void\s+write\s*\([^()]*\)\s*;", r"\bendfunction\b", re.I)
+_INTERFACE = Block(r"\binterface\s+\w+\b", r"\bendinterface\b", re.I)
+_MODPORT = Block(r"\bmodport\b", r";", re.I)
+_CLOCKING = Block(r"\bclocking\b", r"\bendclocking\b", re.I)
+_MONITOR_CLASS = Block(
+    rf"\bclass\s+{ident_with('monitor')}\s+extends\s+uvm_monitor\b", r"\bendclass\b", re.I
 )
+_ENV_CLASS = Block(r"\bclass\s+\w+\s+extends\s+uvm_env\b", r"\bendclass\b", re.I)
+_RUN_PHASE_FORK = Block(r"task\s+run_phase", r"\bfork\b", re.I)
+_MODULE = Block(r"\bmodule\b", r"\bendmodule\b", re.I)
 _IF_LOGIC_DECL = re.compile(
     r"\b(?:logic|wire|bit|reg)\s+(?:(?:signed|unsigned)\s+)?(?:(\[[^\]]+\])\s+)?([^;]+);",
     re.I,
@@ -42,10 +51,9 @@ _packed_width = range_bits
 def _interface_signal_widths(sv: str) -> Dict[str, int]:
     """logic/wire widths declared inside interface…endinterface blocks."""
     widths: Dict[str, int] = {}
-    for im in re.finditer(r"\binterface\s+\w+\b[\s\S]*?\bendinterface\b", sv or "", re.I):
-        block = im.group(0)
-        block = re.sub(r"\bmodport\b[\s\S]*?;", "", block, flags=re.I)
-        block = re.sub(r"\bclocking\b[\s\S]*?\bendclocking\b", "", block, flags=re.I)
+    for block in _INTERFACE.findall(sv or ""):
+        block = _MODPORT.sub("", block)
+        block = _CLOCKING.sub("", block)
         for line in block.splitlines():
             if re.search(r"\b(?:interface|endinterface)\b", line, re.I):
                 continue
@@ -161,8 +169,8 @@ def lint_uvm_tb(
                 issues.append("uvm_missing_object_utils")
 
         # TLM .connect only belongs in connect_phase (not build_phase)
-        for m in _BUILD_PHASE.finditer(sv):
-            if re.search(r"\.\s*connect\s*\(", m.group(1)):
+        for bp_body in _BUILD_PHASE.bodies(sv):
+            if re.search(r"\.\s*connect\s*\(", bp_body):
                 issues.append("uvm_connect_in_build")
                 break
 
@@ -186,7 +194,7 @@ def lint_uvm_tb(
 
         # Driver seq_item_port must connect to sequencer, not monitor/SB
         if re.search(
-            r"seq_item_port\s*\.\s*connect\s*\([^)]*"
+            r"seq_item_port\s*\.\s*connect\s*\([^()]*"
             r"(?:monitor|analysis_export|scoreboard)",
             sv,
             re.I,
@@ -195,16 +203,12 @@ def lint_uvm_tb(
 
         # Monitor is a producer (uvm_monitor + analysis_port), not uvm_subscriber
         if re.search(
-            r"\bclass\s+\w*monitor\w*\s+extends\s+uvm_subscriber\b", sv, re.I
+            rf"\bclass\s+{ident_with('monitor')}\s+extends\s+uvm_subscriber\b", sv, re.I
         ):
             issues.append("uvm_monitor_is_subscriber")
 
-        for mm in re.finditer(
-            r"\bclass\s+\w*monitor\w*\s+extends\s+uvm_monitor\b([\s\S]*?)\bendclass\b",
-            sv,
-            re.I,
-        ):
-            mbody = re.sub(r"//[^\n]*", "", mm.group(1))
+        for mon_body in _MONITOR_CLASS.bodies(sv):
+            mbody = re.sub(r"//[^\n]*", "", mon_body)
             if re.search(r"\bvif\s*\.\s*\w+\s*=", mbody):
                 issues.append("uvm_monitor_drives")
                 break
@@ -225,13 +229,9 @@ def lint_uvm_tb(
             issues.append("uvm_generic_seq_new")
 
         # Scoreboard write() is a function — time controls are a Pure SV run() leak
-        for wm in re.finditer(
-            r"function\s+(?:void\s+)?write\s*\([^)]*\)\s*;([\s\S]*?)endfunction",
-            sv,
-            re.I,
-        ):
-            wbody = re.sub(r"//[^\n]*", "", wm.group(1))
-            wbody = re.sub(r"/\*[\s\S]*?\*/", "", wbody)
+        for write_body in _WRITE.bodies(sv):
+            wbody = re.sub(r"//[^\n]*", "", write_body)
+            wbody = sub_block_comments(wbody, lambda _c: "")
             if re.search(
                 r"@\s*\(?\s*(?:posedge|negedge)|(?<![\w`])#\s*\d+",
                 wbody,
@@ -241,25 +241,19 @@ def lint_uvm_tb(
                 break
 
         # Env fork of generator threads is Pure SV concurrency leaking into UVM
-        for em in re.finditer(
-            r"\bclass\s+\w+\s+extends\s+uvm_env\b([\s\S]*?)\bendclass\b",
-            sv,
-            re.I,
-        ):
-            if re.search(r"task\s+run_phase[\s\S]*?\bfork\b", em.group(1), re.I):
+        for env_body in _ENV_CLASS.bodies(sv):
+            if _RUN_PHASE_FORK.search(env_body):
                 issues.append("uvm_env_fork_generator")
                 break
 
         # Pure SV layered stack mixed into UVM (generator + mailboxes)
         if re.search(r"\bclass\s+\w*generator\b", sv, re.I) or re.search(
-            r"\bmailbox\s*(?:#\s*\([^)]*\))?\s*gen2drv\b", sv, re.I
+            r"\bmailbox(?:\s*#\s*\([^)]*\))?\s*gen2drv\b", sv, re.I
         ):
             issues.append("uvm_mixed_pure_sv")
 
         # Scoreboard sink: analysis_port.get / seq_item_port.get is wrong
-        sb = re.search(
-            r"\bclass\s+\w*scoreboard\w*\b[\s\S]*?\bendclass\b", sv, re.I
-        )
+        sb = SCOREBOARD_CLASS.search(sv)
         if sb:
             sb_body = sb.group(0)
             if re.search(r"\bseq_item_port\s*\.\s*get\s*\(", sb_body, re.I):
@@ -276,13 +270,9 @@ def lint_uvm_tb(
                 ):
                     issues.append("uvm_missing_analysis_imp")
             # Empty / placeholder golden — not a real checker
-            write_m = re.search(
-                r"function\s+void\s+write\s*\([^)]*\)\s*;([\s\S]*?)\bendfunction\b",
-                sb_body,
-                re.I,
-            )
+            write_m = _VOID_WRITE.search(sb_body)
             if write_m:
-                wbody = write_m.group(1)
+                wbody = write_m.body
                 placeholder = bool(
                     re.search(
                         r"predict/check goes here|Independent predict",
@@ -313,8 +303,8 @@ def lint_uvm_tb(
 
         # Top must instantiate DUT (named port map; allow parameters)
         has_dut = bool(
-            re.search(r"\b\w+\s*(?:#\s*\([^;]*\))?\s+\w+\s*\(\s*\.", sv, re.S)
-            or re.search(r"\bdut\s*(?:#\s*\([^;]*\))?\s*\(", sv, re.I | re.S)
+            re.search(r"\b\w+(?:\s*#\s*\([^;]*\))?\s+\w+\s*\(\s*\.", sv, re.S)
+            or re.search(r"\bdut(?:\s*#\s*\([^;]*\))?\s*\(", sv, re.I | re.S)
         )
         if re.search(r"\bmodule\b", sv, re.I) and not has_dut:
             issues.append("uvm_missing_dut_instance")
@@ -553,12 +543,7 @@ def repair_uvm_tb(
     if "uvm_missing_dut_instance" in issues or "uvm_missing_run_test" in issues:
         top = render_uvm_top_only(mod)
         # Drop existing module…endmodule blocks
-        stripped = re.sub(
-            r"\bmodule\b[\s\S]*?\bendmodule\b",
-            "",
-            body,
-            flags=re.I,
-        ).rstrip()
+        stripped = _MODULE.sub("", body).rstrip()
         # LLM often truncates mid-top (`module foo` with no endmodule) — drop that stub
         stripped = re.sub(
             r"\bmodule\b[\s\S]*$",
@@ -567,11 +552,9 @@ def repair_uvm_tb(
             flags=re.I,
         ).rstrip()
         # Drop stale hint blocks
-        stripped = re.sub(
-            r"\n*// CHIP_SUTRA_UVM_HINTS[\s\S]*$",
-            "",
-            stripped,
-        ).rstrip()
+        cut = stripped.find("// CHIP_SUTRA_UVM_HINTS")
+        if cut >= 0:
+            stripped = stripped[:cut].rstrip()
         body = stripped + "\n\n" + top
 
     # Light TLM comment if SB still wrong but hierarchy kept

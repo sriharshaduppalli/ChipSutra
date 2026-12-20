@@ -10,6 +10,7 @@ import math
 import re
 from typing import Dict, List, Optional, Tuple
 
+from core.sv import sub_block_comments
 
 _DIRECTION = r"(?:input|output|inout)"
 _NETTYPE = r"(?:wire|reg|logic|bit|integer|int|signed|unsigned|tri|wand|wor)"
@@ -22,10 +23,73 @@ _ANSI_DECL = re.compile(
     rf"(.+?)\s*$",
     re.IGNORECASE,
 )
-_MODULE_HDR = re.compile(
-    r"\bmodule\s+(\w+)\s*(?:#\s*\(([^;]*?)\))?\s*\((.*?)\);",
-    re.IGNORECASE | re.DOTALL,
-)
+_MODULE_NAME = re.compile(r"\bmodule\s+(\w+)", re.IGNORECASE)
+
+
+def _skip_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i].isspace():
+        i += 1
+    return i
+
+
+def _param_close(text: str, p0: int) -> Optional[Tuple[int, int]]:
+    """(`)` index, port-list start) for the first `)\\s*(` after p0 with no `;` between."""
+    semi = text.find(";", p0)
+    limit = semi if semi >= 0 else len(text)
+    i = p0
+    while True:
+        k = text.find(")", i, limit)
+        if k < 0:
+            return None
+        t = _skip_ws(text, k + 1)
+        if text.startswith("(", t):
+            return k, t + 1
+        i = k + 1
+
+
+def _module_headers(text: str):
+    """(name, params | None, ports, end) per match of
+    `\\bmodule\\s+(\\w+)(?:\\s*#\\s*\\(([^;]*?)\\))?\\s*\\((.*?)\\);` (I, S) — linear.
+
+    The regex rescans to EOF from every `module` and every `) (` candidate
+    once no `);` follows; no later header can match then, so the scan stops.
+    """
+    pos = 0
+    # [lo, hi) of param starts known to yield `memo`, so nested headers reuse one scan.
+    lo = hi = -1
+    memo: Optional[Tuple[int, int]] = None
+    while True:
+        m = _MODULE_NAME.search(text, pos)
+        if not m:
+            return
+        params: Optional[str] = None
+        t = _skip_ws(text, m.end())
+        if text.startswith("#", t):
+            t = _skip_ws(text, t + 1)
+            if not text.startswith("(", t):
+                pos = m.start() + 1
+                continue
+            p0 = t + 1
+            if not lo <= p0 < hi:
+                memo = _param_close(text, p0)
+                semi = text.find(";", p0)
+                lo, hi = p0, memo[0] + 1 if memo else (semi if semi >= 0 else len(text))
+            if memo is None:
+                pos = m.start() + 1
+                continue
+            params, q = text[p0 : memo[0]], memo[1]
+        elif text.startswith("(", t):
+            q = t + 1
+        else:
+            pos = m.start() + 1
+            continue
+        e = text.find(");", q)
+        if e < 0:
+            return
+        pos = e + 2
+        yield m.group(1), params, text[q:e], pos
+
+
 # Non-ANSI: module m(a,b); input a; output [7:0] b;
 _LEGACY_PORT = re.compile(
     rf"^\s*({_DIRECTION})\s+"
@@ -79,9 +143,8 @@ def extract_typedefs(text: str) -> Dict[str, Tuple[str, int]]:
 
 def _clean_port_list(body: str) -> str:
     # Strip // and /* */ comments roughly
-    body = re.sub(r"/\*.*?\*/", " ", body, flags=re.DOTALL)
-    body = re.sub(r"//.*?$", " ", body, flags=re.MULTILINE)
-    return body
+    body = sub_block_comments(body, lambda c: " ")
+    return re.sub(r"//[^\n]*", " ", body)
 
 
 def _clog2(n: int) -> int:
@@ -188,10 +251,8 @@ def extract_modules(rtl: str) -> List[dict]:
     text = _clean_port_list(rtl)
     typedefs = extract_typedefs(text)
     modules: List[dict] = []
-    for m in _MODULE_HDR.finditer(text):
-        name = m.group(1)
-        param_body = m.group(2) or ""
-        port_body = m.group(3) or ""
+    for name, param_body, port_body, hdr_end in _module_headers(text):
+        param_body = param_body or ""
         params = extract_parameters(param_body)
         ports: List[dict] = []
         interface_ports: List[str] = []
@@ -264,7 +325,7 @@ def extract_modules(rtl: str) -> List[dict]:
         if not ports:
             # Non-ANSI: names in header, decls after
             header_names = [n.strip() for n in port_body.split(",") if n.strip() and re.match(r"^\w+$", n.strip())]
-            after = text[m.end() : m.end() + 4000]
+            after = text[hdr_end : hdr_end + 4000]
             for pm in _LEGACY_PORT.finditer(after):
                 raw_w = (pm.group(3) or "").strip()
                 width, bits = resolve_width_expr(raw_w, params)
@@ -301,7 +362,7 @@ _VHDL_ENTITY = re.compile(r"\bentity\s+\w+\s+is\b", re.IGNORECASE)
 
 
 def looks_like_vhdl(text: str) -> bool:
-    return bool(_VHDL_ENTITY.search(text or "")) and not _MODULE_HDR.search(_clean_port_list(text or ""))
+    return bool(_VHDL_ENTITY.search(text or "")) and next(_module_headers(_clean_port_list(text or "")), None) is None
 
 
 def format_port_context(modules: List[dict], *, max_modules: int = 5) -> str:

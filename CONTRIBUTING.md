@@ -40,7 +40,8 @@ sent back in review.
 | Need | Use |
 |---|---|
 | SV identifier, file basename | `core.names`: `sv_ident`, `safe_basename`, `safe_source_name` |
-| Port widths, names, declarations, comment stripping | `core.sv`: `width_bits`, `port_bits`, `sv_type`, `sv_field`, `raw_decl`, `port_names`, `module_port_names`, `strip_sv_comments` |
+| Port widths, names, declarations, comment stripping | `core.sv`: `width_bits`, `port_bits`, `sv_type`, `sv_field`, `raw_decl`, `port_names`, `module_port_names`, `strip_sv_comments`, `sub_block_comments` |
+| Lint patterns: scoreboard class, circular golden, identifier containing a word, reset prologue | `core.sv_patterns`: `SCOREBOARD_CLASS`, `CIRCULAR_GOLDEN`, `ident_with`, `initial_prologue`, `Block` (opener … closer with `finditer` / `search` / `findall` / `bodies` / `sub`) |
 | Tolerant int / SV literal parsing | `core.numbers.as_int` |
 | Layered Pure SV generator / test classes | `tb_sv_sections` |
 | Run an EDA tool from an API route | `server._ToolRun` (sandboxed, timeout, SSE log) inside `server._eda_stream` (compute slot) |
@@ -49,6 +50,24 @@ sent back in review.
 Emitter and linter output is pinned byte for byte by `backend/tests/test_render_snapshots.py`. A refactor
 must leave it green. If an output change is intended, regenerate with
 `CHIPSUTRA_UPDATE_SNAPSHOTS=1 python -m pytest tests/test_render_snapshots.py` and explain the change in the PR.
+
+### Regexes on user input
+
+Linters and parsers read user-supplied SV, specs, prompts and diffs, so every pattern must run in linear
+time. CodeQL (`py/redos`, `py/polynomial-redos`) checks this on every PR, and
+`backend/tests/test_regex_redos.py` times each linter on crafted inputs. Avoid these shapes:
+
+| Slow | Use instead |
+|---|---|
+| `\s*(?:x)?\s*` — two repeats that can match the same text | `(?:\s*x)?\s*` |
+| `\w*word\w*` | `core.sv_patterns.ident_with("word")` |
+| `^\s*` with `re.M` (spans blank lines) | `^[^\S\n]*` |
+| Unanchored leading `[ \t]*` or `\w+` | a bounded `[ \t]{0,64}`, or start the pattern at a literal |
+| `open[^)]*` | `[^()]*` or a bounded `{0,N}` window |
+| `open[\s\S]*?close` (rescans to EOF from every unclosed opener) | `core.sv_patterns.Block(opener, closer)` |
+
+When replacing a regex, add a case to `backend/tests/test_regex_equivalence.py` that compares the old
+pattern with the new code.
 
 ## Non-negotiable rules
 
