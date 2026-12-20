@@ -11,6 +11,8 @@ import re
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
+from core.errors import log_exception
+
 try:  # optional: vector/embedding reranking. Keyword retrieval works without it.
     import rag_vector
 except Exception:  # pragma: no cover - module absent or broken import
@@ -1088,7 +1090,11 @@ def rag_status() -> dict:
         try:
             vector = rag_vector.rag_vector_status()
         except Exception as e:
-            vector = {"enabled": False, "backend": "disabled", "note": f"rag_vector error: {e}"}
+            vector = {
+                "enabled": False,
+                "backend": "disabled",
+                "note": f"rag_vector error (log ref {log_exception(e, 'rag_vector status')})",
+            }
     return {
         "enabled": _enabled(),
         "knowledge_dir": str(root),

@@ -9,6 +9,8 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
+from core.errors import public_error
+
 from llm_provider import ollama_runtime_options
 
 logger = logging.getLogger("chipsutra.llm_router")
@@ -230,8 +232,7 @@ async def prewarm_ollama(model: Optional[str] = None) -> Dict[str, Any]:
                 _PREWARM_STATE["ok"] = True
                 logger.info("Ollama prewarm OK model=%s", tag)
     except Exception as e:
-        _PREWARM_STATE["error"] = str(e)[:240]
-        logger.warning("Ollama prewarm error: %s", _PREWARM_STATE["error"])
+        _PREWARM_STATE["error"] = public_error(e, "Ollama prewarm", log=logger)
     return dict(_PREWARM_STATE)
 
 

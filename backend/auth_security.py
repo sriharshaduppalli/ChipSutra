@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.errors import public_error
 from core.timeutil import now_iso
 
 logger = logging.getLogger("chipsutra.auth_security")
@@ -378,5 +379,4 @@ def send_transactional_email(
             smtp.send_message(msg)
         return {"sent": True, "transport": "smtp"}
     except Exception as exc:
-        logger.warning("SMTP send failed for %s: %s", to_email, exc)
-        return {"sent": False, "transport": "smtp", "reason": str(exc)[:200]}
+        return {"sent": False, "transport": "smtp", "reason": public_error(exc, "SMTP send", log=logger)}

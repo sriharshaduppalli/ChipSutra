@@ -38,6 +38,7 @@ class VerilatorAdapter:
         return verify_testbench(rtl, tb, tb_name=tb_name, mode="lint")
 
 
+from core.errors import public_error
 from core.names import safe_basename as _safe_name
 
 
@@ -74,7 +75,10 @@ class IcarusAdapter:
                     cmd + paths, capture_output=True, text=True, timeout=30, cwd=tmp
                 )
             except Exception as e:
-                return {"ok": False, "engine": self.name, "log": str(e)[:400], "note": note}
+                return {
+                    "ok": False, "engine": self.name,
+                    "log": public_error(e, f"{self.name} run"), "note": note,
+                }
             log = ((proc.stderr or "") + "\n" + (proc.stdout or ""))[-2000:]
             return {
                 "ok": proc.returncode == 0,

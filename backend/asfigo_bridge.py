@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.errors import public_error
+
 from asfigo_packs import pack_status
 
 _TOOLS = (
@@ -103,7 +105,10 @@ def run_tool(kind: str, sv: str, *, timeout: int = 20) -> Dict[str, Any]:
                 cwd=tmp,
             )
         except Exception as e:
-            return {"skipped": False, "ok": False, "engine": kind, "findings": [], "log": str(e)[:400]}
+            return {
+                "skipped": False, "ok": False, "engine": kind, "findings": [],
+                "log": public_error(e, f"{kind} lint"),
+            }
         log = ((proc.stderr or "") + "\n" + (proc.stdout or ""))[-4000:]
         findings = _parse_lines(log, kind)
         return {
