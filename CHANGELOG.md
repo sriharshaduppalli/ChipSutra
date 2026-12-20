@@ -14,7 +14,8 @@ All notable changes to ChipSutra are recorded here. Format follows
 ### Changed
 - No local machine paths in the repo. The counter smoke script uses the eval-suite DUT (or a
   path argument) instead of a file on a developer desktop, and the LoRA export and model card
-  record repo-relative paths. `check_secrets` and the shared CI secret scan (also used by
+  record repo-relative paths. `/api/learning/status` no longer returns the server's absolute
+  learning-store folder (`core.layout.shown_path`). `check_secrets` and the shared CI secret scan (also used by
   ChipSutra-VLSI-LLM) now reject absolute home-folder paths (`C:\\Users\\<name>`, `/home/<name>`,
   `/Users/<name>`); placeholders such as `YOURUSER` stay allowed.
 - ChipSutra no longer names the third-party projects, tutorials or books it learned from. The

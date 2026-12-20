@@ -48,3 +48,14 @@ def learning_dir() -> Path:
 
 def failfix_log_path() -> Path:
     return resolve_dir("CHIPSUTRA_FAILFIX_JSONL", storage_dir() / "failfix.jsonl")
+
+
+def shown_path(path: Path) -> str:
+    """Path for API responses and committed files: repo-relative, else just the name.
+
+    Absolute paths would expose the server's or a developer's account name and layout.
+    """
+    try:
+        return Path(path).resolve().relative_to(REPO_DIR).as_posix()
+    except ValueError:
+        return Path(path).name

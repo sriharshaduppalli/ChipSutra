@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from core.errors import public_error
-from core.layout import learning_dir as _layout_learning_dir
+from core.layout import learning_dir as _layout_learning_dir, shown_path
 
 _log = logging.getLogger("chipsutra.learning")
 
@@ -115,7 +115,7 @@ def learning_health() -> Dict[str, Any]:
         writable = False
         why = public_error(exc, "Learning store write probe", log=_log)
     return {
-        "dir": str(d),
+        "dir": shown_path(d),
         "writable": writable,
         "write_error": why or _LAST_WRITE_ERROR,
         "write_failures": _WRITE_ERRORS,
@@ -330,7 +330,7 @@ def learning_status() -> Dict[str, Any]:
     pair_total = len(pairs) + len(pref_pairs)
     ready = pair_total >= FINETUNE_MIN_PAIRS and len(exps) >= FINETUNE_MIN_EXPERIENCES
     return {
-        "dir": str(learning_dir()),
+        "dir": shown_path(learning_dir()),
         "experiences": len(exps),
         "proven_benches": len(proven),
         "rated_up": len(rated_up),

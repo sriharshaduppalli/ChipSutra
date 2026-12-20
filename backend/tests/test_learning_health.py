@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import learning_loop
+from core.layout import shown_path
 from learning_loop import (
     learning_dir,
     learning_health,
@@ -117,4 +118,4 @@ def test_finetune_not_ready_on_a_handful_of_rows(tmp_path, monkeypatch):
 
 def test_status_dir_is_the_configured_dir(tmp_path, monkeypatch):
     _iso(tmp_path, monkeypatch)
-    assert Path(learning_status()["dir"]) == learning_dir()
+    assert learning_status()["dir"] == shown_path(learning_dir())
