@@ -31,6 +31,11 @@ All notable changes to ChipSutra are recorded here. Format follows
   2026.10.18, dnspython 2.9.2. Unused `python-jose`, `ecdsa`, `rsa` and `pyasn1` removed (two of
   their advisories have no fix). `backend/requirements.txt` now points at `requirements-oss.txt`
   instead of a stale snapshot of packages the app never installs.
+- Frontend dependencies patched: axios 1.22.0, react-router 7.18.8, zod 4.6.7 and the transitive
+  pins in `package.json` `resolutions`, which `yarn.lock` had never been regenerated against. The
+  unused `frontend/package-lock.json` is removed (yarn is the only installer). Still open: `svgo` 1,
+  `css-what` and `glob` 7 inside `react-scripts` 5, which run only at build time on the project's
+  own files; fixing them means leaving Create React App.
 - Linters and parsers that read user-supplied SV, specs, prompts and diffs no longer backtrack
   super-linearly (CodeQL `py/redos` and `py/polynomial-redos`, 68 alerts, one of them exponential).
   Crafted 20 kB inputs that took 1.5 to 6 s per call now take about 20 ms, and `opener … closer`
