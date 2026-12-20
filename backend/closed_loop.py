@@ -85,6 +85,11 @@ def _sim_ok(vres: Dict[str, Any]) -> bool:
     return bool(vres.get("ok")) and not vres.get("skipped")
 
 
+def _code_lines(sv: str) -> List[str]:
+    """Bench body without comment-only lines, so a stamped header does not count as a change."""
+    return [ln.strip() for ln in (sv or "").splitlines() if ln.strip() and not ln.strip().startswith("//")]
+
+
 async def run_closed_loop(
     *,
     tb_sv: str,
@@ -177,6 +182,15 @@ async def run_closed_loop(
     max_rounds = repair_round_limit()
     rounds = 0
     repair_pairs: List[Dict[str, Any]] = []
+    # An independent golden bench that built and then reported FAIL is evidence
+    # against the DUT. Editing that bench until it passes would weaken the check.
+    golden_hold = (claim_label or "").strip().lower() == "golden" and vrun.get("reason") == "sim_failed"
+    if golden_hold:
+        learning["golden_fail_held"] = True
+        events.append(_progress(
+            "verify",
+            "Golden bench FAIL on a clean build: the DUT disagrees with the independent model; the bench is not edited",
+        ))
 
     def _pair(before: str, after: str, prior: Dict[str, Any], classified: Dict[str, Any], fixed_by: str, after_run: Dict[str, Any]) -> None:
         errs = list(prior.get("errors") or [])[:4]
@@ -193,7 +207,7 @@ async def run_closed_loop(
             }
         )
 
-    while (not _sim_ok(vrun)) and rounds < max_rounds:
+    while (not golden_hold) and (not _sim_ok(vrun)) and rounds < max_rounds:
         rounds += 1
         log = ((vrun.get("sim_log") or "") + "\n" + "\n".join(vrun.get("errors") or []))[:8000]
         classified = classify_log(log, prior_code=tb)
@@ -251,7 +265,9 @@ async def run_closed_loop(
 
     learning["repair_rounds"] = rounds
 
-    if (not _sim_ok(vrun)) and (skeleton_sv or "").strip():
+    if (not _sim_ok(vrun)) and (skeleton_sv or "").strip() and not (
+        golden_hold and _code_lines(skeleton_sv) == _code_lines(tb)
+    ):
         tb = _stamp(skeleton_sv, "skeleton_fallback")
         engine = "skeleton_fallback"
         learning["skeleton_fallback"] = True
@@ -403,7 +419,7 @@ async def run_closed_loop(
                 "provenance": "local",
             },
             tool_versions=tool_versions,
-            compile_ok=vrun.get("ok"),
+            compile_ok=True if vrun.get("reason") == "sim_failed" else vrun.get("ok"),
             sim_pass=sim_pass,
             seeds=seeds or [],
             sim_log=(vrun.get("sim_log") or ""),

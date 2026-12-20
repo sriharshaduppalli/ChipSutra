@@ -34,12 +34,18 @@ from exhaustive_tb import run_exhaustive
 from formal_verify import enrich_sva_with_llm, run_formal_modes
 from rtl_ports import extract_modules
 from signoff_evidence import PROFILE_READINESS, PROFILE_SIGNOFF, verify_record
+from spec_ir import extract_spec_ir
+from spec_trace import ENGINE as SPEC_TRACE_ENGINE
+from spec_trace import PROOF_KIND as SPEC_TRACE_PROOF_KIND
+from spec_trace import bench_tests, bit_period_check, parse_test_results, property_entries, reset_style_check, trace_items
+from spec_trace import summarize as summarize_spec_trace
 from sva_kill import assertion_kill_view, strengthen_assertions
 from sva_kill import summarize as summarize_assertion_kill
 from tb_class_lint import lint_class_sv_tb, repair_class_sv_tb, score_class_sv_competitive
 from tb_lint import extract_sv, stamp_tb_header
 from tb_model_fill import ScoreboardFillError, build_fill_prompt, scoreboard_from_reply
-from tb_skeleton import render_class_sv_tb
+from tb_dut_goldens import UART_PERIOD_PARAMS, UART_TX_TEST_TAGS
+from tb_skeleton import classify_ports, render_class_sv_tb
 from verify_strategies import PROFILES, advise_plan, build_plan, design_traits, plan_runs
 
 GATE_METADATA: Dict[str, Dict[str, str]] = {
@@ -392,6 +398,9 @@ async def run_auto_verify_pipeline(
 
     mod0 = mods[0]
     dut_name = mod0.get("name") or "dut"
+    spec_ir = extract_spec_ir(spec_text) if (spec_text or "").strip() else {}
+    if (spec_ir.get("timing") or {}).get("clks_per_bit"):
+        mod0["spec_timing"] = dict(spec_ir["timing"])
     design_analysis = analyze_design(mods, rtl_text=rtl_blob, prompt=spec_text)
     proto = design_analysis.get("protocol") or "generic"
     tb_claim = admit_tb_source(rtl_blob, prompt=spec_text)
@@ -908,6 +917,54 @@ async def run_auto_verify_pipeline(
             }
 
     tb_sv = stamp_tb_header(tb_sv, engine=tb_engine, model=model_label, protocol=proto)
+
+    # ---- Stage 3f: Spec traceability + statically checkable spec facts ----
+    if spec_ir.get("verification_items") or spec_ir.get("reset_style", {}).get("kind") or spec_ir.get("timing"):
+        yield {"type": "stage", "stage": "spec", "status": "running", "message": "Tracing spec verification items to tests and assertions…"}
+        rst_port = (classify_ports(mod0.get("ports") or []).get("rst") or {}).get("name") or ""
+        checks = [
+            c for c in (
+                reset_style_check(spec_ir.get("reset_style"), rtl_blob, rst_port),
+                bit_period_check(spec_ir.get("timing"), mod0.get("parameters") or {}, UART_PERIOD_PARAMS),
+            ) if c
+        ]
+        entries = bench_tests(tb_sv, UART_TX_TEST_TAGS) + property_entries(formal_res.get("properties") or [])
+        results: Dict[str, str] = {}
+        if spec_ir.get("verification_items") and have_v and any(e["kind"] == "test" for e in entries):
+            v_trace = await asyncio.to_thread(
+                verify_testbench, clean_rtl, tb_sv, tb_name=f"{dut_name}_tb.sv", mode="run"
+            )
+            results = parse_test_results(v_trace.get("sim_log") or "")
+        trace = trace_items(spec_ir.get("verification_items") or [], entries, results)
+        mismatched = [c for c in checks if c["status"] == "mismatch"]
+        st_status = "fail" if trace["status"] == "fail" else "spec_mismatch" if mismatched else (
+            trace["status"] if trace["total"] else "match"
+        )
+        strategy_results["spec_trace"] = {
+            "status": st_status,
+            "trace": trace,
+            "checks": checks,
+            "timing": spec_ir.get("timing") or {},
+            "reset_style": spec_ir.get("reset_style") or {},
+            "engine": SPEC_TRACE_ENGINE,
+            "proof_kind": SPEC_TRACE_PROOF_KIND,
+            "is_proof": False,
+        }
+        findings.append(
+            _finding(
+                "spec_trace",
+                st_status,
+                engine=SPEC_TRACE_ENGINE,
+                proof_kind=SPEC_TRACE_PROOF_KIND,
+                blocking=st_status == "fail" or (bool(mismatched) and prof == PROFILE_SIGNOFF),
+                detail=summarize_spec_trace(trace, checks),
+            )
+        )
+        yield {
+            "type": "stage", "stage": "spec",
+            "status": "done" if st_status in ("all_tested", "match", "not_applicable") else "error",
+            "message": f"Spec trace: {summarize_spec_trace(trace, checks)}",
+        }
 
     # ---- Stage 4: Closed-Loop Simulation, Coverage & Parallel Mutation ----
     yield {"type": "stage", "stage": "simulate", "status": "running", "message": "Running Verilator simulation, line/toggle coverage, and parallel mutation fault injection…"}

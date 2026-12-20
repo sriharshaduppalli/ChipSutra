@@ -7,6 +7,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.numbers import as_int
+from core.pin_roles import UART_TX_BUSY, UART_TX_DATA, UART_TX_LINE, UART_TX_START
 from core.sv import port_bits, sv_field
 from tb_sv_sections import compact_generator_class, env_test_class, generator_class
 from tb_skeleton import (
@@ -211,19 +213,25 @@ def detect_spi_model(roles: Dict[str, Any]) -> Optional[dict]:
 
 
 def detect_uart_model(roles: Dict[str, Any]) -> Optional[dict]:
-    din = _by_name(roles["inputs"], "din", "tx_data", "data")
-    start = _by_name(roles["inputs"], "start", "tx_start", "wr")
-    tx = _by_name(roles["outputs"], "tx", "txd")
-    if din and start and tx:
-        return {
-            "din": din,
-            "start": start,
-            "tx": tx,
-            "busy": _by_name(roles["outputs"], "busy"),
-            "done": _by_name(roles["outputs"], "done"),
-            "last": _by_name(roles["outputs"], "last_byte", "tx_byte"),
-        }
-    return None
+    """8N1 UART TX: an 8-bit byte in, a start strobe, one serial line out."""
+    din = _by_name(roles["inputs"], *UART_TX_DATA)
+    start = _by_name(roles["inputs"], *UART_TX_START)
+    tx = _by_name(roles["outputs"], *UART_TX_LINE)
+    if not (din and start and tx):
+        return None
+    if width_bits(din.get("width", ""), din) != 8 or width_bits(tx.get("width", ""), tx) != 1:
+        return None
+    busy = _by_name(roles["outputs"], *UART_TX_BUSY)
+    if busy and width_bits(busy.get("width", ""), busy) != 1:
+        busy = None
+    return {
+        "din": din,
+        "start": start,
+        "tx": tx,
+        "busy": busy,
+        "done": _by_name(roles["outputs"], "done"),
+        "last": _by_name(roles["outputs"], "last_byte", "tx_byte"),
+    }
 
 
 def detect_uart_rx_model(roles: Dict[str, Any]) -> Optional[dict]:
@@ -1539,64 +1547,327 @@ endclass
     )
 
 
+UART_PERIOD_PARAMS = (
+    "CLKS_PER_BIT", "CLK_PER_BIT", "CLKS_PER_BAUD", "CYCLES_PER_BIT", "TICKS_PER_BIT",
+    "BAUD_TICKS", "BAUD_DIV", "BAUD_DIVISOR", "BIT_PERIOD", "CLK_DIV", "DIVISOR",
+)
+_UART_MAX_PERIOD = 1 << 16
+
+# Spec verification-item vocabulary each UART TX test exercises (see spec_trace).
+UART_TX_TEST_TAGS: Dict[str, Tuple[str, ...]] = {
+    "idle_line": ("idle", "mark"),
+    "data_patterns": ("pattern", "0x00", "0xff", "8'h00", "8'hff", "lsb", "framing", "8n1", "data bit"),
+    "random_bytes": ("random",),
+    "calibrate_bit_period": (),
+    "back_to_back": ("back-to-back", "back to back", "consecutive", "successive", "burst"),
+    "start_while_busy_ignored": ("mid-frame", "while busy", "reject", "ignore", "ignored"),
+    "reset_mid_frame": ("reset",),
+}
+
+
+def uart_bit_period(module: dict) -> Tuple[int, str]:
+    """Clocks per UART bit and where that number came from.
+
+    Order: user knob, the specification, an RTL header parameter. 0 means none
+    was available and the bench measures it from a 0x55 calibration frame.
+    """
+    try:
+        from dv_user_config import knobs_of
+
+        knobs = knobs_of(module)
+    except Exception:
+        knobs = {}
+    for key in ("uart_clks_per_bit", "uart_baud_div"):
+        v = as_int(knobs.get(key))
+        if v and 1 <= v <= _UART_MAX_PERIOD:
+            return v, "user knob"
+    v = as_int((module.get("spec_timing") or {}).get("clks_per_bit"))
+    if v and 1 <= v <= _UART_MAX_PERIOD:
+        return v, "specification"
+    params = {str(k).upper(): val for k, val in (module.get("parameters") or {}).items()}
+    for pname in UART_PERIOD_PARAMS:
+        v = as_int(params.get(pname))
+        if v and 1 <= v <= _UART_MAX_PERIOD:
+            return v, f"RTL parameter {pname}"
+    return 0, "measured from the DUT start bit"
+
+
+_UART_TX_CLASSES = """
+class @N@_scoreboard;
+  int errors, accepted, frames, ignored, b2b, resets_mid, saw_00, saw_ff;
+  string test;
+  logic [7:0] exp_q[$];
+  function new();
+    errors = 0; accepted = 0; frames = 0; ignored = 0; b2b = 0; resets_mid = 0;
+    saw_00 = 0; saw_ff = 0; test = "reset";
+  endfunction
+endclass
+@GEN@
+class @N@_monitor;
+  virtual @N@_if vif;
+  @N@_scoreboard sb;
+  int P, cnt, bitn, guard, busy_len, gap, wait_start;
+  bit active, calibrating, prev_busy;
+  logic [7:0] sh;
+  function new(virtual @N@_if vif, @N@_scoreboard sb, int p);
+    this.vif = vif; this.sb = sb; P = p; calibrating = (p == 0);
+    cnt = 0; bitn = 0; guard = 0; busy_len = 0; gap = 1 << 20; wait_start = 0;
+    active = 0; prev_busy = 0; sh = '0;
+  endfunction
+  function void fail(string what);
+    sb.errors++;
+    if (sb.errors <= 16) $display("[%0t] FAIL (%s): %s", $time, sb.test, what);
+  endfunction
+  function bit idle();
+    return !active && guard == 0 && wait_start == 0;
+  endfunction
+  task run();
+    forever begin
+      @(posedge vif.clk); #1;
+      sample();
+    end
+  endtask
+  function void sample();
+    logic line_v, busy_v;
+    line_v = vif.@TX@;
+    busy_v = @BUSY_NOW@;
+@RST_SAMPLE@
+    // Acceptance per the 8N1 TX contract: start while not busy_v, out of reset.
+    if (vif.@START@ === 1'b1) begin
+      if (@CAN_ACCEPT@) begin
+        sb.exp_q.push_back(vif.@DIN@);
+        sb.accepted++;
+        if (gap <= 2 && sb.frames > 0) sb.b2b++;
+        wait_start = 1;
+      end else sb.ignored++;
+    end
+    if (!active) begin
+      if (guard > 0) begin
+        guard--;
+        if (line_v !== 1'b1) begin
+          fail("stop bit shorter than one bit period");
+          guard = 0;
+        end
+      end else if (line_v === 1'b0) begin
+        active = 1; cnt = 0; bitn = 0; wait_start = 0;
+        if (sb.exp_q.size() == 0) fail("frame started without an accepted start strobe");
+      end else if (line_v !== 1'b1) fail("serial line is X/Z while idle");
+      if (wait_start > 0) begin
+        wait_start++;
+        if (wait_start > 3) begin
+          fail("accepted byte did not start a frame within 2 clocks");
+          wait_start = 0;
+        end
+      end
+    end else begin
+      cnt++;
+      if (calibrating) begin
+        if (line_v === 1'b1) begin
+          P = cnt; calibrating = 0; bitn = 1;
+          $display("[%0t] bit period measured from start bit: %0d clocks", $time, P);
+        end
+      end else begin
+        if (cnt < P - 1 && line_v === 1'b1) fail("start bit shorter than one bit period");
+        if (cnt == P + 1 && line_v === 1'b0 && sb.exp_q.size() > 0 && sb.exp_q[0][0] === 1'b1)
+          fail("start bit longer than one bit period");
+      end
+      if (!calibrating && cnt == bitn * P + P / 2) begin
+@BUSY_MID@
+        if (bitn == 0 && line_v !== 1'b0) fail("start bit is not 0 at mid-bit");
+        if (bitn >= 1 && bitn <= 8) sh[bitn - 1] = line_v;
+        if (bitn == 9) begin
+          active = 0; guard = P - P / 2 - 1; sb.frames++;
+          if (line_v !== 1'b1) fail("stop bit is not 1");
+          if (sb.exp_q.size() > 0) begin
+            logic [7:0] want;
+            want = sb.exp_q.pop_front();
+            if (want !== sh) fail($sformatf("decoded 0x%02h from the line, expected 0x%02h", sh, want));
+            if (want == 8'h00) sb.saw_00++;
+            if (want == 8'hFF) sb.saw_ff++;
+          end
+        end
+        bitn++;
+      end
+    end
+@BUSY_TRACK@
+    prev_busy = busy_v;
+  endfunction
+endclass
+class @N@_driver;
+  virtual @N@_if vif;
+  mailbox #(@N@_txn) gen2drv;
+  @N@_scoreboard sb;
+  @N@_monitor mon;
+  int base;
+  function new(virtual @N@_if vif, mailbox #(@N@_txn) mb);
+    this.vif = vif; gen2drv = mb;
+  endfunction
+  function int limit();
+    return (mon.P > 0 ? 12 * mon.P : 1 << 16) + 64;
+  endfunction
+  task tick(int n);
+    repeat (n) @(negedge vif.clk);
+  endtask
+  task pulse(logic [7:0] b);
+    vif.@DIN@ = b; vif.@START@ = 1'b1;
+    @(negedge vif.clk);
+    vif.@START@ = 1'b0;
+  endtask
+  task wait_free();
+    int t;
+    t = 0;
+    @(negedge vif.clk);
+    while ((@BUSY_WAIT@) && t < limit()) begin @(negedge vif.clk); t++; end
+  endtask
+  task send(logic [7:0] b);
+    wait_free();
+    pulse(b);
+  endtask
+  task wait_idle();
+    int t;
+    t = 0;
+    @(negedge vif.clk);
+    while ((@BUSY_IDLE@!mon.idle()) && t < limit()) begin @(negedge vif.clk); t++; end
+    if (t >= limit()) mon.fail("timeout waiting for the frame to finish");
+  endtask
+  function void begin_test(string name);
+    sb.test = name; base = sb.errors;
+  endfunction
+  function void end_test();
+    if (sb.errors == base) $display("TEST %s PASS", sb.test);
+    else $display("TEST %s FAIL (%0d error(s))", sb.test, sb.errors - base);
+  endfunction
+  task run(int n);
+    @N@_txn t;
+    mon = new(vif, sb, @P@);
+    fork mon.run(); join_none
+    vif.@START@ = 1'b0;
+    if (mon.P == 0) begin
+      begin_test("calibrate_bit_period"); send(8'h55); wait_idle(); end_test();
+    end
+    begin_test("idle_line"); tick(3 * mon.P + 8); end_test();
+    begin_test("data_patterns");
+    send(8'h00); send(8'hFF); send(8'h55); send(8'hAA); send(8'h01); send(8'h80); wait_idle();
+    end_test();
+    begin_test("random_bytes");
+    repeat (n) begin gen2drv.get(t); send(t.data); end
+    wait_idle(); end_test();
+    begin_test("back_to_back"); send(8'h3C); send(8'hC3); send(8'h81); wait_idle(); end_test();
+@REJECT_TEST@
+@RESET_TEST@
+    tick(mon.P + 8);
+    if (sb.exp_q.size() != 0) mon.fail($sformatf("%0d accepted byte(s) never appeared on the line", sb.exp_q.size()));
+    $display("UART COVERAGE: frames=%0d accepted=%0d ignored_while_busy=%0d back_to_back=%0d resets_mid_frame=%0d byte_00=%0d byte_ff=%0d bit_period=%0d",
+             sb.frames, sb.accepted, sb.ignored, sb.b2b, sb.resets_mid, sb.saw_00, sb.saw_ff, mon.P);
+  endtask
+endclass
+"""
+
+_UART_REJECT_TEST = """    begin_test("start_while_busy_ignored");
+    send(8'h96);
+    tick(mon.P / 2); pulse(8'h11);
+    tick(4 * mon.P); pulse(8'h22);
+    tick(4 * mon.P + mon.P / 2); pulse(8'h33);
+    wait_idle(); end_test();"""
+
+_UART_RESET_TEST = """    begin_test("reset_mid_frame");
+    send(8'hE7);
+    tick(3 * mon.P + mon.P / 3);
+    vif.@RST@ = @RST_ON@; tick(2); vif.@RST@ = @RST_OFF@;
+    tick(2 * mon.P + 4);
+    send(8'h42); wait_idle(); end_test();"""
+
+
 def render_uart_class_tb(module: dict, uart: dict, *, cycles: int = 16, seed: int = 1) -> str:
+    """8N1 UART TX bench with an independent serial-line decoder.
+
+    The expected bytes come from the strobe protocol (start while not busy), and
+    the decoder samples the line mid-bit, so a PASS checks framing, LSB-first
+    order, start/stop levels, bit period and busy coverage against the TX
+    contract rather than against anything inside the RTL.
+    """
     name = module.get("name") or "dut"
     roles = classify_ports(module.get("ports") or [])
     clk = (roles["clk"] or {}).get("name") or "clk"
-    rst = (roles["rst"] or {}).get("name") or "rst_n"
-    last = (uart.get("last") or {}).get("name") or "last_byte"
-    extra = f"""
-class {name}_scoreboard;
-  int errors;
-  function new(); errors = 0; endfunction
-endclass
-{compact_generator_class(name)}
-class {name}_driver;
-  virtual {name}_if vif;
-  mailbox #({name}_txn) gen2drv;
-  {name}_scoreboard sb;
-  int timeout;
-  function new(virtual {name}_if vif, mailbox #({name}_txn) mb);
-    this.vif = vif; gen2drv = mb;
-  endfunction
-  task run(int n);
-    {name}_txn t;
-    vif.start = 0;
-    repeat (n) begin
-      gen2drv.get(t);
-      timeout = 0;
-      while (vif.busy === 1'b1 && timeout < 200) begin
-        @(posedge vif.clk); #1; timeout++;
-      end
-      vif.din = t.din;
-      vif.start = 1;
-      @(posedge vif.clk);
-      #1;
-      vif.start = 0;
-      if (vif.{last} !== t.din) sb.errors++;
-      timeout = 0;
-      while (vif.busy === 1'b1 && timeout < 200) begin
-        @(posedge vif.clk); #1; timeout++;
-      end
-      @(posedge vif.clk); #1;
-    end
-  endtask
-endclass
-class {name}_monitor;
-endclass
-"""
-    return _layered_shell(
+    rst_p = roles.get("rst")
+    rst = (rst_p or {}).get("name") or ""
+    active_low = bool(roles.get("active_low_reset", True))
+    tx, din, start = uart["tx"]["name"], uart["din"]["name"], uart["start"]["name"]
+    busy = (uart.get("busy") or {}).get("name") or ""
+    period, source = uart_bit_period(module)
+    rst_on, rst_off = ("1'b0", "1'b1") if active_low else ("1'b1", "1'b0")
+
+    if rst:
+        rst_sample = f"""    if (vif.{rst} === {rst_on}) begin
+      if (active || prev_busy) sb.resets_mid++;
+      if (line_v !== 1'b1{" || busy_v !== 1'b0" if busy else ""}) fail("reset did not return the line to idle");
+      active = 0; guard = 0; wait_start = 0; busy_len = 0; sb.exp_q.delete();
+      prev_busy = busy_v;
+      return;
+    end"""
+    else:
+        rst_sample = ""
+    if busy:
+        busy_now = f"vif.{busy}"
+        can_accept = "prev_busy === 1'b0"
+        busy_mid = "        if (busy_v !== 1'b1) fail($sformatf(\"busy is low during bit %0d of the frame\", bitn));"
+        busy_track = """    if (busy_v === 1'b1) begin
+      busy_len++; gap = 0;
+      if (P > 0 && busy_len == 11 * P + 4) fail("busy stuck high for more than 11 bit periods");
+    end else begin
+      busy_len = 0; gap++;
+    end"""
+        busy_wait = f"vif.{busy} === 1'b1"
+        busy_idle = f"vif.{busy} === 1'b1 || "
+        reject = _UART_REJECT_TEST
+    else:
+        busy_now = "1'b0"
+        can_accept = "idle()"
+        busy_mid = ""
+        busy_track = "    if (idle()) gap++; else gap = 0;"
+        busy_wait = "!mon.idle()"
+        busy_idle = ""
+        reject = ""
+    reset_test = (
+        _UART_RESET_TEST.replace("@RST@", rst).replace("@RST_ON@", rst_on).replace("@RST_OFF@", rst_off)
+        if rst else ""
+    )
+    n_random = 2 if period > 2000 else max(2, min(cycles // 16, 6))
+    extra = (
+        _UART_TX_CLASSES.replace("@GEN@", compact_generator_class(name))
+        .replace("@RST_SAMPLE@", rst_sample)
+        .replace("@REJECT_TEST@", reject)
+        .replace("@RESET_TEST@", reset_test)
+        .replace("@BUSY_NOW@", busy_now)
+        .replace("@CAN_ACCEPT@", can_accept)
+        .replace("@BUSY_MID@", busy_mid)
+        .replace("@BUSY_TRACK@", busy_track)
+        .replace("@BUSY_WAIT@", busy_wait)
+        .replace("@BUSY_IDLE@", busy_idle)
+        .replace("@TX@", tx)
+        .replace("@DIN@", din)
+        .replace("@START@", start)
+        .replace("@P@", str(period))
+        .replace("@N@", name)
+    )
+    banner = (
+        "// UART TX 8N1 golden: independent line decoder (mid-bit sampling) + strobe-protocol predictor.\n"
+        f"// Bit period: {period or 'calibrated'} clocks ({source}).\n"
+        "// Checks start/stop levels, LSB-first data, bit period, busy over the whole frame,\n"
+        "// start ignored while busy, and reset returning the line to idle. Simulation only.\n"
+    )
+    return banner + _layered_shell(
         module,
         extra_classes=extra,
         env_run="    gen.run();\n    drv.run(n);",
-        txn_fields="  rand logic [7:0] din;",
-        constraint="soft din != 8'h00;",
-        cycles=max(2, min(cycles // 8, 4)),
+        txn_fields="  rand logic [7:0] data;",
+        constraint="data inside {[8'h00:8'hFF]};",
+        cycles=n_random,
         seed=seed,
         tag="uart",
         clk_name=clk,
-        rst_name=rst,
-        active_low=True,
+        rst_name=rst or None,
+        active_low=active_low,
     )
 
 

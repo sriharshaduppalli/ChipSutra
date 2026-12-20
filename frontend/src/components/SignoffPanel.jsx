@@ -19,6 +19,7 @@ import VerifyStrategyPicker, {
   strategyRequestFields,
 } from "@/components/VerifyStrategyPicker";
 import AssertionKillPanel from "@/components/AssertionKillPanel";
+import SpecTracePanel from "@/components/SpecTracePanel";
 
 // Optional stages only appear when the selected strategy plan runs them.
 const STAGES = [
@@ -31,6 +32,7 @@ const STAGES = [
   { id: "equivalence", label: "Equivalence", optional: true },
   { id: "closure", label: "Coverage Closure", optional: true },
   { id: "regression", label: "Seed Regression", optional: true },
+  { id: "spec", label: "Spec Trace", optional: true },
   { id: "simulate", label: "Sim + Cov + Mutate" },
   { id: "cdc", label: "Deep CDC" },
   { id: "signoff", label: "Stamp & Review" },
@@ -45,6 +47,7 @@ const FINDING_LABEL = {
   formal_prove: "k-induction prove",
   best_of_n: "Best-of-N bench selection",
   assertion_kill: "Assertion mutation score",
+  spec_trace: "Spec traceability",
 };
 
 export default function SignoffPanel({
@@ -70,6 +73,7 @@ export default function SignoffPanel({
   const [runFindings, setRunFindings] = useState(null);
   const [runPlan, setRunPlan] = useState(null);
   const [assertionKill, setAssertionKill] = useState(null);
+  const [specTrace, setSpecTrace] = useState(null);
 
   // Sign & Waiver controls
   const [signedBy, setSignedBy] = useState(
@@ -122,6 +126,7 @@ export default function SignoffPanel({
     setRunFindings(null);
     setRunPlan(null);
     setAssertionKill(null);
+    setSpecTrace(null);
     setLiveMsg("Starting 1-Click Auto-Verify pipeline…");
     try {
       const res = await fetch(`${API}/projects/${project.id}/auto-verify/stream`, {
@@ -170,6 +175,7 @@ export default function SignoffPanel({
               if (ev.analysis) setAnalysis(ev.analysis);
               if (ev.findings) setRunFindings(ev.findings);
               if (ev.strategy_results?.assertion_kill) setAssertionKill(ev.strategy_results.assertion_kill);
+              if (ev.strategy_results?.spec_trace) setSpecTrace(ev.strategy_results.spec_trace);
               if (ev.status === "done") {
                 toast.success(
                   ev.ready_to_sign
@@ -677,6 +683,7 @@ export default function SignoffPanel({
               )}
 
               <AssertionKillPanel result={assertionKill} />
+              <SpecTracePanel result={specTrace} />
 
               {/* Evidence Gate Matrix */}
               {gates.length > 0 && (

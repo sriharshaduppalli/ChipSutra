@@ -15,6 +15,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from core.names import sv_ident
+from core.pin_roles import UART_TX_BUSY, UART_TX_LINE, UART_TX_START
 from rtl_ports import extract_modules
 from spec_ir import extract_spec_ir
 
@@ -651,9 +652,9 @@ def infer_properties(ir: Dict[str, Any]) -> List[Dict[str, str]]:
         )
 
     # ---- UART TX contracts ----
-    tx = _pick_exact(out_names, "tx", "uart_tx", "txd")
-    busy = _pick_exact(out_names, "busy", "tx_busy")
-    start = _pick_exact(in_names, "start", "tx_start")
+    tx = _pick_exact(out_names, *UART_TX_LINE)
+    busy = _pick_exact(out_names, *UART_TX_BUSY)
+    start = _pick_exact(in_names, *UART_TX_START)
     if tx and busy:
         if rst:
             asserted = f"!{rst}" if _rst_active_low(rst) else rst
