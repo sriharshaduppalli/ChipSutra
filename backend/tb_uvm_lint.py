@@ -209,7 +209,7 @@ def lint_uvm_tb(
 
         for mon_body in _MONITOR_CLASS.bodies(sv):
             mbody = re.sub(r"//[^\n]*", "", mon_body)
-            if re.search(r"\bvif\s*\.\s*\w+\s*=", mbody):
+            if re.search(r"\bvif\s*\.\s*\w+\s*=(?!=)", mbody):
                 issues.append("uvm_monitor_drives")
                 break
 

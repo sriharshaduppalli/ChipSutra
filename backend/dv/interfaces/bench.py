@@ -25,7 +25,7 @@ def prefix_for(module: dict, b: Binding) -> str:
     return f"{module.get('name') or 'dut'}_{b.name}"
 
 
-def _interface(module: dict, clk: str) -> List[str]:
+def interface_lines(module: dict, clk: str) -> List[str]:
     from core.sv import port_bits
 
     name = module.get("name") or "dut"
@@ -37,7 +37,7 @@ def _interface(module: dict, clk: str) -> List[str]:
     return [f"interface {name}_if(input logic clk);", *sigs, "endinterface", ""]
 
 
-def _dut(module: dict, clk: str) -> List[str]:
+def dut_lines(module: dict, clk: str) -> List[str]:
     """DUT instance. Outputs reach the interface through a copy 4 ns after each
     rising edge, ahead of the falling-edge sample. Verilator 5.032 re-runs
     every reader of an interface on any write to it, so a combinational path
@@ -111,7 +111,7 @@ def _render_sv(module: dict, imap: InterfaceMap, n: int, seed: int) -> str:
     roles = classify_ports(module.get("ports") or [])
     clk = (roles.get("clk") or {}).get("name") or ""
     if_name = f"{name}_if"
-    parts = [_BANNER + "`timescale 1ns / 1ps\n", *_interface(module, clk)]
+    parts = [_BANNER + "`timescale 1ns / 1ps\n", *interface_lines(module, clk)]
     for b in imap.bindings:
         parts.append(render_sv_classes(b, prefix=prefix_for(module, b), if_name=if_name))
     for b in imap.bindings:
@@ -154,7 +154,7 @@ def _render_sv(module: dict, imap: InterfaceMap, n: int, seed: int) -> str:
         f"module {name}_protocol_tb;",
         "  logic clk = 1'b0;",
         f"  {if_name} vif(clk);",
-        *_dut(module, clk),
+        *dut_lines(module, clk),
         *[checker_instance(b, prefix=prefix_for(module, b)) for b in imap.bindings],
         "  always #5 clk = ~clk;",
         "",
@@ -200,7 +200,7 @@ def _render_uvm(module: dict, imap: InterfaceMap, n: int) -> str:
     env, test = f"{name}_protocol_env", f"{name}_protocol_test"
     parts = [
         _BANNER + "`timescale 1ns / 1ps\nimport uvm_pkg::*;\n`include \"uvm_macros.svh\"\n",
-        *_interface(module, clk),
+        *interface_lines(module, clk),
     ]
     for b in imap.bindings:
         p = prefix_for(module, b)
@@ -321,7 +321,7 @@ def _render_uvm(module: dict, imap: InterfaceMap, n: int) -> str:
                 f"module {name}_protocol_tb;",
                 "  logic clk = 1'b0;",
                 f"  {if_name} vif(clk);",
-                *_dut(module, clk),
+                *dut_lines(module, clk),
                 *[checker_instance(b, prefix=p) for b, p in agents],
                 "  always #5 clk = ~clk;",
                 "  initial begin",

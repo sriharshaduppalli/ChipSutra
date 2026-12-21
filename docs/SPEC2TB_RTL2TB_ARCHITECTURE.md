@@ -170,6 +170,27 @@ The assembler combines the contract, interface agents, oracle, coverage and test
 
 OVM and VMM are removed from the UI. They stay in the backend as legacy.
 
+**Status (M3a):** the oracle layer and the assembler are implemented in `backend/dv/oracle` and `backend/dv/bench`, with golden models for counters, synchronous FIFOs and UART transmitters. Production routing is unchanged: the legacy goldens still serve those families, and the render snapshots pin them.
+
+- A `Model` holds the model class body, the compared fields, coverage points and named tests. `render_model` and `render_scoreboard` produce one text that both methodologies include unchanged. Wire bindings are compared every cycle (lockstep). Transaction bindings such as UART command to line are compared per transaction, and expectations left at the end of the test are failures.
+- `select_oracle(module)` returns a golden model only when the design drives exactly the ports that model covers, and has a reset where the model needs one. Anything else returns None; it is never a near match.
+- `assemble(module)` builds a `BenchPlan` from the interface bindings and the model. `render_bench(plan, "sv" | "uvm")` produces the bench. Each test prints `TEST <name> PASS|FAIL`, and each test carries tags, so `spec_trace` maps verification items for every family. Each coverage point prints how often it was hit. The PASS line names the model and its source and says simulation, not a proof. A bench that compared nothing, or whose monitors saw no traffic, fails.
+- A reset during a UART frame cuts that frame short. The line monitor drops it, and the bench flushes the model's expectation, so the bench does not report a false failure.
+- When the RTL, spec and settings give no UART bit period, the first test sends one calibration frame. The monitor measures the period from its start bit, and the framing rule stays off.
+
+Mutation kills on the eval designs (every applicable operator, Verilator 5.032), pinned by `tests/test_bench_assembler.py` and run in the CI `golden-rtl` job:
+
+| Design | Legacy golden | Assembled bench |
+|---|---|---|
+| `counter_en` | 5/5 | 5/5 |
+| `sync_fifo8` | 6/7 | 7/7 (`fill_to_full` also kills `stuck_output`) |
+| `uart_tx`, bit period given | 5/6 | 5/6 (the survivor changes a reset value that the start of a frame always overwrites, so it is equivalent) |
+| `uart_tx`, bit period unknown | n/a | 4/6 |
+
+With an unknown period, `eq_to_neq` survives because the mutant is a well-formed one-clock-per-bit transmitter, so calibration accepts it. The legacy golden kills that mutant only through a check that also fails a **correct** `uart_tx` at one clock per bit. A test pins this false alarm.
+
+M3b remains: switch production routing to the assembler for these families; wire the generic spec trace into Auto-Verify; add the model-from-RTL and reference-RTL oracles; rebuild the APB and stream goldens on the interface agents.
+
 ### 2.5 One engine, two lanes
 
 Generate and Auto-Verify call the same staged pipeline, extracted from `run_auto_verify_pipeline`.

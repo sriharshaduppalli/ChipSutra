@@ -7,7 +7,8 @@ Pure SV classes, a UVM agent and a protocol checker module.
 Timing convention shared by every agent and checker:
 
 - drivers change DUT inputs 1 ns after a rising clock edge;
-- monitors and checkers sample on the falling edge.
+- monitors sample on the falling edge;
+- protocol checkers sample on the rising edge, as the DUT does.
 
 For designs that only change state on the rising edge, the falling-edge sample
 equals the value the DUT sees at the next rising edge. The convention keeps
@@ -122,7 +123,9 @@ class Agent:
     Driver, monitor and rule bodies refer to DUT pins as `vif.<port>` and to the
     transaction as `t`, so the same text works in a Pure SV class and in a UVM
     component. Monitor bodies copy pins into locals before comparing them, so
-    a monitor never contains `vif.<x> =`.
+    a monitor never contains `vif.<x> =`. A monitor that sees reset cut a
+    transaction short sets `discard` and returns; the partial transaction is
+    dropped.
     """
 
     family = ""
@@ -197,6 +200,13 @@ def pick_suffix(ports: Sequence[dict], claimed: Set[str], *suffixes: str) -> Any
             if (p.get("name") or "").lower().endswith(tail):
                 return p
     return None
+
+
+def reset_active(b: Binding, vif: str = "vif") -> str:
+    """SV expression that is true while the binding's reset is asserted ("" without a reset)."""
+    if not b.reset:
+        return ""
+    return f"{vif}.{b.reset} === 1'b{0 if b.reset_active_low else 1}"
 
 
 def clock_reset(roles: Dict[str, Any]) -> Tuple[str, str, bool]:
