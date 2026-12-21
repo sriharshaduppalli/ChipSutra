@@ -39,6 +39,13 @@ const TB_METHODOLOGIES = [
   { id: "uvm", label: "UVM", hint: "UVM 1.2 env/agent/test for a commercial simulator; not run locally" },
 ];
 
+const RTL_LABEL_NOTES = {
+  exploratory: "Spec incomplete or a blocking ambiguity is unanswered; a documented starting point, not a design.",
+  failing: "A blocking check still fails after the repair rounds; see the issues below.",
+  unchecked: "Verilator was unavailable, so nothing was verified.",
+  draft: "Compiles cleanly and matches the interface the spec states; behaviour not yet checked.",
+};
+
 // Until /api/health answers, an empty tag lets the server pick its default model.
 const DEFAULT_MODELS = [{ provider: "ollama", model: "", label: "ChipSutra-VLSI (server default)" }];
 
@@ -84,6 +91,7 @@ export default function ProjectDetail() {
   const [pendingAutoGenerate, setPendingAutoGenerate] = useState(false);
   const [currentGenId, setCurrentGenId] = useState(null);
   const [learningInfo, setLearningInfo] = useState(null);
+  const rtlResult = learningInfo?.spec2rtl;
   const [streamStatus, setStreamStatus] = useState("");
   const [kgScore, setKgScore] = useState(null);
   const [ratingBusy, setRatingBusy] = useState(false);
@@ -518,7 +526,11 @@ export default function ProjectDetail() {
             }
           }
           const claimObj = j.claim || j.learning?.claim;
-          const claimNote = claimObj?.label ? ` · ${claimObj.label}` : "";
+          const claimNote = claimObj?.label
+            ? ` · ${claimObj.label}`
+            : j.learning?.spec2rtl?.label
+              ? ` · RTL ${j.learning.spec2rtl.label}`
+              : "";
           const engineNote =
             engineUsed && engineUsed !== "llm" ? ` · ${engineUsed}` : "";
           if (claimObj?.label === "unproven") {
@@ -1122,6 +1134,22 @@ export default function ProjectDetail() {
                     {tbClaim.first_module_only ? ` · ${tbClaim.benched_module} only` : ""}
                   </span>
                 )}
+                {module === "spec2rtl" && rtlResult?.label && !streaming && (
+                  <span
+                    className={`font-mono text-[10px] uppercase tracking-wide px-1.5 py-0.5 border ${
+                      rtlResult.label === "draft"
+                        ? "border-emerald-500/60 text-emerald-400 bg-emerald-500/10"
+                        : rtlResult.label === "failing"
+                          ? "border-red-500/60 text-red-400 bg-red-500/10"
+                          : "border-amber-500/60 text-amber-400 bg-amber-500/10"
+                    }`}
+                    title={RTL_LABEL_NOTES[rtlResult.label] || ""}
+                    data-testid="rtl-label-badge"
+                  >
+                    RTL {rtlResult.label}
+                    {rtlResult.repair_rounds ? ` · ${rtlResult.repair_rounds} repair round(s)` : ""}
+                  </span>
+                )}
                 {streaming && (
                   <span className="font-mono text-[10px] text-emerald-400 animate-pulse" data-testid="stream-status">
                     {streamStatus || "streaming..."}
@@ -1192,6 +1220,34 @@ export default function ProjectDetail() {
                 )}
               </div>
             </div>
+            {module === "spec2rtl" && rtlResult?.gates?.length > 0 && !streaming && (
+              <div className="border-b border-[#1E293B] px-4 py-2 font-mono text-[10px] space-y-1" data-testid="rtl-gates">
+                <div className="flex flex-wrap gap-x-3 gap-y-1">
+                  {rtlResult.gates.map((g) => (
+                    <span
+                      key={g.id}
+                      title={g.detail}
+                      className={
+                        g.status === "pass"
+                          ? "text-emerald-400"
+                          : g.status === "fail"
+                            ? g.blocking ? "text-red-400" : "text-amber-400"
+                            : "text-slate-500"
+                      }
+                    >
+                      {g.id}: {g.status.replace("_", " ")}
+                    </span>
+                  ))}
+                  {rtlResult.header_restored && <span className="text-slate-400">header restored from the spec</span>}
+                </div>
+                {(rtlResult.issues || []).slice(0, 4).map((i) => (
+                  <div key={i} className="text-red-300 break-words">{i}</div>
+                ))}
+                <div className="text-slate-500">
+                  Generated RTL, not sign-off RTL. Behaviour is not checked until it runs against a spec-derived testbench.
+                </div>
+              </div>
+            )}
             {module === "testbench" && tbClaim?.label === "unproven" && !streaming && (
               <div
                 className="border-b border-amber-500/30 bg-amber-500/5 px-4 py-2 font-mono text-[10px] text-amber-300"

@@ -1,0 +1,20 @@
+"""spec2rtl: contract-driven RTL generation (docs/SPEC2RTL_ARCHITECTURE.md).
+
+The module header comes from the spec contract, the model writes the logic,
+and every claim about the result is earned by a gate in `gates`.
+"""
+from rtlgen.gates import RTL_LABELS, check_rtl, rtl_summary
+from rtlgen.loop import refine_rtl, repair_prompt, spec2rtl_repair_rounds
+from rtlgen.shell import restore_header, rtl_header, shell_prompt_block
+
+__all__ = [
+    "RTL_LABELS",
+    "check_rtl",
+    "refine_rtl",
+    "repair_prompt",
+    "spec2rtl_repair_rounds",
+    "restore_header",
+    "rtl_header",
+    "rtl_summary",
+    "shell_prompt_block",
+]

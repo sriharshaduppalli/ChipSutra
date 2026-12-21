@@ -101,6 +101,7 @@ from spec_checklist import (
     spec_gate_blocks,
 )
 from dv.contract import contract_from_rtl, contract_from_spec, merge_contracts
+from rtlgen import refine_rtl, rtl_summary, shell_prompt_block, spec2rtl_repair_rounds
 from spec_ir import extract_spec_ir, spec_ir_prompt_block
 from bench_claim import admit_tb_source, default_checker_source, dut_stub_sv, public_claim
 from spec_text import extract_text as extract_spec_file_text, SPEC_EXTS as _SPEC_EXTS, TEXT_EXTS as _INLINE_TEXT_EXTS
@@ -2083,6 +2084,7 @@ async def generate_stream(
             system_msg += f"\n\n--- Scale knowledge ({_scale}) ---\n" + scale_rag
 
     spec_analysis = None
+    spec2rtl_contract = None
     spec_blob = (inp.prompt or "") + "\n" + file_context[:8000]
     debug_analysis = None
     if inp.module == "spec2rtl":
@@ -2100,6 +2102,14 @@ async def generate_stream(
                 )
         if ir_block:
             system_msg += "\n\n" + ir_block
+        try:
+            spec2rtl_contract = contract_from_spec(spec_blob)
+        except Exception:
+            logger.exception("spec contract failed for spec2rtl")
+            spec2rtl_contract = None
+        shell_block = shell_prompt_block(spec2rtl_contract) if spec2rtl_contract else ""
+        if shell_block:
+            system_msg += "\n\n" + shell_block
     if inp.module == "debug" or (inp.tool_log or "").strip():
         debug_analysis = classify_log(inp.tool_log or "", prior_code=inp.prior_output or "")
         dblock = debug_prompt_block(debug_analysis)
@@ -2932,6 +2942,61 @@ async def generate_stream(
                     "gated": gated,
                 }
                 engine_tag = engine_tag if gated else "llm"
+                if gated:
+                    learning["spec2rtl"] = {"label": "exploratory", "reason": "spec_gate", "is_signoff": False}
+                elif has_mod:
+                    async def _rtl_repair(prompt_txt: str) -> str:
+                        chunks: List[str] = []
+                        async for d in llm_stream_chat(
+                            provider=resolved_provider,
+                            model=resolved_model,
+                            system=system_msg,
+                            user_text=prompt_txt,
+                            session_id=session_id,
+                            num_predict=num_predict_for_module("spec2rtl"),
+                            module="spec2rtl",
+                            cancel_check=_client_gone,
+                        ):
+                            chunks.append(d)
+                        return "".join(chunks)
+
+                    yield _sse({"type": "progress", "stage": "rtl_gates", "message": "Checking generated RTL: interface vs spec, Verilator lint, synthesis…"})
+                    refined = None
+                    try:
+                        async for ev in refine_rtl(
+                            final,
+                            spec=spec2rtl_contract,
+                            complete=_rtl_repair,
+                            max_rounds=spec2rtl_repair_rounds(),
+                            cancelled=_disconnected,
+                        ):
+                            if ev["type"] == "round":
+                                failing = [g["id"] for g in (ev.get("result") or {}).get("gates") or [] if g["blocking"] and g["status"] == "fail"]
+                                yield _sse({
+                                    "type": "progress",
+                                    "stage": "rtl_gates",
+                                    "message": (
+                                        f"RTL attempt {ev['round'] + 1}: {ev['label']}"
+                                        + (f" (failing: {', '.join(failing)})" if failing else "")
+                                        + (" — kept the previous attempt" if ev.get("kept_previous") else "")
+                                        + (" — header restored from the spec" if ev.get("header_restored") else "")
+                                    ),
+                                })
+                            elif ev["type"] == "error":
+                                yield _sse({"type": "progress", "stage": "rtl_gates", "message": f"RTL repair stopped ({ev['error']}); keeping the best attempt."})
+                            elif ev["type"] == "result":
+                                refined = ev
+                    except Exception:
+                        logger.exception("spec2rtl gates failed; keeping raw RTL")
+                    if refined is not None:
+                        if refined["rounds"] and refined["rtl"] != final:
+                            engine_tag = "llm_repaired"
+                        final = refined["rtl"]
+                        learning["spec2rtl"] = rtl_summary(
+                            refined["result"], rounds=refined["rounds"], header_restored=refined["header_restored"]
+                        )
+                        soft_gate["ok"] = learning["spec2rtl"]["label"] == "draft"
+                        soft_gate["rtl_label"] = learning["spec2rtl"]["label"]
                 try:
                     from fpga_lint import lint_fpga, score_fpga
                     from tb_lint import extract_sv as _extract_sv

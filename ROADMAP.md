@@ -90,7 +90,7 @@ One verification engine with two front doors (specification or RTL), with Pure S
 Contract-driven RTL generation, checked by the spec2tb bench:
 **[docs/SPEC2RTL_ARCHITECTURE.md](./docs/SPEC2RTL_ARCHITECTURE.md)**.
 
-- [ ] S1 Contract shell, compile, synthesis and interface gates, repair loop
+- [x] S1 Contract shell, compile, synthesis and interface gates, repair loop (`backend/rtlgen`)
 - [ ] S2 Parametric templates for the golden families
 - [ ] S3 Verification with the spec2tb bench and RTL claim labels
 - [ ] S4 Evidence, training pairs and evaluation suite
