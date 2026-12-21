@@ -14,7 +14,7 @@ Use this matrix to set expectations for **Community Edition** users and contribu
 | SVA assertions | ✅ | |
 | Checkers / reference models | ✅ | |
 | Covergroups | ✅ | |
-| Spec → RTL | 🧪 | Quality varies by model size; not sign-off RTL |
+| Spec → RTL | 🧪 | Header (ports, widths, parameters) comes from the spec contract. Each result is checked against the spec's interface, Verilator `-Wall` lint (errors, latches, multiple drivers, undriven outputs) and Yosys synthesis when installed, with up to `CHIPSUTRA_SPEC2RTL_REPAIRS` (default 2) repair rounds. The result is labelled `exploratory`, `failing`, `unchecked` or `draft`; behaviour is not checked yet ([design](./SPEC2RTL_ARCHITECTURE.md)). Not sign-off RTL |
 | RTL → spec | ✅ | Markdown spec |
 | Testplan / coverage plan | ✅ | Markdown |
 | Coverage-hole tests | 🧪 | Best with coverage text + RTL context |

@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from core.errors import public_error
 from core.toolchain import find_tool, sandbox_tool, wsl_argv
@@ -100,6 +100,7 @@ def verify_sv_sources(
     sandbox: Optional[str] = None,
     coverage: bool = False,
     zero_init: bool = False,
+    lint_args: Sequence[str] = (),
 ) -> Dict:
     """
     Verify SystemVerilog sources with Verilator.
@@ -119,6 +120,9 @@ def verify_sv_sources(
           state. Only for comparing two copies of a design that has no reset,
           where independent random init would diverge for reasons unrelated
           to the logic under comparison.
+    lint_args: extra Verilator flags for mode "lint" only (for example
+          ``("-Wall",)`` for generated RTL). Warnings never fail the run
+          (``-Wno-fatal``); callers read them from the log.
 
     Verilator 5.032 coverage instrumentation stops class-method writes from
     re-evaluating combinational DUT logic, so a correct bench FAILs only when
@@ -128,7 +132,7 @@ def verify_sv_sources(
     """
     res = _verify_sv_sources_once(
         sources, top_module=top_module, mode=mode, timeout_s=timeout_s,
-        sandbox=sandbox, coverage=coverage, zero_init=zero_init,
+        sandbox=sandbox, coverage=coverage, zero_init=zero_init, lint_args=lint_args,
     )
     if coverage and mode == "run" and res.get("sim_pass") is False:
         plain = _verify_sv_sources_once(
@@ -155,6 +159,7 @@ def _verify_sv_sources_once(
     sandbox: Optional[str],
     coverage: bool,
     zero_init: bool,
+    lint_args: Sequence[str] = (),
 ) -> Dict:
     if not sources:
         return {
@@ -249,7 +254,7 @@ def _verify_sv_sources_once(
                 cmd += ["--coverage-line", "--coverage-toggle"]
         else:
             # --timing: TBs use #delays / @(posedge) — required for lint since Verilator 5.
-            cmd = [tool, "--lint-only", "--timing", "-Wno-fatal", "--top-module", top] + basenames
+            cmd = [tool, "--lint-only", "--timing", *lint_args, "-Wno-fatal", "--top-module", top] + basenames
 
         try:
             build_timeout = timeout_s if mode == "lint" else max(timeout_s, 180.0)
