@@ -6,6 +6,8 @@
 
 Last updated: 2026-08-01
 
+Testbench generation from a specification or from RTL is planned in **[SPEC2TB_RTL2TB_ARCHITECTURE.md](./SPEC2TB_RTL2TB_ARCHITECTURE.md)**.
+
 ---
 
 ## 1. Target capability map (verification sign-off)
