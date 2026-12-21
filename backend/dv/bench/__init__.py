@@ -22,4 +22,19 @@ def assemble_bench(module: dict, methodology: str = "sv", *, seed: int = 1) -> O
     return render_bench(plan, methodology) if plan else None
 
 
-__all__ = ["METHODOLOGIES", "BenchPlan", "assemble", "assemble_bench", "render_bench", "render_sv", "render_uvm"]
+from dv.bench.route import ENGINE, ROUTE_ENV, RoutedBench, route_bench, route_enabled  # noqa: E402
+
+__all__ = [
+    "ENGINE",
+    "METHODOLOGIES",
+    "ROUTE_ENV",
+    "BenchPlan",
+    "RoutedBench",
+    "assemble",
+    "assemble_bench",
+    "render_bench",
+    "render_sv",
+    "render_uvm",
+    "route_bench",
+    "route_enabled",
+]

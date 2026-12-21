@@ -57,6 +57,27 @@ _DUT_CONN = Block(r"\bdut\s*\(", r"\)\s*;", re.I)
 _FUNCTION_OR_TASK = re.compile(r"(?:function|task)\b")
 
 
+_TASK_OPEN = re.compile(r"^\s*(?:(?:virtual|protected|local|static|automatic)\s+)*task\b")
+_TASK_PROTOTYPE = re.compile(r"^\s*(?:extern|pure)\b")
+_TASK_CLOSE = re.compile(r"\bendtask\b")
+_VALUE_RETURN = re.compile(r"\breturn\s*[^;\s]")
+
+
+def task_returns_value(sv: str) -> bool:
+    """A task body with `return <expr>;`, which is illegal. A bare `return;`
+    in a task is legal SystemVerilog and is not flagged."""
+    in_task = False
+    for line in (sv or "").splitlines():
+        code = line.split("//", 1)[0]
+        if not in_task and _TASK_OPEN.search(code) and not _TASK_PROTOTYPE.search(code):
+            in_task = True
+        if in_task and _VALUE_RETURN.search(code):
+            return True
+        if _TASK_CLOSE.search(code):
+            in_task = False
+    return False
+
+
 def _strip_classes(sv: str) -> str:
     return _CLASS_BLOCK.sub("\n", sv)
 _PARAM_DECL = re.compile(
@@ -187,7 +208,7 @@ def lint_class_sv_tb(
     if re.search(r"\bclass\b", body) and re.search(r"\brandomize\s*\(", body, re.I):
         if not re.search(r"\bnew\s*\(", body):
             extras.append("missing_new_construct")
-    if re.search(r"\btask\b[\s\S]{0,200}?\breturn\b", body, re.I):
+    if task_returns_value(body):
         extras.append("task_with_return")
     if re.search(r"\bexpected\s*<=", body):
         extras.append("nba_in_scoreboard_model")

@@ -27,6 +27,8 @@ from cdc_deep import analyze_deep
 from closed_loop import run_closed_loop
 from core.errors import public_error
 from design_analyze import analyze_design
+from dv.bench import ENGINE as ASSEMBLED_ENGINE
+from dv.bench import route_bench
 from dv.contract import contract_from_rtl, contract_from_spec, merge_contracts
 from dv_mutation import first_killing_mutant, mutation_test
 from dv_verify import verilator_bin, verify_testbench
@@ -491,9 +493,17 @@ async def run_auto_verify_pipeline(
     # ---- Stage 2: Automatic Layered Testbench Synthesis ----
     yield {"type": "stage", "stage": "testbench", "status": "running", "message": f"Synthesizing layered SystemVerilog testbench for `{dut_name}`…"}
     seed0 = run_seeds[0]
-    skeleton_sv = render_class_sv_tb(mod0, cycles=run_cycles, seed=seed0)
+    routed = route_bench(mod0, "sv", seed=seed0) if claim_label == "golden" else None
+    if routed is not None:
+        skeleton_sv = routed.tb
+        tb_engine = ASSEMBLED_ENGINE
+        checker_source = routed.plan.model.checker_source
+        strategy_results["assembled_bench"] = routed.summary()
+        yield {"type": "log", "stage": "testbench", "level": "info", "line": f"[assembler] {routed.message()}"}
+    else:
+        skeleton_sv = render_class_sv_tb(mod0, cycles=run_cycles, seed=seed0)
+        tb_engine = "golden_class_sv" if claim_label == "golden" else "auto_class_sv"
     tb_sv = skeleton_sv
-    tb_engine = "golden_class_sv" if claim_label == "golden" else "auto_class_sv"
     promoted_fill: Optional[dict] = None
 
     port_specs = mod0.get("ports") or []
@@ -894,10 +904,16 @@ async def run_auto_verify_pipeline(
         target = float(knobs.get("coverage_target") or 70.0)
         iters = int(knobs.get("closure_iterations") or 0)
         yield {"type": "stage", "stage": "closure", "status": "running", "message": f"Coverage closure toward {target:.0f}%…"}
-        if tb_engine not in _RERENDERABLE_ENGINES:
+        if tb_engine not in _RERENDERABLE_ENGINES and tb_engine != ASSEMBLED_ENGINE:
             findings.append(_finding("coverage_closure", "skipped", detail=f"bench engine `{tb_engine}` cannot be re-rendered with more stimulus"))
             yield {"type": "stage", "stage": "closure", "status": "done", "message": "Closure skipped: model-written bench cannot be re-rendered"}
         else:
+            if tb_engine == ASSEMBLED_ENGINE:
+                iters = 0
+                yield {
+                    "type": "log", "stage": "closure", "level": "info",
+                    "line": "[closure] assembled bench: its named tests set the stimulus, so coverage is measured once, not grown by re-rendering",
+                }
             history: List[Dict[str, Any]] = []
             best = None
             for it in range(iters + 1):
@@ -975,7 +991,8 @@ async def run_auto_verify_pipeline(
     checks = [asdict(f) for f in contract.findings] if contract and contract.origin == "merged" else []
     if spec_ir.get("verification_items") or checks:
         yield {"type": "stage", "stage": "spec", "status": "running", "message": "Tracing spec verification items to tests and assertions…"}
-        entries = bench_tests(tb_sv, UART_TX_TEST_TAGS) + property_entries(formal_res.get("properties") or [])
+        trace_tags = routed.plan.trace_tags() if routed is not None and tb_engine == ASSEMBLED_ENGINE else UART_TX_TEST_TAGS
+        entries = bench_tests(tb_sv, trace_tags) + property_entries(formal_res.get("properties") or [])
         results: Dict[str, str] = {}
         if spec_ir.get("verification_items") and have_v and any(e["kind"] == "test" for e in entries):
             v_trace = await asyncio.to_thread(

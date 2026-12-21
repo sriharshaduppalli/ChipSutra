@@ -219,6 +219,12 @@ def lint_semantic_golden(sv: str, protocol: str = "generic") -> List[str]:
             re.I,
         )
     )
+    # A reference model reset together with the DUT, whose scoreboard compares
+    # every observed field, checks the post-reset state on each cycle.
+    has_post_reset_check = has_post_reset_check or (
+        bool(re.search(r"\bmodel\.reset\s*\(\s*\)\s*;", sv))
+        and any("!==" in blk for blk in _SCOREBOARD_CLASS.findall(sv))
+    )
     if has_release:
         if not has_post_reset_check and re.search(
             r"\b(?:count|parity|empty|full|prdata|hrdata|rdata)\b", sv, re.I

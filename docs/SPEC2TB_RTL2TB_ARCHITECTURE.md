@@ -189,7 +189,22 @@ Mutation kills on the eval designs (every applicable operator, Verilator 5.032),
 
 With an unknown period, `eq_to_neq` survives because the mutant is a well-formed one-clock-per-bit transmitter, so calibration accepts it. The legacy golden kills that mutant only through a check that also fails a **correct** `uart_tx` at one clock per bit. A test pins this false alarm.
 
-M3b remains: switch production routing to the assembler for these families; wire the generic spec trace into Auto-Verify; add the model-from-RTL and reference-RTL oracles; rebuild the APB and stream goldens on the interface agents.
+**Status (M3b):** Generate and Auto-Verify now use the assembler for these families. `dv.bench.route_bench(module, methodology)` returns the assembled bench only when the design already holds a golden claim and a golden model covers it exactly. In every other case, including an assembly error, the caller keeps its legacy path. `CHIPSUTRA_ASSEMBLED_BENCH=0` turns the route off.
+
+- **Generate:** Pure SV and UVM requests use the assembled bench as the deterministic bench (engine `assembled`). The LLM is still skipped for these designs unless `gen_mode=llm`. The assembled bench is also the fallback when the LLM path fails.
+- **Auto-Verify:** stage 2 starts from the assembled bench (engine `assembled`, checker source `golden_class`).
+  - The closed loop receives it as the skeleton too. If the bench builds and then fails, that is evidence against the design, so the bench is neither edited nor swapped for another bench.
+  - Coverage closure measures the bench once. Its named tests set the stimulus, so there is no longer-run re-render.
+  - Multi-seed regression reseeds it.
+  - The spec trace maps verification items through the tests' own tags, so a counter or FIFO spec traces as a UART spec does.
+- **Lint:** the assembled Pure SV bench now has a generator class and a waveform dump. Three lint false positives were fixed:
+  - a `return;` in a task, which is legal;
+  - a declaration with an initializer;
+  - a model reset with the DUT whose scoreboard compares every field, which does check the post-reset state.
+
+  The assembled bench now meets the same class-lint bar as the legacy goldens.
+
+M3c remains: add the model-from-RTL and reference-RTL oracles; rebuild the APB and stream goldens on the interface agents.
 
 ### 2.5 One engine, two lanes
 

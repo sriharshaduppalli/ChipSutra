@@ -78,7 +78,8 @@ One verification engine with two front doors (specification or RTL), with Pure S
 - [x] M2 Interface library v1 (`backend/dv/interfaces`: wires, valid/ready, strobe/busy, APB, AXI-Lite, UART line; Pure SV, UVM, protocol checkers)
 - [ ] M3 Oracle layer, bench assembler, spec traceability
   - [x] M3a Oracle layer and bench assembler (`backend/dv/oracle`, `backend/dv/bench`): counter, FIFO and UART TX golden models; Pure SV and UVM benches with named tests and coverage; mutation kills no lower than the legacy goldens, enforced in CI
-  - [ ] M3b Route counter, FIFO and UART TX to the assembler; generic spec trace in Auto-Verify; model-from-RTL and reference-RTL oracles
+  - [x] M3b Generate and Auto-Verify route counter, FIFO and UART TX to the assembler (`dv.bench.route_bench`, off switch `CHIPSUTRA_ASSEMBLED_BENCH=0`); generic spec trace in Auto-Verify
+  - [ ] M3c Model-from-RTL and reference-RTL oracles; APB and stream goldens on the interface agents
   - APB golden: one access per transfer (no PENABLE held for two edges) and a setup edge before the first transfer
   - `apb_regs` eval DUT: drive PRDATA in the access phase, not on the completion edge
   - AXI-Stream golden: hold valid and data until ready

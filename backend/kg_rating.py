@@ -24,7 +24,7 @@ def auto_score_testbench(output: str, engine: str, lint_ok: Optional[bool], lint
     score = 50.0
     reasons: List[str] = []
     eng = (engine or "").lower()
-    if eng in ("skeleton", "skeleton_fallback"):
+    if eng in ("skeleton", "skeleton_fallback", "assembled"):
         score = 88.0
         reasons.append("verified_template")
         if eng == "skeleton_fallback":
