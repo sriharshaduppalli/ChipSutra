@@ -117,6 +117,24 @@ Each protocol is an agent with a driver, a monitor and a protocol checker, and i
 | v2 | AHB, Wishbone, Avalon, SPI, I2C, CAN |
 | User VIP only | AXI4, ACE, CHI, PCIe, CXL, UCIe, DDR, USB, MIPI: these stay on `tb_vip_stub`, because ChipSutra never invents their handshakes |
 
+**Status (M2):** v1 is implemented in `backend/dv/interfaces`.
+
+- `bind_interfaces(module)` maps ports to families. Each port is claimed at most once, and clock and reset are never claimed. Plain wires are used only when nothing else binds and no uncovered protocol (AHB, Wishbone, Avalon, SPI, I2C, CAN, or a user-VIP protocol) is detected. An uncovered protocol is reported, never treated as wires.
+- The bindings are recorded in the contract as `interfaces` rows. They are checked by `Contract.validate()` and shown in the Spec Traceability panel. A UART line with no bit period in the RTL takes the period from the specification when the contracts merge. With no period at all, the framing rule is left out and a note says so.
+- `render_sv_classes` and `render_uvm_agent` produce the agent. `render_checker` produces a protocol checker module with input ports only. `render_protocol_bench` builds a protocol-only bench in either methodology; its PASS text says there is no functional oracle. `attach_protocol_checkers` adds checkers to an existing bench.
+- Every rule is proven to fire by a scripted Verilator harness that sends legal and illegal sequences (`tests/test_interfaces.py`). Rules that test for X or Z are marked four-state only, because Verilator is two-state and they cannot fire there.
+
+**Timing convention:**
+
+- Drivers change DUT inputs 1 ns after the rising edge. Class monitors sample on the falling edge.
+- Checker modules sample on the rising edge, so they see exactly what the DUT sees. In Verilator, a write made in the same time step as the rising edge is already visible at that edge, so sampling on the falling edge would judge a different cycle than the DUT does.
+- In protocol benches, DUT outputs reach the interface through a timed copy after the rising edge. Verilator 5.032 does not converge when a combinational DUT path connects two virtual-interface signals.
+
+**Goldens:** `tb_dut_goldens.py` and `tb_uvm_skeleton.py` are unchanged in M2, and the render snapshot hashes pin them. So the eval-suite goldens and the mutation kill rate are unchanged by construction. With checkers attached, the AXI-Lite, UART line and plain-wire goldens are clean. Two goldens break protocol rules; M3 fixes both when it rebuilds the goldens on these agents:
+
+- The APB golden holds PENABLE for two edges, so every access runs twice (rule A4), and its first transfer has no setup edge (A1). The double access also hides that the `apb_regs` eval DUT registers PRDATA on the completion edge.
+- The AXI-Stream golden drives valid and data at random, whatever the state of ready (VR1, VR2).
+
 ### 2.3 Oracle layer
 
 The flat `predict_fn` / `check_fn` pair becomes a transaction-level SystemVerilog model class. The same source text is used in both output methodologies.

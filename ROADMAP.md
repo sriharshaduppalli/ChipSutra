@@ -75,8 +75,12 @@ One verification engine with two front doors (specification or RTL), with Pure S
 **[docs/SPEC2TB_RTL2TB_ARCHITECTURE.md](./docs/SPEC2TB_RTL2TB_ARCHITECTURE.md)**.
 
 - [x] M1 Verification contract foundation (`backend/dv/contract`, `g_independent_checker` gate)
-- [ ] M2 Interface library v1
+- [x] M2 Interface library v1 (`backend/dv/interfaces`: wires, valid/ready, strobe/busy, APB, AXI-Lite, UART line; Pure SV, UVM, protocol checkers)
 - [ ] M3 Oracle layer, bench assembler, spec traceability
+  - Rebuild the goldens on the library agents, with mutation kill rate no lower
+  - APB golden: one access per transfer (no PENABLE held for two edges) and a setup edge before the first transfer
+  - `apb_regs` eval DUT: drive PRDATA in the access phase, not on the completion edge
+  - AXI-Stream golden: hold valid and data until ready
 - [ ] M4 spec2tb
 - [ ] M5 rtl2tb
 - [ ] M6 One engine, both outputs

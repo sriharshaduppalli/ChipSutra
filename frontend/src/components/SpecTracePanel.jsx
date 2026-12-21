@@ -24,11 +24,22 @@ export default function SpecTracePanel({ result, contract }) {
   const items = result?.trace?.items || [];
   const checks = result?.checks || [];
   const ambiguities = contract?.ambiguities || [];
-  if (!items.length && !checks.length && !ambiguities.length) return null;
+  const interfaces = contract?.interfaces || [];
+  if (!items.length && !checks.length && !ambiguities.length && !interfaces.length) return null;
   return (
     <div className="space-y-2" data-testid="spec-trace-panel">
       <div className="font-mono text-xs uppercase tracking-widest text-slate-400">Spec Traceability</div>
       <div className="border border-[#1E293B] bg-[#0B0E14] p-3 space-y-3">
+        {interfaces.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]" data-testid="contract-interfaces">
+            <span className="text-slate-400">Interfaces</span>
+            {interfaces.map((i) => (
+              <span key={i.name} className="pin-badge text-[10px] text-sky-300 border-sky-500/50">
+                {i.protocol} {i.role}
+              </span>
+            ))}
+          </div>
+        )}
         {items.length > 0 && (
           <div className="grid grid-cols-1 gap-1">
             {items.map((it) => (
