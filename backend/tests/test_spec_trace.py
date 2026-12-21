@@ -91,6 +91,19 @@ def test_datasheet_ports_directions_and_widths():
     assert ports["clk"][0] == "input" and ports["rst_n"][0] == "input"
 
 
+def test_datasheet_description_words_are_not_ports():
+    ir = extract_spec_ir("- a[7:0] (8-bit input operand)\n- b[7:0] (8-bit input operand)\n- sum[8:0] (9-bit output)\n")
+    assert [(p["name"], p["direction"], p["width"]) for p in ir["ports"]] == [
+        ("a", "input", "[7:0]"), ("b", "input", "[7:0]"), ("sum", "output", "[8:0]"),
+    ]
+    # Prose outside parentheses still declares a port; an article without a width does not.
+    assert [p["name"] for p in extract_spec_ir("input enable, output count[7:0]")["ports"]] == ["enable", "count"]
+    assert extract_spec_ir("- a (input)")["ports"] == []
+    t0 = time.perf_counter()
+    extract_spec_ir("(" + " input x" * 20000)
+    assert time.perf_counter() - t0 < 2.0
+
+
 def test_datasheet_bullet_scanner_edge_cases():
     from spec_ir import _datasheet_ports
 
@@ -342,7 +355,12 @@ def test_e2e_pipeline_spec_trace(monkeypatch):
     st = good["strategy_results"]["spec_trace"]
     assert st["status"] == "all_tested", st
     assert all(r["status"] == "tested_pass" for r in st["trace"]["items"])
-    assert {c["check"]: c["status"] for c in st["checks"]} == {"reset_style": "match", "bit_period": "match"}
+    assert {c["check"]: c["status"] for c in st["checks"]} == {
+        "ports": "match", "reset_style": "match", "bit_period": "match",
+    }
+    contract = good["strategy_results"]["contract"]
+    assert contract["origin"] == "merged" and contract["design"]["name"] == "uart_tx"
+    assert contract["findings"] == st["checks"]
     assert good["learning"]["claim"]["label"] == "golden"
 
     bad = asyncio.run(run(_uart_rtl(msb_first=True, async_reset=True)))

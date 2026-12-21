@@ -115,25 +115,38 @@ def _sensitivity_lists(rtl: str) -> List[str]:
     return [m.group(1) for m in _SENSITIVITY.finditer(strip_sv_comments(rtl or ""))]
 
 
+def rtl_reset_style(rtl: str, rst_name: str) -> str:
+    """"async" when the reset is in a clocked sensitivity list, "sync" when it is
+    not, "" when the RTL has no clocked process to judge from."""
+    if not rst_name:
+        return ""
+    edge = re.compile(r"\b(?:pos|neg)edge\s+" + re.escape(rst_name) + r"\b")
+    clocked = [s for s in _sensitivity_lists(rtl) if "edge" in s]
+    if not clocked:
+        return ""
+    return "async" if any(edge.search(s) for s in clocked) else "sync"
+
+
+def reset_style_finding(spec_kind: str, rtl_style: str, rst_name: str) -> Optional[Dict[str, Any]]:
+    """Spec reset style against the style measured in the RTL."""
+    if spec_kind not in ("sync", "async") or rtl_style not in ("sync", "async") or not rst_name:
+        return None
+    want = "synchronous" if spec_kind == "sync" else "asynchronous"
+    got = "synchronous" if rtl_style == "sync" else "asynchronous"
+    return {
+        "check": "reset_style",
+        "status": "match" if want == got else "mismatch",
+        "detail": f"spec: {want} `{rst_name}`; RTL: {got}"
+        + (f" (`{rst_name}` is in an always sensitivity list)" if rtl_style == "async" else ""),
+    }
+
+
 def reset_style_check(reset_style: Optional[Dict[str, Any]], rtl: str, rst_name: str) -> Optional[Dict[str, Any]]:
     """Compare the spec's reset style with how the RTL samples the reset."""
     kind = (reset_style or {}).get("kind")
     if kind not in ("sync", "async") or not rst_name:
         return None
-    edge = re.compile(r"\b(?:pos|neg)edge\s+" + re.escape(rst_name) + r"\b")
-    lists = _sensitivity_lists(rtl)
-    clocked = [s for s in lists if "edge" in s]
-    if not clocked:
-        return None
-    async_seen = any(edge.search(s) for s in clocked)
-    want = "synchronous" if kind == "sync" else "asynchronous"
-    got = "asynchronous" if async_seen else "synchronous"
-    return {
-        "check": "reset_style",
-        "status": "match" if want == got else "mismatch",
-        "detail": f"spec: {want} `{rst_name}`; RTL: {got}"
-        + (f" (`{rst_name}` is in an always sensitivity list)" if async_seen else ""),
-    }
+    return reset_style_finding(kind, rtl_reset_style(rtl, rst_name), rst_name)
 
 
 def bit_period_check(timing: Optional[Dict[str, Any]], parameters: Dict[str, Any], names: Sequence[str]) -> Optional[Dict[str, Any]]:

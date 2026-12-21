@@ -74,6 +74,7 @@ export default function SignoffPanel({
   const [runPlan, setRunPlan] = useState(null);
   const [assertionKill, setAssertionKill] = useState(null);
   const [specTrace, setSpecTrace] = useState(null);
+  const [contract, setContract] = useState(null);
 
   // Sign & Waiver controls
   const [signedBy, setSignedBy] = useState(
@@ -127,6 +128,7 @@ export default function SignoffPanel({
     setRunPlan(null);
     setAssertionKill(null);
     setSpecTrace(null);
+    setContract(null);
     setLiveMsg("Starting 1-Click Auto-Verify pipeline…");
     try {
       const res = await fetch(`${API}/projects/${project.id}/auto-verify/stream`, {
@@ -176,6 +178,7 @@ export default function SignoffPanel({
               if (ev.findings) setRunFindings(ev.findings);
               if (ev.strategy_results?.assertion_kill) setAssertionKill(ev.strategy_results.assertion_kill);
               if (ev.strategy_results?.spec_trace) setSpecTrace(ev.strategy_results.spec_trace);
+              if (ev.strategy_results?.contract) setContract(ev.strategy_results.contract);
               if (ev.status === "done") {
                 toast.success(
                   ev.ready_to_sign
@@ -683,7 +686,7 @@ export default function SignoffPanel({
               )}
 
               <AssertionKillPanel result={assertionKill} />
-              <SpecTracePanel result={specTrace} />
+              <SpecTracePanel result={specTrace} contract={contract} />
 
               {/* Evidence Gate Matrix */}
               {gates.length > 0 && (

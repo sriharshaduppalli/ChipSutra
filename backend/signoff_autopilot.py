@@ -16,16 +16,18 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
-from bench_claim import admit_tb_source, public_claim
+from bench_claim import admit_tb_source, default_checker_source, public_claim
 from best_of_n import candidate_temperature, select_best_testbench
 from cdc import analyze_rtl_texts
 from cdc_deep import analyze_deep
 from closed_loop import run_closed_loop
 from core.errors import public_error
 from design_analyze import analyze_design
+from dv.contract import contract_from_rtl, contract_from_spec, merge_contracts
 from dv_mutation import first_killing_mutant, mutation_test
 from dv_verify import verilator_bin, verify_testbench
 from eda_tools import tool_versions
@@ -37,15 +39,16 @@ from signoff_evidence import PROFILE_READINESS, PROFILE_SIGNOFF, verify_record
 from spec_ir import extract_spec_ir
 from spec_trace import ENGINE as SPEC_TRACE_ENGINE
 from spec_trace import PROOF_KIND as SPEC_TRACE_PROOF_KIND
-from spec_trace import bench_tests, bit_period_check, parse_test_results, property_entries, reset_style_check, trace_items
+from spec_trace import bench_tests, parse_test_results, property_entries, trace_items
 from spec_trace import summarize as summarize_spec_trace
 from sva_kill import assertion_kill_view, strengthen_assertions
 from sva_kill import summarize as summarize_assertion_kill
 from tb_class_lint import lint_class_sv_tb, repair_class_sv_tb, score_class_sv_competitive
 from tb_lint import extract_sv, stamp_tb_header
 from tb_model_fill import ScoreboardFillError, build_fill_prompt, scoreboard_from_reply
-from tb_dut_goldens import UART_PERIOD_PARAMS, UART_TX_TEST_TAGS
-from tb_skeleton import classify_ports, render_class_sv_tb
+from tb_dut_goldens import UART_TX_TEST_TAGS
+from tb_spec_fill import build_spec_fill_prompt, function_is_opaque, parse_spec_fill, spec_checker_claim
+from tb_skeleton import render_class_sv_tb
 from verify_strategies import PROFILES, advise_plan, build_plan, design_traits, plan_runs
 
 GATE_METADATA: Dict[str, Dict[str, str]] = {
@@ -60,9 +63,14 @@ GATE_METADATA: Dict[str, Dict[str, str]] = {
         "remediation": "Inspect waveform/mismatch log; ensure reset polarity, clocking (@negedge drive), and scoreboard prediction match spec.",
     },
     "g_claim": {
-        "label": "Independent Predictor Provenance",
+        "label": "Predictor Claim",
         "category": "Methodology",
         "remediation": "Add a golden reference predictor or run Auto-Verify with ChipSutra-VLSI scoreboard synthesis + mutant kill proof.",
+    },
+    "g_independent_checker": {
+        "label": "Checker Independent of RTL",
+        "category": "Methodology",
+        "remediation": "Attach a spec with numbered requirements, a reference model, or reference RTL so the checker is not derived from the design under test.",
     },
     "g_tool_of_record": {
         "label": "Commercial Simulator of Record",
@@ -405,7 +413,12 @@ async def run_auto_verify_pipeline(
     proto = design_analysis.get("protocol") or "generic"
     tb_claim = admit_tb_source(rtl_blob, prompt=spec_text)
     claim_label = str(tb_claim.get("label") or "unproven")
-    checker_source = "golden_class" if claim_label == "golden" else "x_check_only"
+    checker_source = default_checker_source(claim_label)
+    spec_contract = contract_from_spec(spec_text) if (spec_text or "").strip() else None
+    top_file = next((n for n, b in clean_rtl if re.search(rf"\bmodule\s+{re.escape(dut_name)}\b", b)), clean_rtl[0][0])
+    contract = merge_contracts(spec_contract, contract_from_rtl(rtl_blob, top=dut_name, file_name=top_file))
+    spec_reqs = list(spec_ir.get("requirements") or [])
+    use_spec_fill = bool(spec_reqs) and not function_is_opaque(spec_reqs, spec_text)
 
     yield {
         "type": "stage",
@@ -415,7 +428,14 @@ async def run_auto_verify_pipeline(
         "dut": dut_name,
         "protocol": proto,
         "claim": claim_label,
+        "contract": contract.summary() if contract else None,
     }
+    for amb in (spec_contract.ambiguities if spec_contract else []):
+        yield {
+            "type": "log", "stage": "analyze", "level": "warn" if amb.blocking else "info",
+            "line": f"[contract] {amb.id}{' (blocking)' if amb.blocking else ''}: {amb.question}"
+            + (f" Assuming: {amb.default}." if amb.default else ""),
+        }
 
     # ---- Stage 1b: Verification Strategy Plan ----
     yield {"type": "stage", "stage": "plan", "status": "running", "message": "Selecting verification algorithms for this design…"}
@@ -465,6 +485,8 @@ async def run_auto_verify_pipeline(
     }
     findings: List[Dict[str, Any]] = []
     strategy_results: Dict[str, Any] = {}
+    if contract:
+        strategy_results["contract"] = contract.summary()
 
     # ---- Stage 2: Automatic Layered Testbench Synthesis ----
     yield {"type": "stage", "stage": "testbench", "status": "running", "message": f"Synthesizing layered SystemVerilog testbench for `{dut_name}`…"}
@@ -513,6 +535,23 @@ async def run_auto_verify_pipeline(
 
     fill_complete = llm_fill_complete or (_first_candidate_fill if llm_candidate_complete else None)
 
+    def _fill_prompt(source: str) -> str:
+        if source == "spec_derived":
+            return build_spec_fill_prompt(module=mod0, requirements=spec_reqs, protocol=proto)
+        return build_fill_prompt(module=mod0, rtl=rtl_blob[:4000], protocol=proto)
+
+    def _parse_fill(source: str, reply: str) -> Tuple[dict, str]:
+        """Scoreboard fill and the checker source it earns; raises ScoreboardFillError."""
+        if source != "spec_derived":
+            return scoreboard_from_reply(reply or "", out_name=out_name), "model_from_rtl"
+        parsed = parse_spec_fill(reply or "", out_name=out_name, requirements=spec_reqs, spec_text=spec_text)
+        earned = spec_checker_claim(parsed)["checker_source"]
+        if earned != "spec_derived":
+            raise ScoreboardFillError("spec checker encodes none of the numbered requirements")
+        return {"predict_fn": parsed["predict_fn"], "check_fn": parsed["check_fn"]}, earned
+
+    fill_sources = (["spec_derived"] if use_spec_fill else []) + ["model_from_rtl"]
+
     bon_n = int(knobs.get("best_of_n") or 0)
     can_bon = plan_runs(plan, "best_of_n") and use_llm_eff and bon_n > 0 and (
         (claim_label == "unproven" and (llm_candidate_complete or fill_complete))
@@ -520,23 +559,26 @@ async def run_auto_verify_pipeline(
     )
 
     if can_bon:
-        fills: Dict[int, dict] = {}
+        fills: Dict[int, Tuple[dict, str]] = {}
+        bon_source = fill_sources[0]
         yield {
             "type": "log", "stage": "testbench", "level": "info",
-            "line": f"[best-of-{bon_n}] Drafting {bon_n} candidate bench(es) with {model_label}; the simulator picks the winner",
+            "line": f"[best-of-{bon_n}] Drafting {bon_n} candidate bench(es) with {model_label}; the simulator picks the winner"
+            + (" (checkers from the spec requirements, no RTL shown)" if claim_label == "unproven" and bon_source == "spec_derived" else ""),
         }
 
         async def _draft(i: int) -> Optional[str]:
             if claim_label == "unproven":
-                prompt = build_fill_prompt(module=mod0, rtl=rtl_blob[:4000], protocol=proto) + (
-                    f"\nIndependent attempt {i + 1} of {bon_n}: re-derive the function from the source.\n"
+                prompt = _fill_prompt(bon_source) + (
+                    f"\nIndependent attempt {i + 1} of {bon_n}: re-derive the function from the "
+                    + ("requirements.\n" if bon_source == "spec_derived" else "source.\n")
                 )
                 if llm_candidate_complete:
                     reply = await llm_candidate_complete(prompt, candidate_temperature(i))
                 else:
                     reply = await fill_complete(prompt)
-                fill = scoreboard_from_reply(reply or "", out_name=out_name)
-                fills[i] = fill
+                fill, earned = _parse_fill(bon_source, reply or "")
+                fills[i] = (fill, earned)
                 return render_class_sv_tb(mod0, cycles=run_cycles, seed=seed0, scoreboard_fill=fill)
             raw, _m = await llm_tb_complete(rtl_blob, mod0, design_analysis)
             return _assemble_llm_tb(raw)
@@ -565,12 +607,12 @@ async def run_auto_verify_pipeline(
         promoted = False
         if winner.get("origin") == "llm" and winner.get("sim_pass"):
             if claim_label == "unproven":
-                if winner.get("mutant_killed"):
+                won = fills.get(int(winner.get("index", -1)))
+                if winner.get("mutant_killed") and won:
                     tb_sv = winner["tb_sv"]
-                    promoted_fill = fills.get(int(winner.get("index", -1)))
+                    promoted_fill, checker_source = won
                     tb_engine = "chipsutra_vlsi_promoted_tb"
                     claim_label = "promoted"
-                    checker_source = "model_from_rtl"
                     promoted = True
             else:
                 tb_sv = winner["tb_sv"]
@@ -599,35 +641,46 @@ async def run_auto_verify_pipeline(
             "level": "info",
             "line": f"[auto-verify] Custom DUT `{dut_name}` has no built-in protocol golden — invoking {model_label} scoreboard synthesis…",
         }
-        try:
-            fill_prompt = build_fill_prompt(module=mod0, rtl=rtl_blob[:4000], protocol=proto)
-            fill_reply = await fill_complete(fill_prompt)
-            filled = scoreboard_from_reply(fill_reply or "", out_name=out_name)
-            cand_fill_tb = render_class_sv_tb(mod0, cycles=run_cycles, seed=seed0, scoreboard_fill=filled)
-            if verilator_bin():
-                v_clean = await asyncio.to_thread(
-                    verify_testbench, clean_rtl, cand_fill_tb, tb_name=f"{dut_name}_tb.sv", mode="run"
-                )
-                if v_clean.get("ok"):
-                    kill_chk = await asyncio.to_thread(
-                        first_killing_mutant, rtl_blob, cand_fill_tb, clean_rtl[0][0], f"{dut_name}_tb.sv"
+        for source in fill_sources:
+            if claim_label == "promoted":
+                break
+            origin = "spec requirements (no RTL shown)" if source == "spec_derived" else "RTL source"
+            try:
+                fill_reply = await fill_complete(_fill_prompt(source))
+                filled, earned = _parse_fill(source, fill_reply or "")
+                cand_fill_tb = render_class_sv_tb(mod0, cycles=run_cycles, seed=seed0, scoreboard_fill=filled)
+                if verilator_bin():
+                    v_clean = await asyncio.to_thread(
+                        verify_testbench, clean_rtl, cand_fill_tb, tb_name=f"{dut_name}_tb.sv", mode="run"
                     )
-                    if kill_chk.get("killed"):
-                        tb_sv = cand_fill_tb
-                        promoted_fill = filled
-                        tb_engine = "chipsutra_vlsi_promoted_tb"
-                        claim_label = "promoted"
-                        checker_source = "model_from_rtl"
+                    if v_clean.get("ok"):
+                        kill_chk = await asyncio.to_thread(
+                            first_killing_mutant, rtl_blob, cand_fill_tb, clean_rtl[0][0], f"{dut_name}_tb.sv"
+                        )
+                        if kill_chk.get("killed"):
+                            tb_sv = cand_fill_tb
+                            promoted_fill = filled
+                            tb_engine = "chipsutra_vlsi_promoted_tb"
+                            claim_label = "promoted"
+                            checker_source = earned
+                            yield {
+                                "type": "log",
+                                "stage": "testbench",
+                                "level": "success",
+                                "line": f"[auto-verify] {model_label} scoreboard from the {origin} verified & killed mutant `{kill_chk.get('mutant')}` — claim promoted!",
+                            }
+                        else:
+                            yield {"type": "log", "stage": "testbench", "level": "info", "line": f"[auto-verify] Scoreboard from the {origin} killed no mutant; not promoted"}
+                    else:
                         yield {
-                            "type": "log",
-                            "stage": "testbench",
-                            "level": "success",
-                            "line": f"[auto-verify] {model_label} scoreboard verified & killed mutant `{kill_chk.get('mutant')}` — claim promoted!",
+                            "type": "log", "stage": "testbench", "level": "warn" if source == "spec_derived" else "info",
+                            "line": f"[auto-verify] Scoreboard from the {origin} failed on the DUT; not promoted"
+                            + (" (either the checker misreads the spec or the RTL deviates from it — review)" if source == "spec_derived" else ""),
                         }
-        except ScoreboardFillError as sfe:
-            yield {"type": "log", "stage": "testbench", "level": "warn", "line": f"[auto-verify] Scoreboard fill skipped: {sfe.public}"}
-        except Exception as exc:
-            yield {"type": "log", "stage": "testbench", "level": "warn", "line": public_error(exc, "Scoreboard synthesis")}
+            except ScoreboardFillError as sfe:
+                yield {"type": "log", "stage": "testbench", "level": "warn", "line": f"[auto-verify] Scoreboard fill from the {origin} skipped: {sfe.public}"}
+            except Exception as exc:
+                yield {"type": "log", "stage": "testbench", "level": "warn", "line": public_error(exc, "Scoreboard synthesis")}
 
     # 2b. Optional full LLM layered TB generation when requested.
     elif use_llm_eff and llm_tb_complete:
@@ -919,15 +972,9 @@ async def run_auto_verify_pipeline(
     tb_sv = stamp_tb_header(tb_sv, engine=tb_engine, model=model_label, protocol=proto)
 
     # ---- Stage 3f: Spec traceability + statically checkable spec facts ----
-    if spec_ir.get("verification_items") or spec_ir.get("reset_style", {}).get("kind") or spec_ir.get("timing"):
+    checks = [asdict(f) for f in contract.findings] if contract and contract.origin == "merged" else []
+    if spec_ir.get("verification_items") or checks:
         yield {"type": "stage", "stage": "spec", "status": "running", "message": "Tracing spec verification items to tests and assertions…"}
-        rst_port = (classify_ports(mod0.get("ports") or []).get("rst") or {}).get("name") or ""
-        checks = [
-            c for c in (
-                reset_style_check(spec_ir.get("reset_style"), rtl_blob, rst_port),
-                bit_period_check(spec_ir.get("timing"), mod0.get("parameters") or {}, UART_PERIOD_PARAMS),
-            ) if c
-        ]
         entries = bench_tests(tb_sv, UART_TX_TEST_TAGS) + property_entries(formal_res.get("properties") or [])
         results: Dict[str, str] = {}
         if spec_ir.get("verification_items") and have_v and any(e["kind"] == "test" for e in entries):
@@ -1023,6 +1070,7 @@ async def run_auto_verify_pipeline(
         model=model_label,
         seeds=list(run_seeds),
         claim_label=claim_label,
+        checker_source=checker_source,
         level=level,
         profile=prof,
         reproduce_command=repro_cmd,

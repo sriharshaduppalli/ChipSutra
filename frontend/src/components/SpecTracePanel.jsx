@@ -14,11 +14,17 @@ const STATUS_TEXT = {
   untraced: "no test",
 };
 
-export default function SpecTracePanel({ result }) {
-  if (!result) return null;
-  const items = result.trace?.items || [];
-  const checks = result.checks || [];
-  if (!items.length && !checks.length) return null;
+const CHECK_STYLE = {
+  match: "text-emerald-300",
+  mismatch: "text-red-300",
+  unbound: "text-amber-300",
+};
+
+export default function SpecTracePanel({ result, contract }) {
+  const items = result?.trace?.items || [];
+  const checks = result?.checks || [];
+  const ambiguities = contract?.ambiguities || [];
+  if (!items.length && !checks.length && !ambiguities.length) return null;
   return (
     <div className="space-y-2" data-testid="spec-trace-panel">
       <div className="font-mono text-xs uppercase tracking-widest text-slate-400">Spec Traceability</div>
@@ -39,13 +45,20 @@ export default function SpecTracePanel({ result }) {
           </div>
         )}
         {checks.map((c) => (
-          <div
-            key={c.check}
-            className={`font-mono text-[11px] ${c.status === "mismatch" ? "text-red-300" : "text-emerald-300"}`}
-          >
+          <div key={c.check} className={`font-mono text-[11px] ${CHECK_STYLE[c.status] || "text-slate-300"}`}>
             {c.check}: {c.status} — {c.detail}
           </div>
         ))}
+        {ambiguities.length > 0 && (
+          <div className="space-y-1" data-testid="spec-ambiguities">
+            {ambiguities.map((a) => (
+              <div key={a.id} className={`font-mono text-[11px] ${a.blocking ? "text-amber-300" : "text-slate-300"}`}>
+                {a.id}{a.blocking ? " (needs an answer)" : ""}: {a.question}
+                {a.default ? ` Assumed: ${a.default}.` : ""}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="font-mono text-[10px] text-slate-500">
           Simulation trace, not a proof. Power, area and clock gating need synthesis and power tools.
         </div>

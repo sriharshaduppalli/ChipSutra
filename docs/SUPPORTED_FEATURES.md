@@ -9,7 +9,8 @@ Use this matrix to set expectations for **Community Edition** users and contribu
 | Module | Status | Notes |
 |--------|--------|-------|
 | Pure SV testbench (closed loop) | ✅ | Layered class TB; Verilator compile → sim → one mutant. Every result carries a **claim label** (below) |
-| UVM / OVM / VMM testbench | ✅ | LLM output for a vendor simulator; **not run on Verilator**; human review required |
+| UVM testbench | ✅ | LLM output for a vendor simulator; **not run on Verilator**; human review required. OVM/VMM requests are still accepted by the API and served as the Pure SV equivalent, but are no longer offered in the UI |
+| Verification contract | 🧪 | One description of the DUT built from the spec and/or the RTL (ports, clock, reset, timing, requirements, verification items, ambiguities). When both are given, spec/RTL disagreements on ports, reset style and bit period become findings; under the `signoff` profile a mismatch blocks |
 | SVA assertions | ✅ | |
 | Checkers / reference models | ✅ | |
 | Covergroups | ✅ | |
@@ -31,7 +32,7 @@ Every testbench Generate returns a `claim` (also shown as a badge in the UI and 
 | **unproven · user VIP** | AXI4 burst / ACE / CHI / PCIe / CXL / UCIe / DDR / USB / MIPI port set | No pin-level golden is invented; attach your VIP |
 | **refuse** | No port list; VHDL entity; interface/modport ports; unpacked array ports | No bench is generated; the reason is returned |
 
-Intake accepts **RTL** (Verilog-1995/2001, SystemVerilog, parameterised widths, typedef ports, multi-clock, inout) and **specifications** (`.md`, `.txt`, `.docx`, `.pdf` via `pypdf`) that list ports as `input [7:0] data`, `data: input, 8-bit`, or a markdown table. A spec-derived bench is compiled against a generated port stub and labelled `from spec`; it is never simulated as proof because there is no RTL. One file with several modules benches the **first module with ports** and says so. Register fields are never invented (RAL only from a user CSR list).
+Intake accepts **RTL** (Verilog-1995/2001, SystemVerilog, parameterised widths, typedef ports, multi-clock, inout) and **specifications** (`.md`, `.txt`, `.docx`, `.pdf` via `pypdf`) that list ports as `input [7:0] data`, `data: input, 8-bit`, or a markdown table. A spec-derived bench is compiled against a generated port stub and labelled `from spec`; it is never simulated as proof because there is no RTL. When RTL **and** a spec document are selected, the RTL is the DUT and the spec's numbered requirements drive the checker (the model sees the requirements, not the RTL); the claim label does not change until Auto-Verify kills a mutant with that checker. One file with several modules benches the **first module with ports** and says so. Register fields are never invented (RAL only from a user CSR list).
 
 Proof ladder (`python scripts/prove_designs.py` from `backend/`): 21 golden DUTs compile, PASS, and kill a mutant; 10 RTL styles are admitted and run; 4 specs compile against stubs; 7 negatives carry the right label.
 
@@ -81,7 +82,7 @@ Every closed-loop Generate that reaches a sim run stores a hash-stamped evidence
 | `simulator` | Engine, version, provenance, and `is_tool_of_record` (true only for VCS/Xcelium/Questa/Riviera/DSim) |
 | `runs.sim` | pass/fail, seeds, sim-log SHA and size |
 | `runs.mutation` | kill rate, killed/survived/invalid/total |
-| `gates` | `g_compile`, `g_sim`, `g_claim`, `g_tool_of_record`, `g_mutation`, `g_coverage`, `g_formal` — each pass/fail/missing and whether it is **required** |
+| `gates` | `g_compile`, `g_sim`, `g_claim`, `g_independent_checker`, `g_tool_of_record`, `g_mutation`, `g_coverage`, `g_formal` — each pass/fail/missing and whether it is **required** |
 | `waivers` | gate, owner, reason, expiry, and whether the waiver is `valid` |
 | `decision` | `PASS` / `CONDITIONAL_PASS` / `FAIL` plus the exact blocker and condition text |
 | `signature` | named human acceptance; void until signed |
