@@ -13,10 +13,31 @@ from dv.interfaces.render import checker_instance, render_checker, render_sv_cla
 from dv.oracle.base import model_type_names, render_model, render_scoreboard
 
 
+def _generator(plan: BenchPlan) -> List[str]:
+    out = [
+        "// Generator: randomizes each stimulus transaction the tests send. Constraints",
+        "// belong in the transaction classes, so every test sees them.",
+        f"class {plan.dut}_generator;",
+        "  int unsigned generated;",
+        "  function new();",
+        "    generated = 0;",
+        "  endfunction",
+    ]
+    for b in plan.imap.bindings:
+        if b.active:
+            out += [
+                f"  function bit next_{b.name}({plan.prefix(b)}_txn t);",
+                "    generated++;",
+                "    return t.randomize();",
+                "  endfunction",
+            ]
+    return out + ["endclass", ""]
+
+
 def _env(plan: BenchPlan) -> List[str]:
     in_t, out_t, _, sb_cls = model_type_names(plan.dut)
     m = plan.model
-    decls, build, start, idle = [], [], [], []
+    decls, build, start, idle = [f"  {plan.dut}_generator gen;"], ["    gen = new();"], [], []
     for b in plan.imap.bindings:
         p, nm = plan.prefix(b), b.name
         decls += [f"  mailbox #({p}_txn) mb_{nm};", f"  {p}_monitor mon_{nm};"]
@@ -67,6 +88,7 @@ def _test(plan: BenchPlan) -> List[str]:
         send={b.name: [f"env.drv_{b.name}.drive(t);"] for b in active},
         drv={b.name: f"env.drv_{b.name}" for b in active},
         mon={b.name: f"env.mon_{b.name}" for b in plan.imap.bindings},
+        randomize={b.name: f"env.gen.next_{b.name}(t)" for b in active},
     )
     return [
         f"class {plan.dut}_test;",
@@ -95,6 +117,7 @@ def render_sv(plan: BenchPlan) -> str:
     parts.append("\n".join(typedefs(plan, "txn")))
     parts.append(render_model(plan.model, dut))
     parts.append(render_scoreboard(plan.model, dut))
+    parts.append("\n".join(_generator(plan)))
     parts.append("\n".join(_env(plan)))
     parts.append("\n".join(_test(plan)))
 
@@ -130,6 +153,8 @@ def render_sv(plan: BenchPlan) -> str:
         "  initial begin",
         f"    {dut}_test test;",
         "    int unsigned errors;",
+        f'    $dumpfile("{dut}_tb.vcd");',
+        f"    $dumpvars(0, {dut}_tb);",
         f"    void'($urandom({plan.seed}));",
         *pre,
         "    test = new(vif);",

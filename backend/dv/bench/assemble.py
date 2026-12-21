@@ -125,13 +125,16 @@ def test_class_body(
     send: Dict[str, List[str]],
     drv: Dict[str, str],
     mon: Dict[str, str],
+    randomize: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """Members and tasks shared by the Pure SV and UVM test classes.
 
-    `send[name]` is the body of `send_<name>(t)`, `drv[name]` the driver handle
-    and `mon[name]` the monitor handle for each binding, in the methodology's
-    own terms. Everything else is identical text.
+    `send[name]` is the body of `send_<name>(t)`, `drv[name]` the driver handle,
+    `mon[name]` the monitor handle and `randomize[name]` the expression that
+    randomizes `t` (default `t.randomize()`) for each binding, in the
+    methodology's own terms. Everything else is identical text.
     """
+    randomize = randomize or {}
     m = plan.model
     out: List[str] = []
     for b in plan.imap.bindings:
@@ -158,7 +161,7 @@ def test_class_body(
         if b.name in drv:
             out += [
                 f"  function void rand_{b.name}({b.name}_t t);",
-                f'    if (!t.randomize()) fail("randomize failed for {b.name}");',
+                f'    if (!{randomize.get(b.name, "t.randomize()")}) fail("randomize failed for {b.name}");',
                 "  endfunction",
                 f"  task send_{b.name}({b.name}_t t);",
                 *indent(send[b.name], 4),

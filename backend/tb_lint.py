@@ -89,6 +89,11 @@ def extract_sv(text: str) -> str:
     return body.strip() + ("\n" if body.strip() else "")
 
 
+_DECL_WITH_INIT = re.compile(
+    r"^\s*(?:logic|reg|bit|wire|integer|int|byte)\b(?:\s+\[[^\]]+\])?\s+([A-Za-z_]\w*)\s*=[^=]", re.I
+)
+
+
 def _declared_idents(sv: str) -> set:
     names: set = set()
     for m in re.finditer(
@@ -104,6 +109,11 @@ def _declared_idents(sv: str) -> set:
     # queues: logic [7:0] q[$];
     for m in re.finditer(r"\b([A-Za-z_]\w*)\s*\[\s*\$\s*\]", sv):
         names.add(m.group(1).lower())
+    # with an initializer: logic clk = 1'b0;
+    for line in sv.splitlines():
+        m = _DECL_WITH_INIT.match(line)
+        if m:
+            names.add(m.group(1).lower())
     return names
 
 

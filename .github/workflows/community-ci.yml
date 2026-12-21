@@ -130,7 +130,7 @@ jobs:
           DB_NAME: chipsutra_ci
         run: >-
           python -m pytest -q -m verilator tests/test_reference_tbs.py
-          tests/test_interfaces.py tests/test_bench_assembler.py
+          tests/test_interfaces.py tests/test_bench_assembler.py tests/test_bench_route.py
 
       - name: Lint golden DUTs
         working-directory: backend/knowledge/golden

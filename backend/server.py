@@ -100,6 +100,8 @@ from spec_checklist import (
     exploratory_stub_rtl,
     spec_gate_blocks,
 )
+from dv.bench import ENGINE as ASSEMBLED_ENGINE
+from dv.bench import route_bench
 from dv.contract import contract_from_rtl, contract_from_spec, merge_contracts
 from rtlgen import refine_rtl, rtl_summary, shell_prompt_block, spec2rtl_repair_rounds
 from spec_ir import extract_spec_ir, spec_ir_prompt_block
@@ -2141,6 +2143,7 @@ async def generate_stream(
     skeleton_sv = ""
     ref_tb = ""
     hint_tb = ""
+    routed_bench = None
     gen_mode_l = (inp.gen_mode or "auto").lower().strip()
     if inp.module == "testbench" and parsed_modules and parsed_modules[0].get("ports"):
         ref_tb = render_randomized_tb(parsed_modules[0], cycles=max(cycles, 48), seed=seed)
@@ -2158,10 +2161,14 @@ async def generate_stream(
             if _bus_proto in ("axi_lite", "axi4_lite", "axi", "apb", "apb3", "apb4"):
                 skeleton_sv = ref_tb  # render_randomized_tb — VIP handshake + model_reg
             else:
+                routed_bench = route_bench(parsed_modules[0], "sv", seed=seed)
+                if routed_bench is not None:
+                    hint_tb = routed_bench.tb
                 skeleton_sv = hint_tb
             style = "class_sv"
         elif tb_meth == "uvm":
-            hint_tb = render_uvm_smoke_tb(parsed_modules[0], cycles=cycles)
+            routed_bench = route_bench(parsed_modules[0], "uvm", seed=seed)
+            hint_tb = routed_bench.tb if routed_bench is not None else render_uvm_smoke_tb(parsed_modules[0], cycles=cycles)
             skeleton_sv = hint_tb  # DUT-correct fallback for choose_testbench_output
             style = "uvm"
         elif tb_meth in ("ovm", "vmm"):
@@ -2460,6 +2467,17 @@ async def generate_stream(
                 elif engine_tag in ("skeleton", "skeleton_legacy_equiv") and final:
                     # prefer_deterministic_tb / opaque-spec already filled final + progress.
                     pass
+                elif routed_bench is not None and skeleton_sv == routed_bench.tb:
+                    yield _sse({
+                        "type": "progress",
+                        "stage": "skeleton",
+                        "message": (
+                            f"{routed_bench.message()} (skipped LLM). "
+                            "Set gen_mode=llm to force chipsutra-vlsi."
+                        ),
+                    })
+                    final = skeleton_sv
+                    engine_tag = "skeleton"
                 else:
                     yield _sse({
                         "type": "progress",
@@ -2722,6 +2740,15 @@ async def generate_stream(
                     raw = "".join(raw_chunks)
                     final = raw
                     engine_tag = "llm"
+            if (
+                inp.module == "testbench"
+                and routed_bench is not None
+                and engine_tag == "skeleton"
+                and final == routed_bench.tb
+            ):
+                engine_tag = ASSEMBLED_ENGINE
+                learning["assembled_bench"] = routed_bench.summary()
+                learning["checker_source"] = routed_bench.plan.model.checker_source
             sva_learning: Optional[dict] = None
             checker_learning: Optional[dict] = None
             fcov_learning: Optional[dict] = None
@@ -2738,6 +2765,7 @@ async def generate_stream(
                 "skeleton",
                 "skeleton_fallback",
                 "skeleton_legacy_equiv",
+                ASSEMBLED_ENGINE,
             ):
                 ports = [
                     p.get("name")
@@ -3025,7 +3053,7 @@ async def generate_stream(
                 engine_tag = "llm"
             stamp_engine = (
                 engine_tag
-                if engine_tag in ("skeleton", "skeleton_fallback", "llm_repaired")
+                if engine_tag in ("skeleton", "skeleton_fallback", "llm_repaired", ASSEMBLED_ENGINE)
                 else "llm"
             )
             final = stamp_tb_header(
