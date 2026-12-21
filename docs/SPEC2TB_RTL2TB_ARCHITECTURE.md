@@ -174,7 +174,7 @@ Generate and Auto-Verify call the same staged pipeline, extracted from `run_auto
    - turn disagreements between versions into ambiguity questions.
 4. Assemble the bench.
    - **No RTL yet:** compile against `bench_claim.dut_stub_sv`.
-   - **RTL arrives (spec2rtl output or an upload):** merge the contracts, bind ports, and run either lane.
+   - **RTL arrives (spec2rtl output or an upload):** merge the contracts, bind ports, and run either lane. spec2rtl itself is described in [SPEC2RTL_ARCHITECTURE.md](./SPEC2RTL_ARCHITECTURE.md).
 5. Triage mismatches as an RTL bug, a model bug or a spec ambiguity, using `debug_agent.py`. The model is never edited to match the RTL without a spec citation, the same rule as the golden hold in `closed_loop.py`.
 
 ### rtl2tb (RTL in)
