@@ -11,6 +11,7 @@ Use this matrix to set expectations for **Community Edition** users and contribu
 | Pure SV testbench (closed loop) | ✅ | Layered class TB; Verilator compile → sim → one mutant. Every result carries a **claim label** (below) |
 | UVM testbench | ✅ | LLM output for a vendor simulator; **not run on Verilator**; human review required. OVM/VMM requests are still accepted by the API and served as the Pure SV equivalent, but are no longer offered in the UI |
 | Verification contract | 🧪 | One description of the DUT built from the spec and/or the RTL (ports, clock, reset, timing, requirements, verification items, ambiguities). When both are given, spec/RTL disagreements on ports, reset style and bit period become findings; under the `signoff` profile a mismatch blocks |
+| Interface library | 🧪 | Drivers, monitors and protocol checkers for plain wires, valid/ready stream, strobe with busy, APB, AXI-Lite and UART line, rendered as Pure SV classes or UVM agents. The contract lists the interfaces found. Protocol benches check protocol rules only; they have no functional oracle. Not yet used by the generated benches (M3) ([design](./SPEC2TB_RTL2TB_ARCHITECTURE.md)) |
 | SVA assertions | ✅ | |
 | Checkers / reference models | ✅ | |
 | Covergroups | ✅ | |

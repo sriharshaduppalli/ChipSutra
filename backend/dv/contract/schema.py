@@ -3,9 +3,9 @@ rtl2tb both produce and every later stage reads.
 
 Every entry carries `src`, the place it came from (`spec:L12`,
 `rtl:uart_tx.sv:L5`, `user`, `llm`), so a test, check or finding can be traced
-to the line that asked for it. `interfaces`, `transactions`, `behaviour`,
-`checks` and `coverage` stay empty until the interface library and the oracle
-layer fill them.
+to the line that asked for it. `interfaces` holds the interface-library
+bindings (`dv.interfaces`); `transactions`, `behaviour`, `checks` and
+`coverage` stay empty until the oracle layer fills them.
 """
 from __future__ import annotations
 
@@ -233,6 +233,18 @@ class Contract:
                 if ref not in known:
                     problems.append(f"verification item {v.id} covers unknown id {ref!r}")
 
+        for row in self.interfaces:
+            if not isinstance(row, dict) or not row.get("name") or not row.get("protocol"):
+                problems.append("interface without a name or protocol")
+                continue
+            signals = row.get("signals") or {}
+            if not isinstance(signals, dict):
+                problems.append(f"interface {row['name']}: signals must be an object")
+                continue
+            for role, port in signals.items():
+                if self.ports and not self.port(str(port)):
+                    problems.append(f"interface {row['name']}: {role} -> {port!r} is not a port")
+
         for key in ("clk_hz", "baud", "clks_per_bit"):
             val = getattr(self.timing, key)
             if val is not None and (not isinstance(val, (int, float)) or val <= 0):
@@ -261,6 +273,11 @@ class Contract:
             "non_functional": [asdict(n) for n in self.non_functional],
             "ambiguities": [asdict(a) for a in self.ambiguities],
             "timing": {k: v for k, v in asdict(self.timing).items() if v not in (None, "")},
+            "interfaces": [
+                {k: row.get(k, "") for k in ("name", "protocol", "role")}
+                for row in self.interfaces
+                if isinstance(row, dict)
+            ],
             "findings": [asdict(f) for f in self.findings],
             "provenance": dict(self.provenance),
         }

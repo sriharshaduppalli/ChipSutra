@@ -1,15 +1,16 @@
 """Merge a spec contract with an RTL contract and report where they disagree.
 
-The RTL is the design under test, so ports, parameters and measured reset style
-come from it. Intent (requirements, verification items, non-functional targets,
+The RTL is the design under test, so ports, parameters, measured reset style and
+interface bindings come from it. Intent (requirements, verification items, non-functional targets,
 ambiguities, timing) comes from the spec. Each disagreement becomes a finding;
 port names that do not line up at all are `unbound` (a binding problem, not yet
 a contradiction).
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from core.pin_roles import BIT_PERIOD_PARAMS
 from dv.contract.schema import Contract, Design, Finding
@@ -71,6 +72,20 @@ def bit_period_finding(spec: Contract, rtl: Contract) -> Optional[Finding]:
     return Finding(f["check"], f["status"], f["detail"]) if f else None
 
 
+def merged_interfaces(rtl: Contract, clks_per_bit: Optional[int], source: str) -> List[Dict[str, Any]]:
+    """RTL interface bindings; a UART line with no bit period takes the spec's."""
+    rows = [copy.deepcopy(r) for r in rtl.interfaces]
+    if not clks_per_bit:
+        return rows
+    for row in rows:
+        params = row.get("params") or {}
+        if row.get("protocol") == "uart_line" and not params.get("clks_per_bit"):
+            params.update(clks_per_bit=clks_per_bit, clks_per_bit_source=source or "specification")
+            row["params"] = params
+            row["notes"] = [n for n in row.get("notes") or [] if not str(n).startswith("bit period unknown")]
+    return rows
+
+
 def merge_contracts(spec: Optional[Contract], rtl: Optional[Contract]) -> Optional[Contract]:
     """One contract for the design under test, with spec/RTL findings attached."""
     if spec is None or rtl is None:
@@ -101,6 +116,7 @@ def merge_contracts(spec: Optional[Contract], rtl: Optional[Contract]) -> Option
         non_functional=list(spec.non_functional),
         ambiguities=list(spec.ambiguities),
         timing=timing,
+        interfaces=merged_interfaces(rtl, timing.clks_per_bit, timing.clks_per_bit_source),
         findings=findings,
         provenance={**spec.provenance, **rtl.provenance},
     )

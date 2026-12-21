@@ -1,19 +1,22 @@
 """Verification contract from RTL.
 
 Ports, parameters, clock, reset (with the style measured from the sensitivity
-lists), protocol and a coarse design kind. Nothing about intended behaviour is
+lists), protocol, a coarse design kind and the interface-library bindings. Nothing about intended behaviour is
 read from the RTL: that would make any oracle built on it a copy of the
 implementation.
 """
 from __future__ import annotations
 
-from typing import Optional
+import logging
+from typing import Any, Dict, List, Optional
 
 from core.pin_roles import BIT_PERIOD_PARAMS
 from dv.contract.schema import Clock, Contract, Design, Port, Reset, Timing, line_ref, text_digest
 from rtl_ports import extract_modules
 from spec_trace import rtl_reset_style
 from tb_skeleton import classify_ports
+
+logger = logging.getLogger("chipsutra.dv.contract")
 
 
 def _kind(rtl: str, module: dict, has_clock: bool) -> str:
@@ -37,6 +40,19 @@ def _protocol(rtl: str, module: dict) -> str:
         return str(classify_dut([module], rtl_text=rtl).get("protocol") or "generic")
     except Exception:
         return "generic"
+
+
+def _interfaces(module: dict, clks_per_bit: Optional[int], src: str) -> List[Dict[str, Any]]:
+    try:
+        from dv.interfaces import bind_interfaces
+
+        rows = bind_interfaces(module, clks_per_bit=clks_per_bit).rows()
+    except Exception as exc:
+        logger.warning("interface binding failed for %s: %s", module.get("name"), type(exc).__name__)
+        return []
+    for row in rows:
+        row["src"] = src
+    return rows
 
 
 def contract_from_rtl(rtl: str, *, top: str = "", file_name: str = "") -> Optional[Contract]:
@@ -92,5 +108,6 @@ def contract_from_rtl(rtl: str, *, top: str = "", file_name: str = "") -> Option
             else []
         ),
         timing=timing,
+        interfaces=_interfaces(module, timing.clks_per_bit, prefix),
         provenance={"rtl_sha256": text_digest(rtl), "rtl_extractor": "rtl_ports"},
     )
