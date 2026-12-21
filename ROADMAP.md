@@ -85,6 +85,16 @@ One verification engine with two front doors (specification or RTL), with Pure S
 - [ ] M9 Evaluation, promotion, learning
 - [ ] M10 Sign-off certificate
 
+### Next — spec2rtl (stages S1 to S4)
+
+Contract-driven RTL generation, checked by the spec2tb bench:
+**[docs/SPEC2RTL_ARCHITECTURE.md](./docs/SPEC2RTL_ARCHITECTURE.md)**.
+
+- [ ] S1 Contract shell, compile, synthesis and interface gates, repair loop
+- [ ] S2 Parametric templates for the golden families
+- [ ] S3 Verification with the spec2tb bench and RTL claim labels
+- [ ] S4 Evidence, training pairs and evaluation suite
+
 Industry gap matrix: **[docs/INDUSTRY_EDA_GAPS.md](./docs/INDUSTRY_EDA_GAPS.md)**.
 Lint rules: **[docs/RULES.md](./docs/RULES.md)**.
 
