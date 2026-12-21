@@ -13,6 +13,7 @@ from core.errors import public_error
 from core.toolchain import MODEL_DEFAULT, MODEL_FAST, MODEL_LARGE
 
 from llm_provider import ollama_runtime_options
+from ollama_auth import ollama_headers, ollama_headers_or_empty
 
 logger = logging.getLogger("chipsutra.llm_router")
 
@@ -48,7 +49,7 @@ def _installed_names(ollama_url: str) -> List[str]:
     try:
         import requests as _req
 
-        r = _req.get(f"{ollama_url.rstrip('/')}/api/tags", timeout=4)
+        r = _req.get(f"{ollama_url.rstrip('/')}/api/tags", timeout=4, headers=ollama_headers_or_empty())
         r.raise_for_status()
         return [m.get("name", "") for m in r.json().get("models", [])]
     except Exception as e:
@@ -200,11 +201,6 @@ async def prewarm_ollama(model: Optional[str] = None) -> Dict[str, Any]:
     global _PREWARM_STATE
     url = (os.environ.get("OLLAMA_URL") or "").rstrip("/")
     tag = model or preferred_model()
-    # If preferred is 7b but not installed yet, fall back to 3b for prewarm
-    if url:
-        installed = _installed_names(url)
-        if not _name_matches(installed, tag) and _name_matches(installed, model_3b()):
-            tag = _pick_installed(installed, model_3b()) or model_3b()
     _PREWARM_STATE = {"attempted": True, "ok": False, "model": tag, "error": None}
     if not url:
         _PREWARM_STATE["error"] = "OLLAMA_URL unset"
@@ -212,6 +208,11 @@ async def prewarm_ollama(model: Optional[str] = None) -> Dict[str, Any]:
     if os.environ.get("OLLAMA_PREWARM", "true").lower() in ("0", "false", "no"):
         _PREWARM_STATE["error"] = "disabled"
         return _PREWARM_STATE
+    # If preferred is 7b but not installed yet, fall back to 3b for prewarm
+    installed = _installed_names(url)
+    if not _name_matches(installed, tag) and _name_matches(installed, model_3b()):
+        tag = _pick_installed(installed, model_3b()) or model_3b()
+        _PREWARM_STATE["model"] = tag
 
     import httpx
 
@@ -225,7 +226,7 @@ async def prewarm_ollama(model: Optional[str] = None) -> Dict[str, Any]:
     try:
         timeout = float(os.environ.get("OLLAMA_PREWARM_TIMEOUT", "180"))
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0)) as client:
-            r = await client.post(f"{url}/api/chat", json=payload)
+            r = await client.post(f"{url}/api/chat", json=payload, headers=ollama_headers())
             if r.status_code >= 400:
                 _PREWARM_STATE["error"] = f"HTTP {r.status_code}: {r.text[:200]}"
                 logger.warning("Ollama prewarm failed: %s", _PREWARM_STATE["error"])

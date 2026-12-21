@@ -1,0 +1,55 @@
+# Build the ChipSutra frontend (nginx SPA) and deploy it to Cloud Run.
+#
+#   gcloud builds submit --config deploy/gcp/cloudbuild-web.yaml --region us-central1 \
+#     --substitutions _API_URL=https://chipsutra-api-<hash>-uc.a.run.app .
+substitutions:
+  _REGION: us-central1
+  _REPO: chipsutra
+  _SERVICE: chipsutra-web
+  _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/chipsutra-web
+  _API_URL: ""
+
+serviceAccount: projects/${PROJECT_ID}/serviceAccounts/chipsutra-deployer@${PROJECT_ID}.iam.gserviceaccount.com
+timeout: 1200s
+options:
+  logging: CLOUD_LOGGING_ONLY
+  dynamicSubstitutions: true
+
+steps:
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -euc
+      - |
+        test -n "${_API_URL}" || { echo "_API_URL is required (URL of chipsutra-api)" >&2; exit 1; }
+        docker build \
+          --file=frontend/Dockerfile \
+          --build-arg="REACT_APP_BACKEND_URL=${_API_URL}" \
+          --tag="${_IMAGE}:${BUILD_ID}" \
+          --tag="${_IMAGE}:latest" \
+          frontend
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: [push, --all-tags, "${_IMAGE}"]
+
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -euc
+      - |
+        gcloud run deploy "${_SERVICE}" \
+          --image="${_IMAGE}:${BUILD_ID}" \
+          --region="${_REGION}" \
+          --service-account="chipsutra-llm@${PROJECT_ID}.iam.gserviceaccount.com" \
+          --allow-unauthenticated \
+          --port=80 \
+          --cpu=1 \
+          --memory=256Mi \
+          --concurrency=80 \
+          --min-instances=0 \
+          --max-instances=1 \
+          --cpu-throttling \
+          --labels="app=chipsutra,component=web"

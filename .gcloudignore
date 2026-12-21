@@ -1,0 +1,7 @@
+# Cloud Build uploads only what the images need (deploy/gcp/README.md).
+/*
+!/backend/
+!/models/
+!/deploy/
+!/frontend/
+#!include:.gitignore

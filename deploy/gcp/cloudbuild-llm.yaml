@@ -1,0 +1,65 @@
+# Build ChipSutra-VLSI (Ollama with the model baked in) and deploy it as a PRIVATE
+# Cloud Run service. Only the API's service account may invoke it.
+#
+#   gcloud builds submit --config deploy/gcp/cloudbuild-llm.yaml --region us-central1 .
+#
+# GPU test session (billed per instance-second, see deploy/gcp/README.md):
+#   --substitutions _MODEL_TAG=7b,_TARGET=gpu,_SERVICE=chipsutra-llm-gpu
+substitutions:
+  _REGION: us-central1
+  _REPO: chipsutra
+  _MODEL_TAG: 3b
+  _TARGET: cpu
+  _SERVICE: chipsutra-llm
+  _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/chipsutra-vlsi-${_MODEL_TAG}-${_TARGET}
+
+serviceAccount: projects/${PROJECT_ID}/serviceAccounts/chipsutra-deployer@${PROJECT_ID}.iam.gserviceaccount.com
+timeout: 2400s
+options:
+  logging: CLOUD_LOGGING_ONLY
+  dynamicSubstitutions: true
+
+steps:
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --file=deploy/gcp/llm.Dockerfile
+      - --target=${_TARGET}
+      - --build-arg=MODEL_TAG=${_MODEL_TAG}
+      - --tag=${_IMAGE}:${BUILD_ID}
+      - .
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: [push, "${_IMAGE}:${BUILD_ID}"]
+
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -euc
+      - |
+        if [ "${_TARGET}" = "gpu" ]; then
+          sizing="--gpu=1 --gpu-type=nvidia-l4 --no-gpu-zonal-redundancy --no-cpu-throttling --cpu=4 --memory=16Gi"
+        else
+          sizing="--cpu=4 --memory=8Gi"
+        fi
+        gcloud run deploy "${_SERVICE}" \
+          --image="${_IMAGE}:${BUILD_ID}" \
+          --region="${_REGION}" \
+          --service-account="chipsutra-llm@${PROJECT_ID}.iam.gserviceaccount.com" \
+          --no-allow-unauthenticated \
+          --port=8080 \
+          --concurrency=4 \
+          --timeout=900 \
+          --min-instances=0 \
+          --max-instances=1 \
+          --execution-environment=gen2 \
+          --cpu-boost \
+          --labels="app=chipsutra,component=llm,model=${_MODEL_TAG}" \
+          $$sizing
+        gcloud run services add-iam-policy-binding "${_SERVICE}" \
+          --region="${_REGION}" \
+          --member="serviceAccount:chipsutra-api@${PROJECT_ID}.iam.gserviceaccount.com" \
+          --role=roles/run.invoker >/dev/null

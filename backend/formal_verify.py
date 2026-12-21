@@ -91,7 +91,8 @@ def _render_sva_driver_harness(
 
     init_lines = [f"    {clk} = 1'b0;"]
     if rst:
-        init_lines.append(f"    {rst} = {'1\'b0' if rst_low else '1\'b1'};")
+        rst_init = "1'b0" if rst_low else "1'b1"
+        init_lines.append(f"    {rst} = {rst_init};")
     for p in stim_ports:
         init_lines.append(f"    {p['name']} = '0;")
 

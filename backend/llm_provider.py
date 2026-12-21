@@ -14,6 +14,7 @@ import httpx
 
 from core.errors import public_error
 from core.toolchain import MODEL_DEFAULT, MODEL_FAST
+from ollama_auth import ollama_headers, ollama_headers_or_empty
 
 logger = logging.getLogger("chipsutra.llm")
 
@@ -65,7 +66,7 @@ def _ollama_tag_names() -> list:
     try:
         import requests as _req
 
-        r = _req.get(f"{OLLAMA_URL}/api/tags", timeout=4)
+        r = _req.get(f"{OLLAMA_URL}/api/tags", timeout=4, headers=ollama_headers_or_empty())
         r.raise_for_status()
         names = [m.get("name", "") for m in r.json().get("models", [])]
         _TAGS_CACHE["at"] = now
@@ -295,7 +296,9 @@ async def stream_chat(
         # Time-box 7B so Generate never hangs 10–15 min; skeleton is the floor.
         ollama_timeout = float(os.environ.get("OLLAMA_HTTP_TIMEOUT", "180"))
         async with httpx.AsyncClient(timeout=httpx.Timeout(ollama_timeout, connect=20.0)) as client:
-            async with client.stream("POST", f"{OLLAMA_URL}/api/chat", json=payload) as resp:
+            async with client.stream(
+                "POST", f"{OLLAMA_URL}/api/chat", json=payload, headers=ollama_headers()
+            ) as resp:
                 if resp.status_code >= 400:
                     body = (await resp.aread()).decode("utf-8", errors="ignore")[:500]
                     hint = (

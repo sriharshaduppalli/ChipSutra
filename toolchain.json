@@ -25,7 +25,7 @@
     "debian": "debian:bookworm-slim",
     "mongo": "mongo:6",
     "redis": "redis:7-alpine",
-    "ollama": "ollama/ollama:latest",
+    "ollama": "ollama/ollama:0.40.25",
     "caddy": "caddy:2-alpine"
   },
   "eda": {
@@ -55,6 +55,7 @@
     "knowledge": "backend/knowledge"
   },
   "ollama": {
+    "version": "0.40.25",
     "download_url": "https://ollama.com/download",
     "winget_id": "Ollama.Ollama"
   },
