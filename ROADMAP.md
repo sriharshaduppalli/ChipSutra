@@ -69,6 +69,22 @@ Architecture spine for advanced DV / sign-off readiness:
 - [x] UCIS fixture corpus in CI for vendor dialect drift
 - [x] Screen recording / first-project wizard polish
 
+### Next — spec2tb and rtl2tb (milestones M1 to M10)
+
+One verification engine with two front doors (specification or RTL), with Pure SV and UVM output:
+**[docs/SPEC2TB_RTL2TB_ARCHITECTURE.md](./docs/SPEC2TB_RTL2TB_ARCHITECTURE.md)**.
+
+- [ ] M1 Verification contract foundation
+- [ ] M2 Interface library v1
+- [ ] M3 Oracle layer, bench assembler, spec traceability
+- [ ] M4 spec2tb
+- [ ] M5 rtl2tb
+- [ ] M6 One engine, both outputs
+- [ ] M7 Stimulus and regression intelligence
+- [ ] M8 Formal strengthening and waivers
+- [ ] M9 Evaluation, promotion, learning
+- [ ] M10 Sign-off certificate
+
 Industry gap matrix: **[docs/INDUSTRY_EDA_GAPS.md](./docs/INDUSTRY_EDA_GAPS.md)**.
 Lint rules: **[docs/RULES.md](./docs/RULES.md)**.
 
