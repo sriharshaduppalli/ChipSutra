@@ -12,7 +12,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional, Tuple
 
-from dv_verify import verify_testbench, verilator_bin
+from dv_verify import TOOLCHAIN_REASON, is_toolchain_failure, verify_testbench, verilator_bin
 
 
 def _mut_off_by_one(rtl: str) -> Optional[str]:
@@ -184,7 +184,13 @@ def mutation_worker_count(n_jobs: int, requested: Optional[int] = None) -> int:
 
 
 def _classify_mutant_run(mname: str, r: Dict) -> Dict:
-    """Killed = TB failed the buggy DUT. Build errors are invalid mutants."""
+    """Killed = TB failed the buggy DUT. Build errors are invalid mutants.
+
+    A toolchain outage says nothing about the mutant, so it is neither a kill
+    nor a survivor and is left out of the denominator.
+    """
+    if is_toolchain_failure(r):
+        return {"mutant": mname, "status": "tool_error"}
     if r.get("reason") == "verilator_failed":
         return {"mutant": mname, "status": "invalid_mutant"}
     is_killed = not r.get("ok")
@@ -205,7 +211,7 @@ def first_killing_mutant(rtl: str, tb_sv: str, rtl_name: str, tb_name: str, time
     for name, mutated in generate_mutants(rtl):
         tried.append(name)
         r = verify_testbench([(rtl_name, mutated)], tb_sv, tb_name=tb_name, mode="run", timeout_s=timeout_s)
-        if r.get("reason") == "verilator_failed" and r.get("sim_pass") is None:
+        if is_toolchain_failure(r) or (r.get("reason") == "verilator_failed" and r.get("sim_pass") is None):
             continue
         if not r.get("ok"):
             return {"killed": True, "mutant": name, "tried": tried}
@@ -245,6 +251,12 @@ def mutation_test(
         return {"skipped": True, "reason": "verilator_not_on_path"}
 
     base = verify_testbench([(rtl_name, rtl)], tb_sv, tb_name=tb_name, mode="run")
+    if is_toolchain_failure(base):
+        return {
+            "skipped": True,
+            "reason": TOOLCHAIN_REASON,
+            "toolchain_error": base.get("toolchain_error"),
+        }
     if not base.get("ok"):
         return {
             "skipped": False,
@@ -278,10 +290,11 @@ def mutation_test(
             results = [f.result() for f in futs]
 
     killed = sum(1 for r in results if r.get("status") == "killed")
-    applicable = [r for r in results if r["status"] != "invalid_mutant"]
+    tool_errors = sum(1 for r in results if r["status"] == "tool_error")
+    applicable = [r for r in results if r["status"] not in ("invalid_mutant", "tool_error")]
     total = len(applicable)
     survived = total - killed
-    return {
+    out = {
         "skipped": False,
         "baseline_pass": True,
         "killed": killed,
@@ -291,3 +304,6 @@ def mutation_test(
         "workers": n_workers,
         "mutants": results,
     }
+    if tool_errors:
+        out["tool_errors"] = tool_errors
+    return out

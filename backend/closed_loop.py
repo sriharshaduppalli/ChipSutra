@@ -11,7 +11,13 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from core.errors import public_error
 
 from debug_classify import classify_log, debug_prompt_block
-from dv_verify import verify_status_for_learning, verify_testbench, verilator_bin
+from dv_verify import (
+    is_toolchain_failure,
+    verify_skip_message,
+    verify_status_for_learning,
+    verify_testbench,
+    verilator_bin,
+)
 from evidence_pack import evidence_document
 from failfix_log import append_failfix
 from signoff_evidence import artifact_entry, build_record
@@ -165,8 +171,10 @@ async def run_closed_loop(
     events.append(_progress("verify", "Sim-run closed loop…"))
     vrun = _run(tb)
     if vrun.get("skipped"):
-        learning["sim_gate"] = "skipped"
+        outage = is_toolchain_failure(vrun)
+        learning["sim_gate"] = "toolchain_unavailable" if outage else "skipped"
         learning.update(verify_status_for_learning(vrun))
+        events.append(_progress("verify", verify_skip_message(vrun)))
         learning["evidence"] = evidence_document(
             dut_name=dut_name or "dut",
             protocol=proto,
@@ -174,7 +182,11 @@ async def run_closed_loop(
             analysis=analysis,
             tool_versions=tool_versions,
             notes=[
-                "Community evidence pack — Verilator skipped (not on PATH or gate off).",
+                (
+                    "Community evidence pack — Verilator toolchain failed to launch; not verified."
+                    if outage
+                    else "Community evidence pack — Verilator skipped (not on PATH or gate off)."
+                ),
                 "Not vendor sign-off.",
             ],
         )

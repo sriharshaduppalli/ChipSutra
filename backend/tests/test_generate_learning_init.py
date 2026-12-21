@@ -94,3 +94,61 @@ def test_no_closure_variable_is_shadowed_before_assignment():
         and any(isinstance(m.ctx, ast.Store) and m.id == name for m in _own_names(inner))
     ]
     assert not bad, f"read before a local assignment shadows the outer variable: {bad}"
+
+
+def _binds(node, name: str) -> bool:
+    for n in ast.walk(node):
+        if isinstance(n, (ast.Import, ast.ImportFrom)) and any((a.asname or a.name) == name for a in n.names):
+            return True
+        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store):
+            return True
+    return False
+
+
+def _verify_stage(fn):
+    """The `if _do_verify and tb_meth == "sv":` block and the statement list holding it."""
+    for node in ast.walk(fn):
+        for field in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field, None)
+            if not isinstance(stmts, list):
+                continue
+            for i, st in enumerate(stmts):
+                if isinstance(st, ast.If) and "_do_verify" in ast.unparse(st.test):
+                    return stmts, i
+    raise AssertionError("verify stage not found in event_gen; update this test")
+
+
+def test_llm_repair_is_bound_on_deterministic_paths():
+    """Skeleton and assembled benches skip the LLM branch that imported `llm_repair_class_sv`.
+
+    The compiler-repair and closed-loop stages read it on every path, so each deterministic
+    Generate died with UnboundLocalError and ran no simulation, mutation or evidence.
+    """
+    stmts, idx = _verify_stage(_event_gen())
+    assert any(_binds(st, "llm_repair_class_sv") for st in stmts[:idx]), (
+        "bind llm_repair_class_sv unconditionally before the verify stage"
+    )
+
+
+def test_testbench_engine_is_not_relabelled_llm():
+    """The module if/elif chain must not end in a bare `else` that stamps `engine_tag = "llm"`.
+
+    That fallback caught testbench generations served by the skeleton or the assembler and
+    reported them as LLM output.
+    """
+    fn = _event_gen()
+    heads = [
+        n for n in ast.walk(fn)
+        if isinstance(n, ast.If)
+        and "inp.module == 'testbench'" in ast.unparse(n.test)
+        and "engine_tag not in" in ast.unparse(n.test)
+    ]
+    assert heads, "testbench quality-gate branch not found; update this test"
+    node = heads[0]
+    while len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
+        node = node.orelse[0]
+    tail = node.orelse
+    assert not any(_binds(st, "engine_tag") for st in tail), (
+        "a bare else after the module chain relabels deterministic testbenches; "
+        'guard it with `elif inp.module != "testbench"`'
+    )

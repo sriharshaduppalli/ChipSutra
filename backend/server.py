@@ -92,7 +92,7 @@ from generation_persist import generation_artifact_meta
 from tb_architecture import analyze_tb_architecture
 from tb_review import review_generated_tb
 from dv_trace import build_trace_matrix
-from dv_verify import verify_testbench, verify_status_for_learning, verilator_bin
+from dv_verify import verify_skip_message, verify_testbench, verify_status_for_learning, verilator_bin
 from llm_router import resolve_model, prewarm_ollama, prewarm_status
 from spec_checklist import (
     analyze_spec,
@@ -3049,7 +3049,7 @@ async def generate_stream(
                     "summary": (debug_analysis or {}).get("summary"),
                 }
                 engine_tag = "llm"
-            else:
+            elif inp.module != "testbench":
                 engine_tag = "llm"
             stamp_engine = (
                 engine_tag
@@ -3215,6 +3215,12 @@ async def generate_stream(
                 _do_verify = _verify_env in ("1", "true", "yes") or (
                     _verify_env in ("auto", "") and bool(verilator_bin())
                 )
+                # Deterministic benches skip the LLM-output branch that first imports this,
+                # and the compiler-repair and closed-loop stages below read it on every path.
+                try:
+                    from tb_llm_repair import llm_repair_class_sv
+                except Exception:
+                    llm_repair_class_sv = None  # type: ignore
                 if _do_verify and tb_meth == "sv":
                     yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'Verilator lint (auto when installed)…'})
                     rtl_sources = []
@@ -3236,7 +3242,7 @@ async def generate_stream(
                     )
                     learning.update(verify_status_for_learning(vres))
                     if vres.get("skipped"):
-                        yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'Verilator not installed — skipped'})
+                        yield _sse({'type': 'progress', 'stage': 'verify', 'message': verify_skip_message(vres)})
                     elif vres.get("ok"):
                         yield _sse({'type': 'progress', 'stage': 'verify', 'message': 'Verilator lint OK'})
                     else:

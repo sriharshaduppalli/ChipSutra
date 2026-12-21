@@ -32,7 +32,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from core.errors import public_error
 from core.sv import strip_sv_comments
 from dv_mutation import generate_mutants, mutation_worker_count
-from dv_verify import verilator_bin, verify_sv_sources
+from dv_verify import is_toolchain_failure, verilator_bin, verify_sv_sources
 from formal_props import build_auto_formal, rtl_has_sva
 from formal_verify import _balanced, _extract_sv_with_bind, _render_sva_driver_harness
 from rtl_ports import extract_modules
@@ -409,6 +409,8 @@ def _run_variant(
             timeout_s=timeout_s,
         )
         log = (res.get("log") or "") + "\n" + (res.get("sim_log") or "")
+        if is_toolchain_failure(res):
+            return {"status": "toolchain_unavailable", "log": log[-1500:], "runs": runs}
         if res.get("reason") == "verilator_failed" and res.get("sim_pass") is None and "SVA_KILL_FAIL" not in log:
             return {"status": "build_failed", "log": log[-1500:], "runs": runs}
         f = _counts(log, _FAIL_RE)
@@ -504,6 +506,8 @@ def score_assertions(
         sva_inst, rows = instrument_for_scoring(sva, top, vacuity=False)
         clean_run = _run_variant(clean, sva_inst, harnesses, top, timeout_s)
         vacuity_on = False
+    if clean_run["status"] == "toolchain_unavailable":
+        return {**base, "status": "skipped", "reason": "toolchain_unavailable", "log": clean_run.get("log", "")}
     if clean_run["status"] != "ok":
         return {
             **base,

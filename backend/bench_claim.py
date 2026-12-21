@@ -87,6 +87,8 @@ _SPEC_NAME_PATTERNS = (
     re.compile(r"\bmodule\s*(?:name)?\s*[:=]\s*[`\"']?([A-Za-z_]\w*)", re.I),
     re.compile(r"\b(?:dut|design|block|ip|core|top)\s*(?:name)?\s*[:=]\s*[`\"']?([A-Za-z_]\w*)", re.I),
     re.compile(r"^\s*#+\s*[`\"']?([A-Za-z_]\w*)[`\"']?\s*(?:spec|specification|module|design|block)?\s*$", re.I | re.M),
+    re.compile(r"^\s*#+\s*[`\"']?([A-Za-z_]\w*)[`\"']?\s*(?::|-|\u2013|\u2014)\s", re.I | re.M),
+    re.compile(r"^\s*spec(?:ification)?\s*[:=]\s*[`\"']?([A-Za-z_]\w*)", re.I | re.M),
     re.compile(r"[`\"']([A-Za-z_]\w*)[`\"']\s+(?:module|block|design|ip)\b", re.I),
     re.compile(r"\b(?:module|block|design)\s+[`\"']?([A-Za-z_]\w*)[`\"']?", re.I),
 )
