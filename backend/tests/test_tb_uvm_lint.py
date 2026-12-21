@@ -1,4 +1,6 @@
 """UVM TB lint — fake APIs and missing boilerplate."""
+import pytest
+
 from rtl_ports import extract_modules
 from tb_lint import choose_testbench_output
 from tb_uvm_lint import (
@@ -508,6 +510,24 @@ module tb; initial run_test(); endmodule
     ok, issues = lint_uvm_tb(sv)
     assert not ok
     assert "uvm_monitor_drives" in issues
+
+
+@pytest.mark.parametrize("cmp", ["vif.rst_n === 1'b0", "vif.rst_n == 1'b0", "vif.busy !== 1'b1"])
+def test_uvm_monitor_comparison_is_not_a_drive(cmp):
+    sv = f"""
+import uvm_pkg::*;
+`include "uvm_macros.svh"
+class counter_en_monitor extends uvm_monitor;
+  `uvm_component_utils(counter_en_monitor)
+  virtual counter_en_if vif;
+  task run_phase(uvm_phase phase);
+    if ({cmp}) return;
+  endtask
+endclass
+module tb; initial run_test(); endmodule
+"""
+    _, issues = lint_uvm_tb(sv)
+    assert "uvm_monitor_drives" not in issues
 
 
 def test_uvm_phantom_include_is_hard_fail():

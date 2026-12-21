@@ -1,16 +1,21 @@
 """UART serial line, 8N1: idle high, a low start bit, eight data bits LSB first,
 a high stop bit, each `clks_per_bit` clocks long.
 
-The decoder and the framing rules need the bit period. When it is unknown the
-binding says so, the framing rules are left out and the monitor reports no
-frames, rather than guessing a period.
+The framing rules need the bit period at elaboration. When it is unknown the
+binding says so and the rules are left out. The monitor then measures the
+period from the first start bit it sees, which is only right when that
+frame's first data bit is 1; a bench that relies on it must send such a byte
+first (0x55) and the monitor prints the measured value.
 """
 from __future__ import annotations
 
 from typing import Any, Dict, List, Set
 
 from core.pin_roles import UART_TX_LINE
-from dv.interfaces.base import Agent, Binding, Field, Rule, clock_reset, pick, signal
+from dv.interfaces.base import Agent, Binding, Field, Rule, clock_reset, pick, reset_active, signal
+from dv.interfaces.base import indent as indent_lines
+
+MAX_MEASURED_PERIOD = 1 << 16
 
 UART_RX_LINE = ("rx", "rxd", "uart_rx", "uart_rxd", "rx_in", "rxd_in", "rx_i", "serial_in")
 _CAN_NAMES = {"can_rx", "canrx", "can_tx", "cantx"}
@@ -45,8 +50,9 @@ class UartLineAgent(Agent):
             notes = []
             if not period:
                 notes.append(
-                    "bit period unknown: the decoder and the framing rules are off; set CLKS_PER_BIT, "
-                    "the spec clock and baud, or the uart_clks_per_bit knob"
+                    "bit period unknown: the framing rules are off and the monitor measures the period "
+                    "from the first start bit; set CLKS_PER_BIT, the spec clock and baud, or the "
+                    "uart_clks_per_bit knob"
                 )
             b = Binding(
                 self.family,
@@ -97,30 +103,52 @@ class UartLineAgent(Agent):
             "t.framing_ok = 1'b1;",
         ]
 
+    def monitor_state(self, b: Binding) -> List[str]:
+        return [f"int unsigned bit_p = {self._p(b)};"]
+
     def observe(self, b: Binding) -> List[str]:
-        p = self._p(b)
-        if not p:
-            return ["forever @(negedge vif.clk);"]
         ln = b.port("line")
+        rst = reset_active(b)
+        abort = [f"  if ({rst}) begin discard = 1'b1; return; end"] if rst else []
+
+        def wait(n: str, var: str) -> List[str]:
+            return [f"for (int {var} = 0; {var} < {n}; {var}++) begin", "  @(negedge vif.clk);", *abort, "end"]
+
         return [
             "logic v, prev;",
+            "int unsigned n;",
             "prev = 1'b0;",
             "v = 1'b1;",
             "while (!(prev === 1'b1 && v === 1'b0)) begin",
             "  prev = v;",
             "  @(negedge vif.clk);",
             f"  v = vif.{ln};",
+            *([f"  if ({rst}) begin prev = 1'b0; v = 1'b0; end"] if rst else []),
             "end",
-            f"repeat ({p // 2}) @(negedge vif.clk);",
-            f"v = vif.{ln};",
-            "t.framing_ok = (v === 1'b0);",
-            "for (int i = 0; i < 8; i++) begin",
-            f"  repeat ({p}) @(negedge vif.clk);",
+            "if (bit_p == 0) begin",
+            "  n = 1;",
+            f"  while (n < {MAX_MEASURED_PERIOD}) begin",
+            "    @(negedge vif.clk);",
+            *indent_lines(abort, 2),
+            f"    if (vif.{ln} !== 1'b0) break;",
+            "    n++;",
+            "  end",
+            "  bit_p = n;",
+            '  $display("[%0t] %m: bit period measured from the start bit: %0d clocks", $time, bit_p);',
+            "  t.framing_ok = 1'b1;",
+            *indent_lines(wait("bit_p / 2", "c0"), 2),
+            "end else begin",
+            *indent_lines(wait("bit_p / 2", "c1"), 2),
+            f"  t.framing_ok = (vif.{ln} === 1'b0);",
+            *indent_lines(wait("bit_p", "c2"), 2),
+            "end",
+            f"t.data[0] = vif.{ln};",
+            "for (int i = 1; i < 8; i++) begin",
+            *indent_lines(wait("bit_p", "c3"), 2),
             f"  t.data[i] = vif.{ln};",
             "end",
-            f"repeat ({p}) @(negedge vif.clk);",
-            f"v = vif.{ln};",
-            "t.framing_ok = t.framing_ok && (v === 1'b1);",
+            *wait("bit_p", "c4"),
+            f"t.framing_ok = t.framing_ok && (vif.{ln} === 1'b1);",
         ]
 
     def rules(self, b: Binding) -> List[Rule]:

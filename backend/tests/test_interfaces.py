@@ -32,7 +32,8 @@ from tb_skeleton import render_class_sv_tb
 from tb_uvm_lint import lint_uvm_tb
 
 DUTS = Path(__file__).resolve().parents[1] / "scripts" / "eval_suite" / "duts"
-needs_verilator = pytest.mark.skipif(not verilator_bin(), reason="verilator not on PATH")
+def needs_verilator(f):
+    return pytest.mark.verilator(pytest.mark.skipif(not verilator_bin(), reason="verilator not on PATH")(f))
 
 EXPECTED = {
     "apb_regs": [("apb", "completer")],
@@ -120,14 +121,26 @@ endmodule
     assert agent_for("valid_ready").background(src)
 
 
-def test_uart_bit_period_unknown_disables_framing_rules():
+def test_uart_bit_period_unknown_disables_framing_rules_and_monitor_measures_it():
     _, mod = _dut("uart_tx")
     line = next(b for b in bind_interfaces(mod).bindings if b.family == "uart_line")
     assert line.params["clks_per_bit"] == 0
     assert any("bit period unknown" in n for n in line.notes)
     ids = {r.id for r in agent_for("uart_line").rules(line)}
     assert ids == {"U1"}
-    assert agent_for("uart_line").observe(line) == ["forever @(negedge vif.clk);"]
+    a = agent_for("uart_line")
+    assert a.monitor_state(line) == ["int unsigned bit_p = 0;"]
+    observe = "\n".join(a.observe(line))
+    assert "if (bit_p == 0) begin" in observe and "bit period measured from the start bit" in observe
+
+
+def test_uart_monitor_drops_a_frame_cut_short_by_reset():
+    _, mod = _dut("uart_tx", CLKS_PER_BIT=4)
+    line = next(b for b in bind_interfaces(mod).bindings if b.family == "uart_line")
+    observe = "\n".join(agent_for("uart_line").observe(line))
+    assert "if (vif.rst_n === 1'b0) begin discard = 1'b1; return; end" in observe
+    sv = render_sv_classes(line, prefix="u", if_name="u_if")
+    assert "observe(t);\n      if (discard) continue;" in sv
 
 
 def test_uart_bit_period_prefers_spec_over_rtl_parameter():
