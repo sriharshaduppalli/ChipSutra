@@ -138,6 +138,11 @@ def test_spec_dut_name_fallback():
     assert spec_dut_name("Module: foo_bar") == "foo_bar"
     assert spec_dut_name("# `acc_top` specification") == "acc_top"
     assert spec_dut_name("The module shall count.") == "dut"
+    assert spec_dut_name("# counter_en: 4-bit enabled counter\n\nPorts:") == "counter_en"
+    assert spec_dut_name("## `sat_add` - 8-bit saturating adder") == "sat_add"
+    assert spec_dut_name("Spec: parity_gen, an 8-bit even parity generator.") == "parity_gen"
+    assert spec_dut_name("Specification: The block shall count.") == "dut"
+    assert spec_dut_name("# Overview: summary of the counter") == "dut"
 
 
 def test_dut_stub_compiles_shape():

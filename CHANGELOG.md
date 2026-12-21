@@ -12,6 +12,16 @@ All notable changes to ChipSutra are recorded here. Format follows
 - Byte-exact snapshot pin for every TB, SVA, VIP-stub, RAL and lint output (755 cases).
 
 ### Fixed
+- A Verilator launcher outage (the WSL shim failing with `Wsl/Service/E_UNEXPECTED`, a shell
+  that cannot exec the tool) is now reported as `toolchain_unavailable` — skipped, not verified —
+  instead of a parse error or `sim_failed`. Generate no longer runs LLM repair rounds against a
+  broken toolchain, and mutation scoring leaves such runs out of the kill rate rather than
+  counting them as kills (`dv_verify.toolchain_failure`).
+- Generate's closed loop (simulation, repair, mutation, evidence) crashed with `UnboundLocalError`
+  on every skeleton or assembled bench, and the result was stamped `engine: llm`. Both are fixed
+  and pinned by static tests on `event_gen`.
+- A spec-only testbench took its module name from `# name: ...` headings and `Spec: name` lines
+  instead of falling back to `dut`.
 - Simulation verdict accepts `TEST PASSED` / `TEST FAILED` as well as `PASS` / `FAIL`
   (`dv_verify.sim_log_verdict`). The golden `fifo_tb.sv` and `axi_lite_slave_tb.sv` print the long
   form and were scored `sim_failed`; a log that printed `PASS` and `TEST FAILED` was scored a pass.

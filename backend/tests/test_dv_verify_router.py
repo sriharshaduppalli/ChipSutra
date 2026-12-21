@@ -51,7 +51,7 @@ def test_verify_testbench_runs_or_skips():
     assert "skipped" in r
     if r["skipped"]:
         assert r["ok"] is None
-        assert r["reason"] == "verilator_not_on_path"
+        assert r["reason"] in ("verilator_not_on_path", "toolchain_unavailable")
     else:
         assert r["engine"] == "verilator"
         assert r["ok"] in (True, False)

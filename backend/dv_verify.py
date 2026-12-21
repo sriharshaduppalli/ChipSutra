@@ -77,6 +77,62 @@ def sim_log_verdict(sim_log: str) -> bool:
     return bool(_PASS_RE.search(log))
 
 
+TOOLCHAIN_REASON = "toolchain_unavailable"
+
+# Output of the launcher, not of Verilator or the bench: the WSL shim failing
+# ("Catastrophic failure / Error code: Wsl/Service/E_UNEXPECTED"), a shell that
+# cannot exec the tool, or Windows not finding it. Seen live: WSL died mid-run,
+# the text was read as a parse error, and two LLM repair rounds rewrote a bench
+# that passes unchanged once WSL is back.
+_TOOLCHAIN_SIGNATURES = (
+    "error code: wsl/",
+    "catastrophic failure",
+    "windows subsystem for linux",
+    "there is no distribution with the supplied name",
+    "is not recognized as an internal or external command",
+    "exec format error",
+)
+_TOOL_NAMES = ("verilator", "obj_dir/v")
+
+
+def _is_exec_failure(line: str) -> bool:
+    low = line.lower()
+    if not any(t in low for t in _TOOL_NAMES):
+        return False
+    return ("exec:" in low and ("not found" in low or "permission denied" in low)) or (
+        "command not found" in low
+    )
+
+
+def toolchain_failure(log: str) -> Optional[str]:
+    """The launcher error line when `log` is a toolchain outage rather than a verdict.
+
+    Returns None whenever Verilator itself spoke (%Error/%Warning) or the bench
+    printed a verdict, so a real compile error or FAIL is never reclassified.
+    """
+    text = log or ""
+    if "%Error" in text or "%Warning" in text or _PASS_RE.search(text) or _FAIL_RE.search(text):
+        return None
+    for line in text.splitlines():
+        low = line.strip().lower()
+        if low and (any(s in low for s in _TOOLCHAIN_SIGNATURES) or _is_exec_failure(low)):
+            return line.strip()[:200]
+    return None
+
+
+def is_toolchain_failure(result: Dict) -> bool:
+    """True when a verify result is an infrastructure outage, not a bench/DUT verdict."""
+    return (result or {}).get("reason") == TOOLCHAIN_REASON
+
+
+def verify_skip_message(result: Dict) -> str:
+    """One progress line explaining why a verify result was skipped."""
+    if is_toolchain_failure(result):
+        detail = (result or {}).get("toolchain_error") or "launcher error"
+        return f"Verilator toolchain unavailable ({detail}) — not verified; fix the toolchain and rerun"
+    return "Verilator not installed — skipped"
+
+
 def _sim_exec_cmd(vbin: str, top: str) -> List[str]:
     """Command to execute the built sim binary from the temp cwd.
 
@@ -268,6 +324,29 @@ def _verify_sv_sources_once(
             ok = bool(run_sbx.get("ok"))
             proc_rc = run_sbx.get("returncode")
 
+            def _toolchain_out(text: str, line: str) -> Dict:
+                out_tc = {
+                    "ok": None,
+                    "skipped": True,
+                    "engine": "verilator",
+                    "mode": mode,
+                    "reason": TOOLCHAIN_REASON,
+                    "toolchain_error": line,
+                    "log": text[-2000:],
+                    "errors": [],
+                    "top_module": top,
+                    "returncode": proc_rc,
+                    "command": cmd,
+                    "sandbox": sbx_mode,
+                }
+                if mode == "run":
+                    out_tc["sim_pass"] = None
+                return out_tc
+
+            tc_line = None if ok else toolchain_failure(log)
+            if tc_line:
+                return _toolchain_out(log, tc_line)
+
             sim_pass: Optional[bool] = None
             sim_log = ""
             if mode == "run" and ok:
@@ -285,6 +364,9 @@ def _verify_sv_sources_once(
                         (sproc_res.get("stdout") or "") + "\n" + (sproc_res.get("stderr") or "")
                     ).strip()
                     sim_pass = bool(sproc_res.get("ok")) and sim_log_verdict(sim_log)
+                    tc_line = None if sim_pass else toolchain_failure(sim_log)
+                    if tc_line:
+                        return _toolchain_out(sim_log, tc_line)
                 except Exception as exc:
                     sim_pass = False
                     sim_log = public_error(exc, "Simulation")

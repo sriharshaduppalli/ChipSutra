@@ -28,7 +28,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from core.errors import public_error
 from core.sv import strip_sv_comments
 from dv_mutation import mutation_worker_count
-from dv_verify import verilator_bin, verify_testbench
+from dv_verify import is_toolchain_failure, verilator_bin, verify_testbench
 from rtl_ports import extract_modules
 
 ENGINE = "verilator_repair"
@@ -300,7 +300,9 @@ def _run(rtl_sources: Sequence[Tuple[str, str]], tb_sv: str, tb_name: str, timeo
     log = ((r.get("log") or "") + "\n" + (r.get("sim_log") or "")).strip()
     return {
         "ok": bool(r.get("ok")),
-        "compiled": not (r.get("reason") == "verilator_failed" and r.get("sim_pass") is None),
+        "compiled": not (r.get("reason") == "verilator_failed" and r.get("sim_pass") is None)
+        and not is_toolchain_failure(r),
+        "toolchain_error": is_toolchain_failure(r),
         "log": log,
         "raw": r,
     }
@@ -436,6 +438,8 @@ async def repair_design(
     outputs = [p["name"] for p in mod.get("ports") or [] if p.get("name") and (p.get("direction") or "").lower() in ("output", "out", "inout")]
 
     first = await asyncio.to_thread(_run, clean, tb_sv, tb_name, timeout_s)
+    if first.get("toolchain_error"):
+        return {**base, "status": "skipped", "reason": "toolchain_unavailable", "log_tail": first["log"][-800:]}
     if not first["compiled"]:
         return {**base, "status": "error", "reason": "design and bench do not compile together", "log_tail": first["log"][-800:]}
     if first["ok"]:
