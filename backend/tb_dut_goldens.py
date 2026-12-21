@@ -8,7 +8,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.numbers import as_int
-from core.pin_roles import UART_TX_BUSY, UART_TX_DATA, UART_TX_LINE, UART_TX_START
+from core.pin_roles import BIT_PERIOD_PARAMS, UART_TX_BUSY, UART_TX_DATA, UART_TX_LINE, UART_TX_START
 from core.sv import port_bits, sv_field
 from tb_sv_sections import compact_generator_class, env_test_class, generator_class
 from tb_skeleton import (
@@ -1547,10 +1547,7 @@ endclass
     )
 
 
-UART_PERIOD_PARAMS = (
-    "CLKS_PER_BIT", "CLK_PER_BIT", "CLKS_PER_BAUD", "CYCLES_PER_BIT", "TICKS_PER_BIT",
-    "BAUD_TICKS", "BAUD_DIV", "BAUD_DIVISOR", "BIT_PERIOD", "CLK_DIV", "DIVISOR",
-)
+UART_PERIOD_PARAMS = BIT_PERIOD_PARAMS
 _UART_MAX_PERIOD = 1 << 16
 
 # Spec verification-item vocabulary each UART TX test exercises (see spec_trace).

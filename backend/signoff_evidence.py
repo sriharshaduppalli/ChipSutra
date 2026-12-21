@@ -28,6 +28,8 @@ import re
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from core.claims import PASSING_CLAIM_LABELS, checker_is_independent, default_checker_source
+
 RECORD_VERSION = "1.0"
 
 # Engines whose results a tier-1 customer would accept as tool of record.
@@ -205,6 +207,7 @@ def build_gates(
     compile_ok: Optional[bool] = None,
     sim_pass: Optional[bool] = None,
     claim_label: str = "",
+    checker_source: str = "",
     simulator: Optional[Dict[str, Any]] = None,
     mutation: Optional[Dict[str, Any]] = None,
     coverage: Optional[Dict[str, Any]] = None,
@@ -246,6 +249,17 @@ def build_gates(
     )
 
     label = (claim_label or "").lower()
+    source = (checker_source or "").lower() or (default_checker_source(label) if label == "golden" else "")
+    if not source:
+        independent: Optional[bool] = None
+        ind_detail = "checker source not recorded"
+    else:
+        independent = checker_is_independent(source)
+        ind_detail = (
+            f"checker source '{source}' is independent of the RTL under test"
+            if independent
+            else f"checker source '{source}' is not independent of the RTL, so it cannot show spec conformance"
+        )
     if label in ("unproven", "refuse"):
         gates.append(
             _gate(
@@ -263,10 +277,11 @@ def build_gates(
             _gate(
                 "g_claim",
                 required=True,
-                passed=True if label in ("golden", "proven", "promoted") else None,
+                passed=True if label in PASSING_CLAIM_LABELS else None,
                 detail=f"bench claim '{label or 'unknown'}'",
             )
         )
+    gates.append(_gate("g_independent_checker", required=signoff, passed=independent, detail=ind_detail))
 
     # tool of record
     sim_engine = (simulator or {}).get("engine")
@@ -466,6 +481,7 @@ def build_record(
     profile: str = PROFILE_READINESS,
     protocol: str = "generic",
     claim_label: str = "",
+    checker_source: str = "",
     generation_id: Optional[str] = None,
     artifacts: Optional[Dict[str, Any]] = None,
     simulator: Optional[Dict[str, Any]] = None,
@@ -505,6 +521,7 @@ def build_record(
         compile_ok=compile_ok,
         sim_pass=sim_pass,
         claim_label=claim_label,
+        checker_source=checker_source,
         simulator=sim_doc,
         mutation=mutation,
         coverage=coverage,
@@ -529,6 +546,7 @@ def build_record(
             "level": (level or "block").lower(),
             "protocol": protocol,
             "claim": claim_label,
+            "checker_source": checker_source or None,
         },
         "artifacts": arts,
         "simulator": sim_doc,

@@ -108,6 +108,7 @@ async def run_closed_loop(
     model: str = "",
     seeds: Optional[List[Any]] = None,
     claim_label: str = "",
+    checker_source: str = "",
     level: str = "block",
     profile: str = "readiness",
     reproduce_command: Optional[List[str]] = None,
@@ -412,6 +413,7 @@ async def run_closed_loop(
             profile=profile,
             protocol=proto,
             claim_label=claim_label or "",
+            checker_source=checker_source or "",
             artifacts=arts,
             simulator={
                 "engine": vrun.get("engine") or "verilator",

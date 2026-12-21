@@ -116,6 +116,13 @@ def _datasheet_ports(blob: str) -> Iterator[Tuple[str, str, str]]:
         yield name, width, s[1:j]
 
 
+def _inside_parens(blob: str, pos: int, lookback: int = 240) -> bool:
+    """True when pos sits inside an unclosed "(" earlier on the same line (bounded scan)."""
+    start = max(blob.rfind("\n", max(0, pos - lookback), pos) + 1, pos - lookback, 0)
+    seg = blob[start:pos]
+    return seg.count("(") > seg.count(")")
+
+
 def _port_direction(desc: str) -> str:
     ex_in, ex_out = bool(_EXPLICIT_IN.search(desc)), bool(_EXPLICIT_OUT.search(desc))
     if ex_in != ex_out:
@@ -235,10 +242,14 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
     ):
         if m.group(3).lower() in _PROSE_STOP and not (m.group(2) or m.group(4)):
             continue
+        if _inside_parens(blob, m.start()):
+            # "- a[7:0] (8-bit input operand)" describes port `a`; `operand` is prose.
+            continue
         _add(m.group(3), m.group(1), m.group(2) or m.group(4) or "")
     for name, width, desc in _datasheet_ports(blob):
         direction = _port_direction(desc)
-        if not direction or name.lower() in _PROSE_STOP:
+        # A bracketed width makes even `a` a port name rather than an article.
+        if not direction or (name.lower() in _PROSE_STOP and not width.startswith("[")):
             continue
         if not width:
             bw = _BIT_WIDTH.search(desc)

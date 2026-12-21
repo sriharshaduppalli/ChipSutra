@@ -74,7 +74,7 @@ Architecture spine for advanced DV / sign-off readiness:
 One verification engine with two front doors (specification or RTL), with Pure SV and UVM output:
 **[docs/SPEC2TB_RTL2TB_ARCHITECTURE.md](./docs/SPEC2TB_RTL2TB_ARCHITECTURE.md)**.
 
-- [ ] M1 Verification contract foundation
+- [x] M1 Verification contract foundation (`backend/dv/contract`, `g_independent_checker` gate)
 - [ ] M2 Interface library v1
 - [ ] M3 Oracle layer, bench assembler, spec traceability
 - [ ] M4 spec2tb

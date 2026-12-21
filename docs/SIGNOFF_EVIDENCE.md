@@ -53,6 +53,7 @@ non-commercial (or vice versa), and a `PASS` that no human has signed.
 | `g_compile` | yes | yes | elaboration succeeded |
 | `g_sim` | yes | yes | sim PASS on the clean DUT |
 | `g_claim` | yes | yes | bench claim is golden/proven/promoted, not unproven or refuse |
+| `g_independent_checker` | no | **yes** | checker source is independent of the RTL: golden_class, reference_rtl, spec_derived, spec_model_validated or confirmed_intent (not model_from_rtl, spec_model_unvalidated or x_check_only) |
 | `g_tool_of_record` | no | **yes** | engine is VCS / Xcelium / Questa / Riviera / DSim |
 | `g_mutation` | no | **yes** | kill rate ≥ 0.8 over ≥ 3 mutants |
 | `g_coverage` | no (yes at IP+) | **yes** | overall ≥ 70% with a named source |

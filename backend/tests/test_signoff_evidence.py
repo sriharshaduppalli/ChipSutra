@@ -281,6 +281,34 @@ def test_higher_levels_require_coverage():
     assert s["g_formal"]["required"] is True
 
 
+# ---------------- checker independence ----------------
+def test_independent_checker_gate_by_source():
+    def gate(**kw):
+        return {g["id"]: g for g in build_gates(compile_ok=True, sim_pass=True, **kw)}["g_independent_checker"]
+
+    assert gate(profile="readiness", claim_label="golden")["required"] is False
+    assert gate(profile="readiness", claim_label="golden")["status"] == "pass"
+    for src in ("golden_class", "reference_rtl", "spec_derived", "spec_model_validated", "confirmed_intent"):
+        g = gate(profile="signoff", claim_label="promoted", checker_source=src)
+        assert g["required"] is True and g["status"] == "pass", src
+    for src in ("model_from_rtl", "spec_model_unvalidated", "x_check_only"):
+        g = gate(profile="signoff", claim_label="promoted", checker_source=src)
+        assert g["status"] == "fail" and "not independent" in g["detail"], src
+    # A promoted claim with no recorded source is not silently treated as independent.
+    assert gate(profile="signoff", claim_label="promoted")["status"] == "missing"
+
+
+def test_promoted_from_rtl_blocks_signoff_not_readiness():
+    r = _full(claim_label="promoted", checker_source="model_from_rtl")
+    assert r["design"]["checker_source"] == "model_from_rtl"
+    assert any("g_independent_checker" in b for b in r["decision"]["blockers"])
+    assert r["decision"]["status"] == "FAIL"
+    ready = _full(profile="readiness", claim_label="promoted", checker_source="model_from_rtl")
+    assert not any("g_independent_checker" in b for b in ready["decision"]["blockers"])
+    spec = _full(claim_label="promoted", checker_source="spec_derived")
+    assert not any("g_independent_checker" in b for b in spec["decision"]["blockers"])
+
+
 def test_commercial_simulator_detection():
     assert is_commercial_simulator("VCS") is True
     assert is_commercial_simulator("questa-sim") is True

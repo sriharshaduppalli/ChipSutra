@@ -100,9 +100,10 @@ from spec_checklist import (
     exploratory_stub_rtl,
     spec_gate_blocks,
 )
+from dv.contract import contract_from_rtl, contract_from_spec, merge_contracts
 from spec_ir import extract_spec_ir, spec_ir_prompt_block
-from bench_claim import admit_tb_source, dut_stub_sv, public_claim
-from spec_text import extract_text as extract_spec_file_text, TEXT_EXTS as _INLINE_TEXT_EXTS
+from bench_claim import admit_tb_source, default_checker_source, dut_stub_sv, public_claim
+from spec_text import extract_text as extract_spec_file_text, SPEC_EXTS as _SPEC_EXTS, TEXT_EXTS as _INLINE_TEXT_EXTS
 from debug_classify import classify_log, debug_prompt_block
 from closed_loop import run_closed_loop
 from learning_loop import (
@@ -1647,6 +1648,28 @@ async def delete_file(pid: str, file_id: str, user=Depends(get_current_user)):
 # =========================
 # AI Generation
 # =========================
+def _tb_contract(*, spec_text: str, rtl_text: str, top: str) -> Optional[dict]:
+    """Verification contract summary for a testbench run (None when nothing parses)."""
+    try:
+        spec = contract_from_spec(spec_text) if (spec_text or "").strip() else None
+        rtl = contract_from_rtl(rtl_text, top=top) if (rtl_text or "").strip() else None
+        merged = merge_contracts(spec, rtl)
+        return merged.summary() if merged else None
+    except Exception:
+        logger.exception("verification contract build failed")
+        return None
+
+
+def _is_spec_doc(fdoc: dict) -> bool:
+    """A specification document (intent), as opposed to RTL or tool output."""
+    if (fdoc.get("kind") or "").lower() == "spec":
+        return True
+    ext = (fdoc.get("ext") or "").lower()
+    if not ext and "." in (fdoc.get("original_filename") or ""):
+        ext = fdoc["original_filename"].rsplit(".", 1)[-1].lower()
+    return ext in _SPEC_EXTS
+
+
 def _get_file_text(fdoc: dict) -> str:
     inline = fdoc.get("inline_content")
     if inline:
@@ -1816,11 +1839,14 @@ async def generate_stream(
                 len(fdocs),
             )
 
+    spec_bodies: List[str] = []
+    rtl_bodies: List[str] = []
     for f in fdocs:
         file_names.append(f.get("original_filename") or "")
         text = _get_file_text(f)
         if text:
             file_bodies.append(text)
+            (spec_bodies if _is_spec_doc(f) else rtl_bodies).append(text)
             _rtl_cap = (
                 4000
                 if inp.module == "testbench"
@@ -1869,6 +1895,7 @@ async def generate_stream(
     # (the spec-derived checker needs requirements). Only spec2rtl used to set
     # this, which meant the checker could never activate for a testbench.
     spec_ir: Optional[dict] = None
+    tb_spec_text = ""
     # Never let the LLM invent a fake DUT (e.g. ChipSutra / data_in) when no RTL was attached.
     if inp.module == "testbench":
         if not file_bodies:
@@ -1897,23 +1924,26 @@ async def generate_stream(
             parsed_modules = [benched]
             dut_source = "spec"
             dut_hint = f"module {benched.get('name') or 'dut'}"
-            # Requirements are needed by the spec-derived checker below. Without
-            # this the checker could never activate for a testbench (spec_ir was
-            # only populated for spec2rtl).
+            tb_spec_text = "\n\n".join(file_bodies) + "\n" + (inp.prompt or "")
+        else:
+            if parsed_modules and not (parsed_modules[0].get("ports") or []):
+                # Bench the first module that has ports, not a port-less wrapper.
+                parsed_modules = [m for m in parsed_modules if m.get("ports")] + [
+                    m for m in parsed_modules if not m.get("ports")
+                ]
+                dut_hint = f"module {parsed_modules[0]['name']}"
+            # RTL is the DUT, but an attached spec is still the intent: its
+            # requirements drive an RTL-independent checker. Prompt text alone
+            # does not, so "write a testbench" never displaces the RTL route.
+            if spec_bodies:
+                tb_spec_text = "\n\n".join(spec_bodies) + "\n" + (inp.prompt or "")
+        # Requirements feed the spec-derived checker below.
+        if tb_spec_text.strip():
             try:
-                spec_ir = extract_spec_ir(
-                    "\n\n".join(file_bodies) + "\n" + (inp.prompt or ""),
-                    prompt=inp.prompt or "",
-                )
+                spec_ir = extract_spec_ir(tb_spec_text, prompt=inp.prompt or "")
             except Exception:
                 logger.exception("spec IR extraction failed for testbench")
                 spec_ir = None
-        elif parsed_modules and not (parsed_modules[0].get("ports") or []):
-            # Bench the first module that has ports, not a port-less wrapper.
-            parsed_modules = [m for m in parsed_modules if m.get("ports")] + [
-                m for m in parsed_modules if not m.get("ports")
-            ]
-            dut_hint = f"module {parsed_modules[0]['name']}"
 
     user_text = (inp.prompt or "").strip()
     if not user_text:
@@ -2322,9 +2352,7 @@ async def generate_stream(
             # Syntax-clean routing for any design: prefer Python structure over
             # whole-file LLM (truncation/syntax risk). Fine-tune is gated elsewhere
             # (FINETUNE_MIN_PAIRS); this is the zero-cost path that works today.
-            _has_spec_reqs = bool(
-                dut_source == "spec" and (spec_ir or {}).get("requirements")
-            )
+            _has_spec_reqs = bool((spec_ir or {}).get("requirements"))
             _tb_route = prefer_deterministic_tb(
                 methodology=tb_meth,
                 claim_label=(tb_claim or {}).get("label") or "",
@@ -2352,7 +2380,7 @@ async def generate_stream(
                     # will invent one. Measured — a 3B wrote `expected = key ^ salt`
                     # for a spec stating the mixing function is proprietary.
                     if function_is_opaque(
-                        list((spec_ir or {}).get("requirements") or []), spec_blob or ""
+                        list((spec_ir or {}).get("requirements") or []), tb_spec_text or spec_blob or ""
                     ):
                         learning["spec_checker_skipped"] = "function_not_specified"
                         skip_llm = True
@@ -2489,7 +2517,8 @@ async def generate_stream(
                 )
                 try:
                     parsed_spec = parse_spec_fill(
-                        "".join(fill_chunks), out_name=str(_out_name), requirements=_reqs
+                        "".join(fill_chunks), out_name=str(_out_name), requirements=_reqs,
+                        spec_text=tb_spec_text or spec_blob,
                     )
                     final = render_class_sv_tb(
                         _mod0, cycles=cycles, seed=seed,
@@ -2508,8 +2537,11 @@ async def generate_stream(
                         "coverage_ratio": parsed_spec.get("coverage_ratio"),
                     }
                     if claim_public is not None:
+                        # Provenance only: the label stays with the intake claim.
+                        # Generate runs no mutant check, so a spec checker cannot
+                        # earn "promoted" here.
                         learning["claim"] = dict(claim_public)
-                        learning["claim"].update(_claim)
+                        learning["claim"]["checker_source"] = _claim["checker_source"]
                     yield _sse({
                         "type": "progress",
                         "stage": "llm",
@@ -2517,7 +2549,8 @@ async def generate_stream(
                             f"Spec checker accepted — covers "
                             f"{len(parsed_spec.get('requirements_mapped') or [])}/"
                             f"{parsed_spec.get('requirements_total') or 0} requirements "
-                            f"({_claim['label']})"
+                            f"(checker source: {_claim['checker_source']}; run Auto-Verify "
+                            "to promote it with a mutant kill)"
                         ),
                     })
                 except ScoreboardFillError as rej:
@@ -2995,6 +3028,14 @@ async def generate_stream(
                     "clocks": spec_ir.get("clocks"),
                     "resets": spec_ir.get("resets"),
                 }
+            if inp.module == "testbench":
+                _contract = _tb_contract(
+                    spec_text=tb_spec_text,
+                    rtl_text="\n\n".join(rtl_bodies) if dut_source == "rtl" else "",
+                    top=(parsed_modules[0].get("name") if parsed_modules else "") or "",
+                )
+                if _contract is not None:
+                    learning["contract"] = _contract
             if debug_analysis is not None and not debug_analysis.get("empty"):
                 learning["debug_classify"] = {
                     "top_category": debug_analysis.get("top_category"),
@@ -3293,6 +3334,8 @@ async def generate_stream(
                                 model=resolved_model or "llm",
                                 seeds=[seed],
                                 claim_label=(tb_claim or {}).get("label") or "",
+                                checker_source=learning.get("checker_source")
+                                or default_checker_source((tb_claim or {}).get("label") or ""),
                                 level="block",
                                 # Coverage feeds g_coverage in the evidence
                                 # record. Without it that gate is 'missing' on
@@ -3364,13 +3407,13 @@ async def generate_stream(
                     }
                 if inp.module in ("testbench", "spec2rtl"):
                     rtl_blob = "\n\n".join(file_bodies)
-                    spec_blob = inp.prompt or ""
+                    formal_prompt = inp.prompt or ""
                     if inp.module == "spec2rtl":
                         rtl_blob = (extract_sv(full) or full) + "\n" + rtl_blob
                     pack = build_auto_formal(
                         rtl_text=rtl_blob,
-                        spec_text=spec_blob,
-                        prompt=spec_blob,
+                        spec_text=formal_prompt,
+                        prompt=formal_prompt,
                         dut=dut_save,
                     )
                     if pack.get("has_clocked_props") and pack.get("sva"):

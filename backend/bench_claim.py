@@ -9,6 +9,7 @@ Labels:
   golden   - a port-matched skeleton with an independent expected model checks this DUT.
   unproven - a bench is still emitted; a sim PASS is not functional proof.
   refuse   - no port list anywhere, so there is no bench.
+`promoted` and `proven` are earned later from evidence (see core.claims).
 
 `source` says where the ports came from: "rtl" or "spec". A spec bench is
 compiled against a generated port stub (`dut_stub_sv`), never simulated as
@@ -19,6 +20,13 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
+from core.claims import (  # noqa: F401  (re-exported for callers of bench_claim)
+    CLAIM_LABELS,
+    INDEPENDENT_CHECKERS,
+    PASSING_CLAIM_LABELS,
+    checker_is_independent,
+    default_checker_source,
+)
 from rtl_ports import extract_modules, looks_like_vhdl, resolve_width_expr
 from spec_ir import extract_spec_ir
 from tb_skeleton import module_has_known_golden
@@ -43,12 +51,28 @@ LABEL_NOTES = {
 #                      RTL does what the RTL does. Useful against regressions and
 #                      hand-edits; NOT evidence of spec conformance.
 #   x_check_only     — no model at all; only "outputs are not X".
+#
+# reference_rtl, spec_model_validated, spec_model_unvalidated and
+# confirmed_intent are the oracle kinds of docs/SPEC2TB_RTL2TB_ARCHITECTURE.md.
 CHECKER_SOURCES = {
     "golden_class": "Independent model for this DUT class — catches implementation and spec bugs.",
+    "reference_rtl": "Compared against a user-supplied reference design, not derived from this RTL.",
     "spec_derived": (
         "Checker derived from the written requirements, not the RTL — independent of the "
         "implementation, so a spec deviation in the RTL is caught. Only covers the "
         "requirements it actually encodes."
+    ),
+    "spec_model_validated": (
+        "Reference model written from the specification only; its versions agree and it "
+        "passes the spec's own examples."
+    ),
+    "spec_model_unvalidated": (
+        "Reference model written from the specification only, but not yet validated against "
+        "the spec's examples, so a PASS is not independent evidence."
+    ),
+    "confirmed_intent": (
+        "Model written from a spec recovered from the RTL and confirmed by a reviewer; "
+        "independent only through that confirmation."
     ),
     "model_from_rtl": (
         "Checker derived from the DUT implementation. Catches implementation bugs and "
@@ -58,15 +82,6 @@ CHECKER_SOURCES = {
     "x_check_only": "No functional model; only uninitialised-output detection.",
 }
 
-
-def checker_is_independent(checker_source: str) -> bool:
-    """True when the expected-value model did not come from this RTL.
-
-    golden_class and spec_derived both qualify: one is written for the DUT class,
-    the other from the requirements. model_from_rtl copies the implementation,
-    so it cannot catch a spec bug.
-    """
-    return checker_source in ("golden_class", "spec_derived")
 
 _SPEC_NAME_PATTERNS = (
     re.compile(r"\bmodule\s*(?:name)?\s*[:=]\s*[`\"']?([A-Za-z_]\w*)", re.I),
@@ -83,7 +98,8 @@ _RESERVED_NAMES = {
 }
 
 
-def _spec_width(raw: str) -> tuple[str, int]:
+def spec_width(raw: str) -> tuple[str, int]:
+    """`(sv_range, bits)` for a spec width such as `[7:0]` or `8-bit`."""
     w = (raw or "").strip()
     if not w:
         return "", 1
@@ -115,7 +131,7 @@ def module_from_spec(text: str, *, prompt: str = "") -> Optional[dict]:
         direction = (p.get("direction") or "").lower()
         if not name or direction not in ("input", "output", "inout"):
             continue
-        width, bits = _spec_width(p.get("width") or "")
+        width, bits = spec_width(p.get("width") or "")
         ports.append({"direction": direction, "width": width, "bits": bits, "name": name})
     ins = [p for p in ports if p["direction"] in ("input", "inout")]
     outs = [p for p in ports if p["direction"] in ("output", "inout")]
