@@ -103,3 +103,13 @@ def test_ollama_429_raises_busy_error_after_retries(monkeypatch):
     with pytest.raises(OllamaBusyError, match="currently busy"):
         asyncio.run(run())
     assert calls["n"] == 2
+
+
+def test_server_imports_time_and_handles_ollama_busy():
+    import server
+
+    assert hasattr(server.time, "perf_counter")
+    msg = server._generation_error(OllamaBusyError("ChipSutra-VLSI is currently busy."))
+    assert "currently busy" in msg
+    assert "ref " not in msg
+
