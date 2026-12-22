@@ -1,0 +1,49 @@
+# Block Pattern: Saturating Adder (Signed & Unsigned)
+
+Dependencies: arithmetic width -> signedness -> overflow detection -> saturation -> pipeline timing.
+
+Must-Verify Checks (gates):
+- Confirm operand signedness and output width.
+- Verify both positive and negative overflow (for signed) or carry-out overflow (for unsigned).
+- Test maximum and minimum representable values plus wrap-boundary neighbors.
+- Check truncation, sign extension, and arithmetic intermediate widths.
+- Verify pipeline latency and reset behavior if registered.
+
+Ordered Sequence:
+1. Receive operands.
+2. Extend operands to calculation width (W+1 bits).
+3. Perform addition in extended width.
+4. Detect overflow before truncation.
+5. Select saturation limit or arithmetic result.
+6. Register the result if required.
+
+Common Failure Modes:
+- Detecting overflow after truncating the result (e.g., `(a + b > 255)` in 8-bit width is always false).
+- Mixing signed and unsigned operands in the same expression.
+- Incorrect or width-mismatched saturation constants (`WIDTHTRUNC` / `WIDTHEXPAND`).
+- Testbench checking only normal non-overflowing arithmetic cases.
+
+Verified Signed Saturating Adder (Verilator -Wall clean, explicit W+1 constants):
+```systemverilog
+module sat_add #(
+    parameter int W = 16
+)(
+    input  logic signed [W-1:0] a, b,
+    output logic signed [W-1:0] y
+);
+    localparam logic signed [W:0] MAX_POS = $signed({2'b00, {(W-1){1'b1}}});
+    localparam logic signed [W:0] MIN_NEG = $signed({2'b11, {(W-1){1'b0}}});
+    logic signed [W:0] sum;
+
+    assign sum = $signed({a[W-1], a}) + $signed({b[W-1], b});
+
+    always_comb begin
+        if (sum > MAX_POS)
+            y = MAX_POS[W-1:0];
+        else if (sum < MIN_NEG)
+            y = MIN_NEG[W-1:0];
+        else
+            y = sum[W-1:0];
+    end
+endmodule
+```

@@ -1,0 +1,976 @@
+{
+  "name": "ChipSutra IP-Level Design Knowledge Graph",
+  "level": "ip",
+  "version": "1.0.0",
+  "description": "IP-level protocol interfaces, CSR/RAL maps, interrupts, and clock/reset boundary checks.",
+  "nodes": [
+    {
+      "id": "ip:bus_interface",
+      "kind": "concept",
+      "label": "Bus Interface (AXI/APB/AHB)",
+      "gates": [
+        "handshake_stable",
+        "backpressure",
+        "resp_check",
+        "timeout_guard"
+      ]
+    },
+    {
+      "id": "ip:serial_interface",
+      "kind": "concept",
+      "label": "Serial Interface (UART/I2C/SPI)",
+      "gates": [
+        "frame_order",
+        "baud_timing",
+        "ack_nack_check",
+        "idle_state"
+      ]
+    },
+    {
+      "id": "ip:csr_map",
+      "kind": "concept",
+      "label": "CSR / Register Map",
+      "gates": [
+        "reset_defaults",
+        "rw_ro_w1c_access",
+        "address_decode"
+      ]
+    },
+    {
+      "id": "ip:interrupt_ctrl",
+      "kind": "concept",
+      "label": "Interrupt Logic",
+      "gates": [
+        "mask_enable",
+        "clear_on_write",
+        "glitch_free"
+      ]
+    },
+    {
+      "id": "ip:cdc_boundary",
+      "kind": "concept",
+      "label": "IP Clock-Domain Crossing",
+      "gates": [
+        "two_ff_sync",
+        "gray_code_fifo",
+        "reset_sync"
+      ]
+    },
+    {
+      "id": "ip:axi_valid_ready",
+      "kind": "pattern",
+      "label": "AXI VALID/READY Handshake",
+      "dependencies": [
+        "transaction",
+        "channel",
+        "handshake",
+        "backpressure",
+        "buffering",
+        "ordering"
+      ],
+      "gates": [
+        "transfer_on_valid_and_ready",
+        "valid_held_until_accepted",
+        "payload_stable_while_stalled",
+        "valid_independent_of_ready",
+        "verify_backpressure_and_b2b",
+        "check_reset_and_outstanding"
+      ],
+      "sequence": [
+        "source_prepares_transaction",
+        "source_asserts_valid",
+        "dest_asserts_ready_when_capable",
+        "transfer_completes_on_sampling_edge",
+        "source_advances_to_next_txn"
+      ],
+      "failure_modes": [
+        "valid_depends_on_ready_deadlock",
+        "payload_changes_during_backpressure",
+        "counter_advances_without_handshake",
+        "tb_assumes_ready_always_high"
+      ],
+      "canonical_id": "IP_AXI_001_HANDSHAKE",
+      "sva_template_ref": "ip_sva_templates.txt#IP_AXI_001_HANDSHAKE"
+    },
+    {
+      "id": "ip:i2c_clock_stretching",
+      "kind": "pattern",
+      "label": "I2C Clock Stretching",
+      "dependencies": [
+        "open_drain_signaling",
+        "start_stop_detect",
+        "scl_sda_timing",
+        "clock_stretching",
+        "arbitration",
+        "ack_nack_gen",
+        "timeout_handling"
+      ],
+      "gates": [
+        "never_drive_high_open_drain",
+        "sample_actual_scl_pin",
+        "no_bit_advance_while_scl_low",
+        "start_stop_from_observed_bus",
+        "stretch_no_data_corruption",
+        "arbitration_loss_detected",
+        "reset_during_txn_defined"
+      ],
+      "sequence": [
+        "ctrl_generates_start",
+        "ctrl_drives_scl_low",
+        "ctrl_updates_sda_while_scl_low",
+        "ctrl_releases_scl",
+        "target_may_hold_scl_low",
+        "ctrl_waits_observed_scl_high",
+        "ctrl_samples_or_completes_bit",
+        "ctrl_continues_to_ack_nack_stop"
+      ],
+      "failure_modes": [
+        "fsm_uses_internal_scl_counter",
+        "push_pull_drives_scl_high",
+        "missing_stretch_timeout",
+        "tb_models_scl_not_open_drain"
+      ],
+      "canonical_id": "IP_I2C_001_CLOCK_STRETCH",
+      "sva_template_ref": "ip_sva_templates.txt#IP_I2C_001_CLOCK_STRETCH"
+    },
+    {
+      "id": "ip:spi_cpol_cpha",
+      "kind": "pattern",
+      "label": "SPI Clock Polarity and Phase",
+      "dependencies": [
+        "cpol",
+        "cpha",
+        "chip_select",
+        "shift_registers",
+        "sampling_edges",
+        "clock_divider",
+        "full_duplex_transfer"
+      ],
+      "gates": [
+        "all_four_cpol_cpha_modes",
+        "mosi_setup_and_hold",
+        "miso_sampled_configured_edge",
+        "cs_asserted_before_edge",
+        "cs_active_full_txn_duration",
+        "transfer_len_and_bit_order",
+        "clk_divider_min_and_max"
+      ],
+      "sequence": [
+        "sw_configures_spi_mode",
+        "ctrl_loads_tx_data",
+        "ctrl_asserts_cs",
+        "ctrl_generates_sclk",
+        "shift_and_sample_on_configured_edges",
+        "ctrl_completes_programmed_bits",
+        "ctrl_deasserts_cs",
+        "completion_status_updated"
+      ],
+      "failure_modes": [
+        "cpha1_shifts_one_edge_early",
+        "first_tx_bit_incorrect",
+        "cs_deasserts_before_final_sample",
+        "clk_divider_off_by_one",
+        "tb_checks_only_mode_0"
+      ],
+      "canonical_id": "IP_SPI_001_CPOL_CPHA",
+      "sva_template_ref": "ip_sva_templates.txt#IP_SPI_001_CPOL_CPHA"
+    },
+    {
+      "id": "ip:uart_tx_rx",
+      "kind": "pattern",
+      "label": "UART Transmit and Receive",
+      "dependencies": [
+        "baud_rate_gen",
+        "start_bit",
+        "data_bits",
+        "optional_parity",
+        "stop_bits",
+        "oversampling",
+        "rx_synchronization"
+      ],
+      "gates": [
+        "baud_divider_timing_ok",
+        "rx_input_synchronized",
+        "start_bit_glitch_reject",
+        "data_sample_near_bit_center",
+        "parity_error_detected",
+        "framing_error_detected",
+        "rx_overrun_reported",
+        "tx_rx_fifo_full_empty"
+      ],
+      "sequence": [
+        "detect_rx_falling_edge",
+        "validate_start_bit",
+        "sample_data_bits",
+        "sample_optional_parity_bit",
+        "validate_stop_bit",
+        "store_received_data",
+        "update_status_and_irq"
+      ],
+      "failure_modes": [
+        "sampling_async_rx_directly",
+        "incorrect_baud_divider_rounding",
+        "missing_false_start_detect",
+        "rx_loses_sync_after_framing_err",
+        "fifo_overwrite_on_rx_overrun"
+      ],
+      "canonical_id": "IP_UART_001_RX_SAMPLING",
+      "sva_template_ref": "ip_sva_templates.txt#IP_UART_001_RX_SAMPLING"
+    },
+    {
+      "id": "ip:gpio_ctrl",
+      "kind": "pattern",
+      "label": "GPIO Direction, Interrupts, and Pin Control",
+      "dependencies": [
+        "input_synchronization",
+        "output_enable",
+        "pin_multiplexing",
+        "edge_detection",
+        "interrupt_masking",
+        "register_interface"
+      ],
+      "gates": [
+        "input_output_dir_correct",
+        "output_enable_polarity_correct",
+        "gpio_input_synchronized",
+        "rising_and_falling_edge_irqs",
+        "irq_status_clear_deterministic",
+        "pinmux_no_multiple_drivers",
+        "reset_values_match_reg_spec"
+      ],
+      "sequence": [
+        "configure_pin_mux",
+        "configure_gpio_direction",
+        "configure_output_or_irq_mode",
+        "enable_irq_mask_if_needed",
+        "detect_configured_event",
+        "set_irq_status",
+        "sw_services_and_clears_irq"
+      ],
+      "failure_modes": [
+        "edge_detect_on_async_input",
+        "interrupt_pulse_lost",
+        "w1c_loses_simultaneous_new_event",
+        "output_enable_polarity_reversed",
+        "pinmux_briefly_enables_conflict"
+      ],
+      "canonical_id": "IP_GPIO_001_INTERRUPT",
+      "sva_template_ref": "ip_sva_templates.txt#IP_GPIO_001_INTERRUPT"
+    },
+    {
+      "id": "ip:axi4_burst_backpressure",
+      "kind": "pattern",
+      "label": "AXI4 Burst Transactions and Backpressure",
+      "dependencies": [
+        "valid_ready",
+        "five_axi_channels",
+        "burst_types",
+        "transaction_ids",
+        "outstanding_requests",
+        "response_ordering",
+        "arbitration"
+      ],
+      "gates": [
+        "valid_and_payload_stable_on_stall",
+        "addr_and_burst_params_legal",
+        "burst_addr_gen_correct",
+        "respect_4kb_boundary",
+        "wdata_beat_count_matches_awlen",
+        "wlast_on_correct_beat",
+        "read_resp_rid_and_rlast_correct",
+        "outstanding_txns_tracked",
+        "responses_matched_to_requests"
+      ],
+      "sequence": [
+        "accept_txn_request",
+        "generate_addr_channel_txn",
+        "complete_addr_handshake",
+        "transfer_data_beats",
+        "handle_backpressure",
+        "receive_completion_response",
+        "retire_transaction"
+      ],
+      "failure_modes": [
+        "wlast_asserted_one_beat_early",
+        "awlen_treated_as_beats_not_minus_one",
+        "txn_id_reused_before_retire",
+        "payload_changes_under_backpressure",
+        "write_done_before_b_response",
+        "tb_assumes_addr_and_data_lockstep"
+      ],
+      "canonical_id": "IP_AXI_002_BURST",
+      "sva_template_ref": "ip_sva_templates.txt#IP_AXI_002_BURST"
+    },
+    {
+      "id": "ip:axi4_lite_reg_access",
+      "kind": "pattern",
+      "label": "AXI4-Lite Register Access",
+      "dependencies": [
+        "axi_valid_ready",
+        "register_interface",
+        "wstrb_byte_enables",
+        "response_handshake"
+      ],
+      "gates": [
+        "aw_and_w_arrive_independently",
+        "b_resp_after_addr_and_data",
+        "wstrb_controls_byte_updates",
+        "read_data_matches_regs",
+        "invalid_addr_spec_response",
+        "back_to_back_accesses_work",
+        "reset_values_match_reg_spec"
+      ],
+      "sequence": [
+        "accept_aw_and_w_either_order",
+        "perform_register_update",
+        "generate_b_response",
+        "complete_response_handshake"
+      ],
+      "failure_modes": [
+        "requires_awvalid_and_wvalid_same_cycle",
+        "ignores_wstrb",
+        "repeats_write_while_bready_low",
+        "clears_status_on_unaccepted_read"
+      ],
+      "canonical_id": "IP_AXIL_001_REGISTER_ACCESS",
+      "sva_template_ref": "ip_sva_templates.txt#IP_AXIL_001_REGISTER_ACCESS"
+    },
+    {
+      "id": "ip:apb_setup_access",
+      "kind": "pattern",
+      "label": "APB Setup, Access, and Wait States",
+      "dependencies": [
+        "bus_phases",
+        "wait_states",
+        "error_response",
+        "address_decode"
+      ],
+      "gates": [
+        "setup_and_access_distinct",
+        "penable_only_in_access",
+        "addr_ctrl_stable_in_wait",
+        "pready_controls_completion",
+        "pslverr_sampled_on_complete",
+        "back_to_back_accesses"
+      ],
+      "sequence": [
+        "idle",
+        "setup_psel_addr_ctrl",
+        "access_penable",
+        "hold_while_pready_low",
+        "complete_when_pready_high",
+        "return_idle_or_next_setup"
+      ],
+      "failure_modes": [
+        "write_repeats_during_wait",
+        "penable_asserted_in_setup",
+        "addr_changes_while_pready_low",
+        "pslverr_checked_outside_complete"
+      ],
+      "canonical_id": "IP_APB_001_WAIT_STATE",
+      "sva_template_ref": "ip_sva_templates.txt#IP_APB_001_WAIT_STATE"
+    },
+    {
+      "id": "ip:ahb_lite_pipeline",
+      "canonical_id": "IP_AHB_001_PIPELINE",
+      "kind": "pattern",
+      "label": "AHB-Lite Address/Data Pipeline",
+      "dependencies": [
+        "addr_data_phases",
+        "hready_pipeline",
+        "htrans_decode",
+        "hsize_hburst"
+      ],
+      "gates": [
+        "addr_data_phase_associated",
+        "hready_controls_pipeline",
+        "idle_busy_no_write",
+        "hsize_hburst_decoded",
+        "error_resp_protocol",
+        "wait_states_preserve_state"
+      ],
+      "sequence": [
+        "accept_addr_ctrl_phase",
+        "capture_metadata",
+        "execute_data_phase",
+        "insert_wait_states",
+        "complete_on_hready",
+        "advance_next_transfer"
+      ],
+      "failure_modes": [
+        "current_haddr_for_prev_data",
+        "ignores_hready_stall",
+        "writes_on_idle_busy",
+        "loses_addr_ctrl_in_pipeline"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_AHB_001_PIPELINE"
+    },
+    {
+      "id": "ip:dma_descriptor",
+      "canonical_id": "IP_DMA_001_DESCRIPTOR",
+      "kind": "pattern",
+      "label": "DMA Descriptor Processing",
+      "dependencies": [
+        "axi_valid_ready",
+        "fifo_buffering",
+        "memory_access",
+        "descriptor_decode"
+      ],
+      "gates": [
+        "descriptor_fields_decoded",
+        "src_dst_addrs_valid",
+        "transfer_count_accurate",
+        "burst_split_respects_bounds",
+        "rw_responses_tracked",
+        "error_abort_safe_term",
+        "completion_irq_after_write_resp"
+      ],
+      "sequence": [
+        "fetch_descriptor",
+        "validate_descriptor",
+        "issue_read_reqs",
+        "buffer_rx_data",
+        "issue_write_reqs",
+        "track_completion_resps",
+        "update_descriptor_status",
+        "gen_completion_irq"
+      ],
+      "failure_modes": [
+        "descriptor_count_underflow",
+        "partial_last_burst_bug",
+        "done_before_final_b_resp",
+        "data_lost_under_backpressure",
+        "abort_leaves_untracked_txns"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_DMA_001_DESCRIPTOR"
+    },
+    {
+      "id": "ip:fifo_sync_async",
+      "canonical_id": "IP_FIFO_001_POINTER",
+      "kind": "pattern",
+      "label": "Synchronous and Asynchronous FIFO",
+      "dependencies": [
+        "pointer_arithmetic",
+        "gray_code_cdc",
+        "reset_sync",
+        "thresholds"
+      ],
+      "gates": [
+        "full_empty_flags_correct",
+        "simul_rw_defined",
+        "overflow_underflow_guarded",
+        "pointer_wraparound_correct",
+        "async_ptrs_cdc_safe",
+        "reset_follows_cdc_arch",
+        "almost_thresholds_correct"
+      ],
+      "sequence": [
+        "init_pointers",
+        "accept_write_when_ok",
+        "store_data",
+        "advance_wr_ptr",
+        "accept_read_when_ok",
+        "return_data",
+        "advance_rd_ptr",
+        "update_status"
+      ],
+      "failure_modes": [
+        "incorrect_full_detect",
+        "ptr_width_insufficient",
+        "binary_ptr_crosses_cdc",
+        "gray_ptr_multibit_change",
+        "tb_assumes_fixed_cdc_latency"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_FIFO_001_POINTER"
+    },
+    {
+      "id": "ip:irq_priority_pending",
+      "canonical_id": "IP_IRQ_001_PRIORITY",
+      "kind": "pattern",
+      "label": "Interrupt Priority and Pending-State Management",
+      "dependencies": [
+        "source_mapping",
+        "mask_enable",
+        "pending_state",
+        "priority_arb"
+      ],
+      "gates": [
+        "irq_sources_mapped",
+        "mask_and_enable_work",
+        "pending_preserves_unserviced",
+        "priority_selection_correct",
+        "simul_irqs_handled",
+        "clear_vs_new_event_defined",
+        "reset_inits_irq_state"
+      ],
+      "sequence": [
+        "receive_irq_event",
+        "update_pending_state",
+        "apply_masks_enables",
+        "resolve_priority",
+        "present_irq_req",
+        "receive_ack_service",
+        "update_pending_active"
+      ],
+      "failure_modes": [
+        "pulse_irq_lost",
+        "low_prio_irq_starves",
+        "clear_drops_new_event",
+        "level_irq_storms"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_IRQ_001_PRIORITY"
+    },
+    {
+      "id": "ip:pcie_link_txn",
+      "canonical_id": "IP_PCIE_001_LINK_TRAINING",
+      "kind": "pattern",
+      "label": "PCIe Transaction and Link Management",
+      "dependencies": [
+        "phy_interface",
+        "link_training",
+        "ltssm",
+        "tlp_format",
+        "config_space",
+        "flow_control",
+        "completion_handling",
+        "error_reporting"
+      ],
+      "gates": [
+        "ltssm_transitions_legal",
+        "traffic_only_in_valid_state",
+        "tlp_format_correct",
+        "tag_completion_matching",
+        "credit_accounting_correct",
+        "ur_and_errors_handled",
+        "reset_recovery_handles_outstanding",
+        "config_space_matches_caps"
+      ],
+      "sequence": [
+        "establish_phy_ready",
+        "perform_link_training",
+        "enter_operational_state",
+        "exchange_flow_ctrl",
+        "issue_and_recv_txns",
+        "match_completions_to_reqs",
+        "handle_errors_and_link_changes"
+      ],
+      "failure_modes": [
+        "tag_reuse_while_outstanding",
+        "completion_matched_wrong_req",
+        "credit_accounting_mismatch",
+        "recovery_dup_or_lost_state",
+        "tb_assumes_always_active_link"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_PCIE_001_LINK_TRAINING"
+    },
+    {
+      "id": "ip:ddr_init_sched_refresh",
+      "canonical_id": "IP_DDR_001_REFRESH",
+      "kind": "pattern",
+      "label": "DDR Initialization, Scheduling, and Refresh",
+      "dependencies": [
+        "phy_training",
+        "memory_timing_params",
+        "bank_row_org",
+        "rw_scheduling",
+        "refresh",
+        "low_power_states",
+        "ecc"
+      ],
+      "gates": [
+        "init_follows_ddr_gen",
+        "phy_training_before_traffic",
+        "timing_constraints_respected",
+        "refresh_reqs_met",
+        "rw_ordering_matches_contract",
+        "bank_row_state_correct",
+        "low_power_seq_valid",
+        "ecc_correct_if_enabled"
+      ],
+      "sequence": [
+        "establish_clks_and_reset",
+        "perform_mem_init",
+        "config_operating_params",
+        "complete_phy_training",
+        "enable_mem_txns",
+        "schedule_cmds_with_timing",
+        "perform_refresh_and_maint"
+      ],
+      "failure_modes": [
+        "refresh_postponed_past_limit",
+        "wrong_bank_state_after_precharge",
+        "read_data_wrong_txn",
+        "rw_turnaround_timing_violation",
+        "training_assumed_unchecked"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_DDR_001_REFRESH"
+    },
+    {
+      "id": "ip:eth_mac_frame_crc",
+      "canonical_id": "IP_ETH_001_FRAME_CRC",
+      "kind": "pattern",
+      "label": "Ethernet Frame Transmission and Reception",
+      "dependencies": [
+        "frame_boundaries",
+        "crc_fcs",
+        "padding",
+        "rx_tx_buffering",
+        "phy_timing"
+      ],
+      "gates": [
+        "frame_boundaries_identified",
+        "frame_len_handling",
+        "crc_fcs_gen_and_check",
+        "min_frame_and_padding",
+        "rx_tx_rate_buffering",
+        "pause_flow_ctrl_if_supported",
+        "error_frames_reported_or_dropped",
+        "phy_interface_timing"
+      ],
+      "sequence": [
+        "accept_tx_frame",
+        "validate_metadata",
+        "apply_padding_if_req",
+        "gen_fcs",
+        "tx_through_phy",
+        "recv_incoming_frames",
+        "validate_frame_integrity",
+        "deliver_valid_or_report_err"
+      ],
+      "failure_modes": [
+        "crc_wrong_byte_range",
+        "last_byte_handling_bug",
+        "rx_fifo_overflow_backpressure",
+        "metadata_misaligned",
+        "tb_checks_payload_not_fcs"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_ETH_001_FRAME_CRC"
+    },
+    {
+      "id": "ip:timer_watchdog",
+      "canonical_id": "IP_TIMER_001_TIMEOUT",
+      "kind": "pattern",
+      "label": "Timer Expiration and Watchdog Reset",
+      "dependencies": [
+        "counter_rollover",
+        "prescaler",
+        "compare_match",
+        "reset_controller"
+      ],
+      "gates": [
+        "counter_width_rollover",
+        "prescaler_correct",
+        "compare_match_exact",
+        "oneshot_periodic_modes",
+        "watchdog_service_window",
+        "watchdog_timeout_action",
+        "reset_domain_behavior"
+      ],
+      "sequence": [
+        "program_timer_cfg",
+        "load_init_count",
+        "enable_timer",
+        "advance_counter",
+        "detect_compare_or_timeout",
+        "gen_irq_or_reset",
+        "reload_or_stop"
+      ],
+      "failure_modes": [
+        "off_by_one_expiration",
+        "unexpected_counter_wrap",
+        "wdog_serviced_outside_window",
+        "timeout_lost_on_reg_access",
+        "reset_clears_diag_status"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_TIMER_001_TIMEOUT"
+    },
+    {
+      "id": "ip:reset_ctrl",
+      "canonical_id": "IP_RESET_001_RELEASE",
+      "kind": "pattern",
+      "label": "Reset Generation and Distribution",
+      "dependencies": [
+        "clock_domains",
+        "reset_domains",
+        "warm_cold_scope",
+        "reset_cause"
+      ],
+      "gates": [
+        "reset_sources_prioritized",
+        "assertion_reaches_all_domains",
+        "deassertion_follows_clk_domain",
+        "reset_pulse_width_met",
+        "warm_cold_affect_correct_regs",
+        "reset_cause_captured",
+        "reset_during_active_txns"
+      ],
+      "sequence": [
+        "detect_reset_req",
+        "determine_reset_scope",
+        "assert_required_resets",
+        "hold_reset_interval",
+        "confirm_clk_pwr_ready",
+        "release_reset_per_domain",
+        "record_reset_cause"
+      ],
+      "failure_modes": [
+        "async_deassert_into_active_logic",
+        "reset_pulse_too_short",
+        "bad_reset_synchronizer",
+        "warm_reset_clears_retention",
+        "reset_cause_overwritten"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_RESET_001_RELEASE"
+    },
+    {
+      "id": "ip:aes_key_mgmt",
+      "canonical_id": "IP_AES_001_KEY_MANAGEMENT",
+      "kind": "pattern",
+      "label": "AES Data Processing and Key Management",
+      "dependencies": [
+        "key_schedule",
+        "endianness",
+        "handshake",
+        "zeroization"
+      ],
+      "gates": [
+        "key_sizes_and_modes",
+        "kat_tests_pass",
+        "io_byte_ordering",
+        "key_schedule_correct",
+        "start_busy_done_handshake",
+        "key_regs_protected",
+        "reset_and_zeroization",
+        "fault_error_reporting"
+      ],
+      "sequence": [
+        "configure_op",
+        "load_key_approved_if",
+        "load_input_data",
+        "start_operation",
+        "perform_crypto_rounds",
+        "produce_output",
+        "report_completion",
+        "clear_sensitive_state"
+      ],
+      "failure_modes": [
+        "incorrect_endian_conv",
+        "key_changes_mid_op",
+        "done_before_output_valid",
+        "sensitive_state_accessible",
+        "tb_single_key_or_vector"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_AES_001_KEY_MANAGEMENT"
+    },
+    {
+      "id": "ip:ecc_syndrome",
+      "canonical_id": "IP_ECC_001_SYNDROME",
+      "kind": "pattern",
+      "label": "ECC Error Detection and Correction",
+      "dependencies": [
+        "code_definition",
+        "syndrome_decode",
+        "partial_write_rmw",
+        "error_injection"
+      ],
+      "gates": [
+        "encoding_matches_code",
+        "no_err_data_unchanged",
+        "correctable_errs_corrected",
+        "uncorrectable_errs_reported",
+        "syndrome_calc_correct",
+        "partial_writes_preserve_ecc",
+        "err_inject_and_status",
+        "scrubbing_if_impl"
+      ],
+      "sequence": [
+        "recv_write_data",
+        "gen_ecc_bits",
+        "store_data_and_ecc",
+        "read_codeword",
+        "calc_syndrome",
+        "classify_error",
+        "correct_if_supported",
+        "return_data_and_status"
+      ],
+      "failure_modes": [
+        "ecc_bit_order_mismatch",
+        "partial_write_skips_ecc",
+        "wrong_syndrome_to_bit_map",
+        "double_bit_misclassified_ce",
+        "corrected_without_counter_inc"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_ECC_001_SYNDROME"
+    },
+    {
+      "id": "ip:crc_generation",
+      "canonical_id": "IP_CRC_001_GENERATION",
+      "kind": "pattern",
+      "label": "CRC Generation and Checking",
+      "dependencies": [
+        "polynomial",
+        "init_value",
+        "reflection",
+        "final_xor",
+        "byte_ordering"
+      ],
+      "gates": [
+        "polynomial_matches_proto",
+        "init_value_correct",
+        "input_reflection_correct",
+        "final_xor_correct",
+        "byte_bit_order_correct",
+        "streaming_matches_whole_msg",
+        "reset_restart_correct"
+      ],
+      "sequence": [
+        "init_crc_state",
+        "accept_data",
+        "update_crc_state",
+        "continue_for_all_units",
+        "apply_final_transform",
+        "report_or_compare_crc"
+      ],
+      "failure_modes": [
+        "reflected_nonreflected_mixed",
+        "last_byte_omitted",
+        "updates_on_invalid_cycles",
+        "bad_init_between_packets",
+        "tb_shares_flawed_algo"
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_CRC_001_GENERATION"
+    }
+  ],
+  "edges": [
+    {
+      "src": "ip:csr_map",
+      "dst": "ip:bus_interface",
+      "rel": "accessed_via"
+    },
+    {
+      "src": "ip:axi_valid_ready",
+      "dst": "ip:bus_interface",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:axi4_burst_backpressure",
+      "dst": "ip:axi_valid_ready",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:axi4_lite_reg_access",
+      "dst": "ip:csr_map",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:apb_setup_access",
+      "dst": "ip:bus_interface",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:i2c_clock_stretching",
+      "dst": "ip:serial_interface",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:spi_cpol_cpha",
+      "dst": "ip:serial_interface",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:uart_tx_rx",
+      "dst": "ip:serial_interface",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:gpio_ctrl",
+      "dst": "ip:interrupt_ctrl",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:interrupt_ctrl",
+      "dst": "ip:csr_map",
+      "rel": "configured_by"
+    },
+    {
+      "src": "ip:serial_interface",
+      "dst": "ip:cdc_boundary",
+      "rel": "crosses"
+    },
+    {
+      "src": "ip:bus_interface",
+      "dst": "ip:cdc_boundary",
+      "rel": "crosses"
+    },
+    {
+      "src": "ip:ahb_lite_pipeline",
+      "dst": "ip:bus_interface",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:dma_descriptor",
+      "dst": "ip:axi_valid_ready",
+      "rel": "depends_on"
+    },
+    {
+      "src": "ip:dma_descriptor",
+      "dst": "ip:fifo_sync_async",
+      "rel": "depends_on"
+    },
+    {
+      "src": "ip:fifo_sync_async",
+      "dst": "ip:cdc_boundary",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:irq_priority_pending",
+      "dst": "ip:interrupt_ctrl",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:pcie_link_txn",
+      "dst": "ip:bus_interface",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:ddr_init_sched_refresh",
+      "dst": "ip:bus_interface",
+      "rel": "specializes"
+    },
+    {
+      "src": "ip:eth_mac_frame_crc",
+      "dst": "ip:crc_generation",
+      "rel": "depends_on"
+    },
+    {
+      "src": "ip:eth_mac_frame_crc",
+      "dst": "ip:fifo_sync_async",
+      "rel": "depends_on"
+    },
+    {
+      "src": "ip:timer_watchdog",
+      "dst": "ip:reset_ctrl",
+      "rel": "depends_on"
+    },
+    {
+      "src": "ip:reset_ctrl",
+      "dst": "ip:cdc_boundary",
+      "rel": "crosses"
+    },
+    {
+      "src": "ip:aes_key_mgmt",
+      "dst": "ip:csr_map",
+      "rel": "configured_by"
+    },
+    {
+      "src": "ip:ecc_syndrome",
+      "dst": "ip:ddr_init_sched_refresh",
+      "rel": "protects"
+    },
+    {
+      "src": "ip:crc_generation",
+      "dst": "ip:serial_interface",
+      "rel": "supports"
+    }
+  ]
+}

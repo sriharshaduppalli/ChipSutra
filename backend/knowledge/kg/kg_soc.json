@@ -1,0 +1,52 @@
+{
+  "name": "ChipSutra SoC-Level Design Knowledge Graph",
+  "level": "soc",
+  "version": "1.0.0",
+  "description": "Full-chip SoC orchestration: boot, NoC/coherency, PLL/clock tree, PMU, interrupts, DFT/debug.",
+  "nodes": [
+    {"id": "soc:boot_rom", "kind": "concept", "label": "Boot ROM / Bring-up", "gates": ["reset_vector", "pll_lock_wait", "strap_sampling"]},
+    {"id": "soc:noc", "kind": "concept", "label": "NoC / Coherent Fabric", "gates": ["snoop_order", "credit_flow", "qos_priority", "error_logging"]},
+    {"id": "soc:pmu", "kind": "concept", "label": "Power Management Unit", "gates": ["power_up_seq", "power_down_seq", "dvfs_handshake", "wakeup_latency"]},
+    {"id": "soc:clk_reset_ctrl", "kind": "concept", "label": "Top Clock & Reset Controller", "gates": ["pll_lock", "glitch_free_mux", "por_cold_warm_seq"]},
+    {"id": "soc:debug_dft", "kind": "concept", "label": "Debug / JTAG / DFT", "gates": ["jtag_tap_fsm", "scan_mode_safe", "mbist_done"]},
+    {"id": "soc:io_pads", "kind": "concept", "label": "IO Pads / Pinmux", "gates": ["pad_direction", "safe_reset_state", "mux_select"]},
+    {
+      "id": "soc:boot_periph_init",
+      "kind": "pattern",
+      "label": "SoC Boot and Peripheral Initialization",
+      "dependencies": ["power", "clock", "reset", "boot_rom", "memory_init", "interconnect", "peripheral_enable"],
+      "gates": [
+        "boot_deps_before_exec",
+        "cpu_reset_after_clk_power",
+        "boot_mem_map_correct",
+        "security_access_ctrl_valid",
+        "periph_access_only_when_ready",
+        "irq_routing_and_error_report",
+        "warm_vs_cold_reset_distinct"
+      ],
+      "sequence": [
+        "establish_power_supplies",
+        "stabilize_clocks",
+        "release_resets_per_arch",
+        "execute_boot_rom",
+        "init_memory_and_security",
+        "configure_interconnect_and_periphs",
+        "enable_normal_operation"
+      ],
+      "failure_modes": [
+        "cpu_access_periph_before_clk_or_reset",
+        "incorrect_boot_address_remap",
+        "warm_reset_stale_control_state",
+        "tb_forces_readiness_instead_of_deps"
+      ]
+    }
+  ],
+  "edges": [
+    {"src": "soc:pmu", "dst": "soc:clk_reset_ctrl", "rel": "sequences_before"},
+    {"src": "soc:boot_periph_init", "dst": "soc:boot_rom", "rel": "specializes"},
+    {"src": "soc:clk_reset_ctrl", "dst": "soc:boot_rom", "rel": "releases"},
+    {"src": "soc:boot_rom", "dst": "soc:noc", "rel": "initializes"},
+    {"src": "soc:debug_dft", "dst": "soc:clk_reset_ctrl", "rel": "bypasses_in_test"},
+    {"src": "soc:io_pads", "dst": "soc:noc", "rel": "bridges_external"}
+  ]
+}

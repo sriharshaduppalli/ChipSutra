@@ -1,0 +1,81 @@
+{
+  "name": "ChipSutra Cross-Level Knowledge Graph Relationships",
+  "level": "cross_level_index",
+  "version": "1.0.0",
+  "description": "Explicit dependency links connecting design-hierarchy KGs and the cross-cutting clock/reset/power overlay.",
+  "links": [
+    {
+      "src_level": "block",
+      "dependency": "arithmetic_correctness",
+      "dst_level": "ip",
+      "dst_scope": "ip_datapath",
+      "src_node": "block:sat_add"
+    },
+    {
+      "src_level": "block",
+      "dependency": "fifo_and_buffering",
+      "dst_level": "ip",
+      "dst_scope": "ip_flow_control",
+      "src_node": "block:fifo_mem"
+    },
+    {
+      "src_level": "ip",
+      "dependency": "axi_transactions",
+      "dst_level": "subsystem",
+      "dst_scope": "subsystem_interconnect",
+      "src_node": "ip:axi_valid_ready",
+      "dst_node": "sub:interconnect"
+    },
+    {
+      "src_level": "ip",
+      "dependency": "interrupt_generation",
+      "dst_level": "soc",
+      "dst_scope": "soc_interrupt_controller"
+    },
+    {
+      "src_level": "subsystem",
+      "dependency": "dma_memory_access",
+      "dst_level": "soc",
+      "dst_scope": "soc_memory_architecture",
+      "src_node": "sub:dma_ctrl_integration"
+    },
+    {
+      "src_level": "soc",
+      "dependency": "power_and_clock_control",
+      "dst_level": "chiplet",
+      "dst_scope": "chiplet_initialization",
+      "src_node": "soc:pmu",
+      "dst_node": "ch:link_init"
+    },
+    {
+      "src_level": "chiplet",
+      "dependency": "link_training",
+      "dst_level": "interchiplet",
+      "dst_scope": "interchiplet_communication",
+      "src_node": "ch:link_init",
+      "dst_node": "ic:link_training"
+    },
+    {
+      "src_level": "interchiplet",
+      "dependency": "transaction_integrity",
+      "dst_level": "soc",
+      "dst_scope": "soc_coherency_and_memory",
+      "src_node": "ic:txn_integrity",
+      "dst_node": "soc:noc"
+    },
+    {
+      "src_level": "clock_reset_power",
+      "dependency": "reset_release",
+      "dst_level": "all_functional",
+      "dst_scope": "all_functional_levels",
+      "src_node": "crp:rst_por_cold_warm"
+    },
+    {
+      "src_level": "clock_reset_power",
+      "dependency": "isolation_and_retention",
+      "dst_level": "power_gated_ip_subsystem",
+      "dst_scope": "power_gated_ip_and_subsystems",
+      "src_node": "crp:pwr_iso_ret_ls"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+# SoC Pattern: Boot and Peripheral Initialization
+
+Dependencies: power -> clock -> reset -> boot ROM -> memory initialization -> interconnect -> peripheral enable.
+
+Must-Verify Checks (gates):
+- Boot dependencies are satisfied before execution.
+- CPU reset release follows required clock and power conditions.
+- Boot memory mapping is correct.
+- Security and access-control configuration is valid.
+- Peripheral access occurs only when the target is available (clock/reset/power ready).
+- Interrupt routing and error reporting are correct.
+- Warm reset behavior is distinguished from cold reset.
+
+Ordered Sequence (illustrative):
+1. Establish required power supplies.
+2. Stabilize required clocks.
+3. Release resets according to the reset architecture.
+4. Execute boot ROM.
+5. Initialize memory and security configuration.
+6. Configure interconnect and peripherals.
+7. Enable normal system operation.
+
+Common Failure Modes:
+- CPU accesses a peripheral before its clock or reset is ready.
+- Boot address remapping is incorrect.
+- Warm reset leaves stale control state.
+- Testbench forces readiness instead of modeling actual dependencies.
+
+Verification Pattern:
+- Define explicit boot milestones and verify legal access at each milestone.
+- Use readiness and acknowledgment signals instead of forcing state.
+- Run cold boot, warm boot, watchdog reset, and failed-initialization scenarios.

@@ -1,0 +1,36 @@
+# Subsystem Pattern: DMA Controller Integration
+
+Dependencies: configuration -> address translation -> memory access -> arbitration -> completion -> interrupt.
+
+Must-Verify Checks (gates):
+- Source and destination addresses are valid.
+- Transfer size and alignment follow the interface specification.
+- DMA does not cross prohibited address boundaries.
+- Outstanding transactions are tracked correctly.
+- Backpressure does not cause dropped or duplicated data.
+- Abort and reset behavior are deterministic.
+- Interrupt status corresponds to actual completion (all responses received).
+- Cache coherency and IOMMU behavior match the subsystem architecture.
+
+Ordered Sequence:
+1. Software programs DMA descriptors.
+2. DMA validates configuration.
+3. DMA issues read transactions.
+4. Data enters internal buffering.
+5. DMA issues write transactions.
+6. DMA tracks write responses.
+7. DMA reports completion or error.
+
+Common Failure Modes:
+- Completion interrupt asserted before all writes are acknowledged.
+- FIFO overflow during downstream stalls.
+- Incorrect burst boundary calculation.
+- DMA continues after reset or abort.
+- Testbench checks transaction count without checking end-to-end data integrity.
+
+Verification Pattern:
+- Use independent read and write transaction trackers.
+- Track accepted requests and completed responses separately.
+- Maintain an end-to-end data scoreboard.
+- Assert successful completion requires all relevant responses received.
+- Exercise backpressure, error responses, aborts, and reset during active transfers.

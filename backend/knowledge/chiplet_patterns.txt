@@ -1,0 +1,33 @@
+# Chiplet Pattern: Link Initialization
+
+Dependencies: power -> reference clock -> PHY reset -> link training -> lane configuration -> protocol readiness.
+
+Must-Verify Checks (gates):
+- PHY power and reference clock requirements are satisfied.
+- Reset release respects PHY requirements.
+- Link training completion is correctly detected.
+- Lane configuration matches both endpoints.
+- Data traffic is blocked until link readiness.
+- Link failure and recovery are handled.
+- Error counters and status reporting are verified.
+
+Ordered Sequence (generic):
+1. Establish required power and clocks.
+2. Release PHY reset.
+3. Start PHY initialization.
+4. Perform required link training.
+5. Establish negotiated link configuration.
+6. Enable protocol traffic.
+7. Monitor link health and recovery events.
+
+Common Failure Modes:
+- Protocol traffic begins before the link is operational.
+- Link-ready indication crosses clock domains unsafely.
+- Retry logic creates duplicate transactions.
+- Testbench bypasses PHY training entirely.
+
+Verification Pattern:
+- Separate PHY-ready and protocol-ready indications.
+- Synchronize status signals across clock domains.
+- Gate transaction acceptance on link readiness.
+- Verify timeout, retraining, and recovery paths.

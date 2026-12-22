@@ -1,0 +1,283 @@
+# IP Pattern: AXI VALID/READY Handshake (Source-Side Rules)
+
+Dependencies: transaction -> channel -> handshake -> backpressure -> buffering -> ordering.
+
+Must-Verify Checks (gates):
+- Transfer occurs only when both VALID and READY are sampled high at the rising clock edge.
+- VALID remains asserted until acceptance (handshake completes).
+- Payload remains stable while stalled (VALID=1, READY=0).
+- Source VALID generation must not depend on READY (prevents deadlock).
+- Verify backpressure stalls and back-to-back consecutive transfers.
+- Check reset behavior and outstanding transactions.
+
+Ordered Sequence:
+1. Source prepares transaction.
+2. Source asserts VALID.
+3. Destination asserts READY when capable.
+4. Transfer completes at the sampling clock edge when VALID && READY.
+5. Source advances to the next transaction.
+
+Common Failure Modes:
+- VALID depends on READY (deadlock).
+- Payload changes during backpressure.
+- Transaction counter advances without a completed handshake.
+- Testbench assumes READY is always high.
+
+Source-Side SVA Checker (apply equivalent checks per AXI channel):
+```systemverilog
+wire transfer = valid && ready;
+
+property p_stable_when_stalled;
+    @(posedge clk) disable iff (!rst_n)
+    valid && !ready |=> valid && $stable(payload);
+endproperty
+
+assert property (p_stable_when_stalled);
+```
+
+# IP Pattern: I2C Clock Stretching (Open-Drain Controller Rules)
+
+Dependencies: open-drain signaling -> START/STOP detection -> SCL/SDA timing -> clock stretching -> arbitration -> ACK/NACK generation -> timeout handling.
+
+Must-Verify Checks (gates):
+- SCL and SDA are never actively driven high by the open-drain interface.
+- Controller samples the actual SCL pin, not only its internal clock-generation signal.
+- Controller does not advance a bit transfer while SCL remains low.
+- START and STOP detection use the observed bus signals.
+- Clock stretching does not corrupt transmitted or received data.
+- Arbitration loss is detected when applicable.
+- Reset during a transfer returns the controller to a defined state.
+
+Ordered Sequence:
+1. Controller generates START.
+2. Controller drives SCL low.
+3. Controller updates SDA while SCL is low.
+4. Controller releases SCL.
+5. Target may hold SCL low (stretch).
+6. Controller waits until SCL is observed high.
+7. Controller samples or completes the data bit.
+8. Controller continues until ACK/NACK and STOP.
+
+Common Failure Modes:
+- FSM advances based on internal SCL counter rather than actual SCL.
+- Push-pull output drives SCL high against another device pulling it low.
+- Clock stretching timeout is missing.
+- Testbench models SCL as a single driven signal instead of a resolved open-drain bus.
+
+Open-Drain Pattern:
+```systemverilog
+// Drive-low enable: 1 = pull low, 0 = release.
+assign scl = scl_drive_low ? 1'b0 : 1'bz;
+wire scl_observed_high = (scl === 1'b1);
+// Advance only after observed SCL high, subject to timing conditions.
+```
+Verification scenarios: stretch on address, data, ACK, repeated START, and recovery.
+
+# IP Pattern: SPI Clock Polarity and Phase (CPOL/CPHA)
+
+Dependencies: CPOL -> CPHA -> chip select -> shift registers -> sampling edges -> clock divider -> full-duplex transfer.
+
+Must-Verify Checks (gates):
+- All four CPOL/CPHA modes (0, 1, 2, 3) operate correctly.
+- MOSI data meets setup and hold requirements.
+- MISO is sampled on the configured edge.
+- Chip select is asserted before the required transfer edge.
+- Chip select remains active for the required transaction duration.
+- Transfer length and bit ordering are correct.
+- Clock divider behavior is correct at minimum and maximum settings.
+
+Ordered Sequence:
+1. Software configures SPI mode.
+2. Controller loads transmit data.
+3. Controller asserts chip select.
+4. Controller generates SCLK.
+5. Data shifts and samples on configured edges.
+6. Controller completes the programmed number of bits.
+7. Controller deasserts chip select.
+8. Completion status is updated.
+
+Common Failure Modes:
+- CPHA=1 shifts data one edge too early.
+- First transmitted bit is incorrect.
+- Chip select deasserts before the final sampling edge.
+- Clock divider has an off-by-one error.
+- Testbench verifies only SPI mode 0.
+
+Verification Pattern:
+- Separate leading-edge and trailing-edge events.
+- Derive shift and sample actions from CPOL/CPHA.
+- Verify all four modes with a protocol-aware scoreboard.
+- Assert expected chip-select timing.
+
+# IP Pattern: UART Transmit and Receive
+
+Dependencies: baud-rate generation -> start bit -> data bits -> optional parity -> stop bits -> oversampling -> receive synchronization.
+
+Must-Verify Checks (gates):
+- Baud-rate divider produces the required timing.
+- RX input is synchronized before receiver logic uses it.
+- Start-bit qualification rejects short glitches.
+- Data sampling occurs near the intended bit center.
+- Parity errors are detected.
+- Framing errors are detected.
+- RX overrun is reported.
+- TX and RX FIFOs handle full/empty conditions.
+
+Ordered Sequence:
+1. Detect falling edge of RX.
+2. Validate start bit.
+3. Sample data bits.
+4. Sample optional parity bit.
+5. Validate stop bit.
+6. Store received data.
+7. Update status and interrupt.
+
+Common Failure Modes:
+- Sampling the asynchronous RX pin directly.
+- Incorrect baud-divider rounding.
+- Missing false-start detection.
+- Receiver loses synchronization after a framing error.
+- FIFO overwrite on receive overrun.
+
+Verification Pattern:
+- Synchronize RX into the receiver clock domain.
+- Use oversampling and start-bit qualification.
+- Define explicit framing-error recovery.
+- Verify back-to-back frames with baud-rate mismatch.
+
+# IP Pattern: GPIO Direction, Interrupts, and Pin Control
+
+Dependencies: input synchronization -> output enable -> pin multiplexing -> edge detection -> interrupt masking -> register interface.
+
+Must-Verify Checks (gates):
+- Input and output directions behave correctly.
+- Output-enable polarity is correct.
+- GPIO input synchronization is implemented where required.
+- Rising-edge and falling-edge interrupts work.
+- Interrupt status clear behavior is deterministic.
+- Pin multiplexing does not create multiple output drivers.
+- Reset values match the register specification.
+
+Ordered Sequence:
+1. Configure pin multiplexing.
+2. Configure GPIO direction.
+3. Configure output value or input interrupt mode.
+4. Enable interrupt mask if needed.
+5. Detect configured event.
+6. Set interrupt status.
+7. Software services and clears the interrupt.
+
+Common Failure Modes:
+- Edge detector compares asynchronous input directly.
+- Interrupt pulse is lost.
+- Write-one-to-clear (W1C) register loses a simultaneous new event.
+- Output-enable polarity is reversed.
+- Pin mux briefly enables conflicting drivers.
+
+Verification Pattern:
+- Synchronize external inputs and detect edges using registered samples.
+- Specify priority between new events and status clearing.
+- Verify simultaneous GPIO events and software register accesses.
+
+# IP Pattern: AXI4 Burst Transactions and Backpressure
+
+Dependencies: VALID/READY -> five AXI channels -> burst types -> transaction IDs -> outstanding requests -> response ordering -> arbitration.
+
+Must-Verify Checks (gates):
+- VALID and payload remain stable during stalls.
+- Address and burst parameters are legal.
+- Burst address generation is correct.
+- Transfers obey the 4 KB boundary restriction where applicable.
+- Write data beat count matches AWLEN (AWLEN + 1 beats).
+- WLAST is asserted on the correct final beat.
+- Read responses contain the correct RID and RLAST.
+- Outstanding transactions are tracked and responses matched to requests.
+
+Ordered Sequence (conceptual overview; read/write channels are independent):
+1. Accept transaction request.
+2. Generate address-channel transaction.
+3. Complete address handshake.
+4. Transfer data beats.
+5. Handle backpressure.
+6. Receive completion response.
+7. Retire transaction.
+
+Common Failure Modes:
+- WLAST asserted one beat early.
+- AWLEN interpreted as beat count instead of beats minus one.
+- Transaction ID reused before safe retirement.
+- Payload changes under backpressure.
+- Write completion reported before B response.
+- Testbench assumes address and data channels always advance together.
+
+Source-Side SVA Pattern (apply equivalent checks to other channels and sidebands):
+```systemverilog
+property p_axi_valid_stable;
+    @(posedge aclk) disable iff (!aresetn)
+    awvalid && !awready
+      |=> awvalid && $stable({
+          awaddr, awlen, awsize, awburst, awid
+      });
+endproperty
+
+assert property (p_axi_valid_stable);
+```
+
+# IP Pattern: AXI4-Lite Register Access
+
+Must-Verify Checks (gates):
+- AW and W channels can arrive independently.
+- Write response (B) is generated only after accepting both address and data.
+- WSTRB correctly controls byte updates.
+- Read data matches register contents.
+- Invalid addresses produce the specified response.
+- Back-to-back accesses work.
+- Reset values match the register specification.
+
+Ordered Sequence:
+1. Accept write address and write data, in either order.
+2. Perform the register update.
+3. Generate B response.
+4. Complete response handshake.
+
+Common Failure Modes:
+- Requiring AWVALID and WVALID in the same cycle.
+- Ignoring WSTRB.
+- Repeating a register write while BREADY is low.
+- Clearing status registers on an unaccepted read request.
+
+Verification Pattern:
+- Buffer write address and data independently.
+- Commit each accepted write exactly once.
+- Hold response valid until accepted.
+- Verify register side effects with a reference model.
+
+# IP Pattern: APB Setup, Access, and Wait States
+
+Must-Verify Checks (gates):
+- Setup and access phases are correctly distinguished.
+- PENABLE is asserted only during access.
+- Address and control remain stable during wait states.
+- PREADY controls transfer completion.
+- PSLVERR is sampled for the completed transfer.
+- Back-to-back accesses are handled.
+
+Ordered Sequence:
+1. IDLE.
+2. SETUP: assert PSEL and provide address/control.
+3. ACCESS: assert PENABLE.
+4. Hold the access while PREADY is low.
+5. Complete when PREADY is high.
+6. Return to IDLE or start another SETUP phase.
+
+Common Failure Modes:
+- Register write occurs repeatedly during wait states.
+- PENABLE asserted during SETUP.
+- Address changes while PREADY is low.
+- PSLVERR checked outside the completed access.
+
+Good Fix / Pattern:
+```systemverilog
+wire apb_write_commit = psel && penable && pready && pwrite;
+// Use this event to qualify register writes, together with address decoding.
+```
