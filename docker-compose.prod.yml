@@ -15,8 +15,11 @@ name: chipsutra-prod
 
 services:
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.25
     restart: unless-stopped
+    environment:
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
     volumes:
       - ollama_data:/root/.ollama
     networks:
@@ -28,7 +31,7 @@ services:
       retries: 6
 
   ollama-bootstrap:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.40.25
     depends_on:
       ollama:
         condition: service_healthy

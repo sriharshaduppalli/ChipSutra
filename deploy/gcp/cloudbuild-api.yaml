@@ -1,0 +1,76 @@
+# Build the ChipSutra API image and deploy it to Cloud Run.
+#
+#   gcloud builds submit --config deploy/gcp/cloudbuild-api.yaml --region us-central1 \
+#     --substitutions _LLM_URL=https://chipsutra-llm-<hash>.us-central1.run.app .
+#
+# Phase 1 runs simulations inside the API container (no per-run sandbox), so
+# sign-up stays restricted to _SIGNUP_ALLOWLIST. Secrets come from Secret Manager.
+substitutions:
+  _REGION: us-central1
+  _REPO: chipsutra
+  _SERVICE: chipsutra-api
+  _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/chipsutra-api
+  _BUCKET: chipsutra-data-${PROJECT_NUMBER}
+  _LLM_URL: ""
+  _LLM_MODEL: chipsutra-vlsi:3b
+  _DB_NAME: chipsutra
+  _FRONTEND_URL: https://${PROJECT_ID}.web.app
+  _CORS_ORIGINS: https://${PROJECT_ID}.web.app,https://${PROJECT_ID}.firebaseapp.com
+  _ADMIN_EMAIL: chipsutra@gmail.com
+  _SIGNUP_ALLOWLIST: chipsutra@gmail.com
+
+serviceAccount: projects/${PROJECT_ID}/serviceAccounts/chipsutra-deployer@${PROJECT_ID}.iam.gserviceaccount.com
+timeout: 3000s
+options:
+  logging: CLOUD_LOGGING_ONLY
+  dynamicSubstitutions: true
+
+steps:
+  - id: cache
+    name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args: [-c, "docker pull ${_IMAGE}:latest || true"]
+
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    env: [DOCKER_BUILDKIT=1]
+    args:
+      - build
+      - --file=backend/Dockerfile
+      - --cache-from=${_IMAGE}:latest
+      - --build-arg=BUILDKIT_INLINE_CACHE=1
+      - --tag=${_IMAGE}:${BUILD_ID}
+      - --tag=${_IMAGE}:latest
+      - backend
+
+  - id: push
+    name: gcr.io/cloud-builders/docker
+    args: [push, --all-tags, "${_IMAGE}"]
+
+  - id: deploy
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -euc
+      - |
+        test -n "${_LLM_URL}" || { echo "_LLM_URL is required (URL of the chipsutra-llm service)" >&2; exit 1; }
+        gcloud run deploy "${_SERVICE}" \
+          --image="${_IMAGE}:${BUILD_ID}" \
+          --region="${_REGION}" \
+          --service-account="chipsutra-api@${PROJECT_ID}.iam.gserviceaccount.com" \
+          --allow-unauthenticated \
+          --port=8001 \
+          --cpu=2 \
+          --memory=4Gi \
+          --concurrency=8 \
+          --timeout=3600 \
+          --min-instances=0 \
+          --max-instances=1 \
+          --cpu-throttling \
+          --cpu-boost \
+          --execution-environment=gen2 \
+          --add-volume="name=data,type=cloud-storage,bucket=${_BUCKET},mount-options=uid=10001;gid=10001" \
+          --add-volume-mount="volume=data,mount-path=/data" \
+          --set-secrets="JWT_SECRET=chipsutra-jwt-secret:latest,ADMIN_PASSWORD=chipsutra-admin-password:latest,MONGO_URL=chipsutra-mongo-url:latest" \
+          --set-env-vars="^|^STORAGE_MODE=local|STORAGE_LOCAL_PATH=/data/storage|DB_NAME=${_DB_NAME}|APP_NAME=chipsutra|CORS_ORIGINS=${_CORS_ORIGINS}|FRONTEND_URL=${_FRONTEND_URL}|ADMIN_EMAIL=${_ADMIN_EMAIL}|CHIPSUTRA_SIGNUP_ALLOWLIST=${_SIGNUP_ALLOWLIST}|CHIPSUTRA_PUBLIC_MODE=true|CHIPSUTRA_REFUSE_MOCK_SIM=true|CHIPSUTRA_BUS_SIM_GATE=auto|FREE_DAILY_QUOTA=100|REQUIRE_EMAIL_VERIFICATION=false|TELEMETRY_ENABLED=false|CHIPSUTRA_DURABLE_JOBS=0|CHIPSUTRA_SANDBOX=off|CHIPSUTRA_VERILATOR_JOBS=2|CHIPSUTRA_MUTATION_WORKERS=2|OLLAMA_URL=${_LLM_URL}|OLLAMA_AUTH=gcp_id_token|OLLAMA_MODEL=${_LLM_MODEL}|OLLAMA_PREWARM=false|CHIPSUTRA_PREFER_7B=false|OLLAMA_HTTP_TIMEOUT=600" \
+          --labels="app=chipsutra,component=api"

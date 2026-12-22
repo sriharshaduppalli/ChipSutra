@@ -85,6 +85,7 @@ MIRRORS: Tuple[Mirror, ...] = (
     Mirror(("docker-compose.yml",), r"^\s*image: (?P<v>mongo:\S+)$", "{images.mongo}"),
     Mirror(("docker-compose.yml",), r"^\s*image: (?P<v>redis:\S+)$", "{images.redis}"),
     Mirror(COMPOSE_OLLAMA, r"^\s*image: (?P<v>ollama/ollama:\S+)$", "{images.ollama}"),
+    Mirror(("deploy/gcp/llm.Dockerfile",), r"^ARG OLLAMA_VERSION=(?P<v>\S+)$", "{ollama.version}"),
     Mirror(("docker-compose.prod.yml",), r"^\s*image: (?P<v>caddy:\S+)$", "{images.caddy}"),
     Mirror(
         COMPOSE_OLLAMA + ("docker-compose.backend-verilator.yml",
@@ -191,6 +192,11 @@ def check(tc: dict) -> List[str]:
     if not flat["images.node"].startswith(f"node:{major}"):
         errors.append(
             f"toolchain.json: images.node ({flat['images.node']}) must match runtime.node ({major})"
+        )
+    ollama_image = f"ollama/ollama:{flat['ollama.version']}"
+    if flat["images.ollama"] != ollama_image:
+        errors.append(
+            f"toolchain.json: images.ollama ({flat['images.ollama']}) must be {ollama_image}"
         )
     for mirror in MIRRORS:
         want = expand(mirror.value, flat)

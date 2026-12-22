@@ -57,13 +57,13 @@ Use **MongoDB Atlas** (free tier) so you do not pull the Mongo image:
 docker compose -f docker-compose.atlas.yml up --build
 ```
 
-You still need **`ollama/ollama:latest`** from Docker Hub. If that also EOFs, use **native Ollama** (below).
+You still need the Ollama image pinned in `toolchain.json` (`images.ollama`) from Docker Hub. If that also EOFs, use **native Ollama** (below).
 
 ## Pull images one at a time
 
 ```powershell
 docker pull mongo:6
-docker pull ollama/ollama:latest
+docker pull ollama/ollama:0.40.25
 docker compose up --build
 ```
 

@@ -11,6 +11,7 @@ not stop the API from starting.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, List, Tuple
 
@@ -35,16 +36,43 @@ INDEXES: List[Tuple[str, List[Tuple[str, int]], dict]] = [
 ]
 
 
-async def ensure_indexes(db: Any) -> dict:
-    """Create the indexes above. Returns {"created": n, "failed": [names]} for logging/tests."""
+_CONTENTION_CODE = 112
+
+
+async def create_index_safe(coll: Any, keys: Any, **opts: Any) -> Any:
+    """Create one index, retrying transient Firestore/Mongo schema contention (code 112)."""
+    delay = 0.5
+    for attempt in range(6):
+        try:
+            return await coll.create_index(keys, **opts)
+        except Exception as exc:
+            code = getattr(exc, "code", None)
+            if (code == _CONTENTION_CODE or "cross-transaction contention" in str(exc).lower()) and attempt < 5:
+                await asyncio.sleep(delay)
+                delay *= 2
+                continue
+            raise
+
+
+async def ensure_indexes(db: Any, *, concurrency: int = 4) -> dict:
+    """Create the indexes above with bounded concurrency. Returns {"created": n, "failed": [names]}."""
     created = 0
     failed: List[str] = []
-    for coll, keys, opts in INDEXES:
+    sem = asyncio.Semaphore(max(1, concurrency))
+
+    async def _one(coll: str, keys: List[Tuple[str, int]], opts: dict) -> tuple[str, bool]:
         name = f"{coll}:{keys}"
-        try:
-            await getattr(db, coll).create_index(keys, **opts)
+        async with sem:
+            try:
+                await create_index_safe(getattr(db, coll), keys, **opts)
+                return name, True
+            except Exception as exc:
+                logger.warning("index %s not created: %s", name, str(exc)[:200])
+                return name, False
+
+    for name, ok in await asyncio.gather(*(_one(c, k, o) for c, k, o in INDEXES)):
+        if ok:
             created += 1
-        except Exception as exc:
+        else:
             failed.append(name)
-            logger.warning("index %s not created: %s", name, str(exc)[:200])
     return {"created": created, "failed": failed}

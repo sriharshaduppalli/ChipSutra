@@ -28,6 +28,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from core.errors import PublicError, public_error
 from core.layout import GOLDEN_DIR, MODELFILES_DIR, VENV_DIR, shown_path
+from core.signup import SIGNUP_CLOSED_MESSAGE, signup_allowed
 from core.toolchain import BACKEND_PORT, MODEL_DEFAULT, PYTHON_VERSION, find_tool, has_tool
 
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
@@ -191,7 +192,7 @@ from rate_limit import enforce_rate_limit, rate_limit_status
 from storage_provider import init_storage as storage_init, put_object as put_object_impl, get_object as get_object_impl, storage_mode
 from storage_provider import aput_object, aget_object, adelete_object
 from storage_policy import inline_text_for, waveform_too_large, max_waveform_bytes
-from db_indexes import ensure_indexes
+from db_indexes import create_index_safe, ensure_indexes
 from retention import purge_file, purge_project, prune_runs, run_history_keep
 from google_auth import google_mode, resolve_emergent_session, build_google_auth_url, exchange_code as google_exchange_code
 
@@ -745,40 +746,48 @@ async def startup():
         logger.error("MongoDB connection failed: %s.%s", e, hint)
         raise RuntimeError(f"MongoDB connection failed: {e}.{hint}") from e
 
-    await db.users.create_index("email", unique=True)
-    await db.projects.create_index("user_id")
-    await db.projects.create_index("org_id")
-    await db.files.create_index("project_id")
-    await db.generations.create_index("project_id")
-    # Durable job events: one row per SSE frame, tailed by seq + auto-purged via BSON TTL.
-    await db.generation_events.create_index([("generation_id", 1), ("seq", 1)], unique=True)
-    await db.generation_events.create_index("expires_at", expireAfterSeconds=0)
-    # Scoped CI API keys & tamper-evident security audit log + short-lived OAuth codes.
-    await db.api_keys.create_index("key_hash", unique=True)
-    await db.api_keys.create_index("owner_id")
-    await db.audit_logs.create_index([("chain_scope", 1), ("seq", 1)], unique=True)
-    await db.audit_logs.create_index([("org_id", 1), ("created_at", -1)])
-    await db.oauth_codes.create_index("code_hash", unique=True)
-    await db.oauth_codes.create_index("expires_at", expireAfterSeconds=0)
-    # Organisations: billing/seat unit. Indexed by member for the org switcher.
-    await db.orgs.create_index("members.user_id")
-    await db.orgs.create_index("slug")
-    await db.waitlist.create_index("email", unique=True)
-    await db.workspaces.create_index("owner_id")
-    await db.workspaces.create_index("members.user_id")
-    await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
-    await db.activity.create_index([("workspace_id", 1), ("created_at", -1)])
-    await db.coverage_runs.create_index([("project_id", 1), ("created_at", -1)])
-    await db.formal_runs.create_index([("project_id", 1), ("created_at", -1)])
-    await db.cdc_runs.create_index([("project_id", 1), ("created_at", -1)])
-    await db.equiv_runs.create_index([("project_id", 1), ("created_at", -1)])
-    await db.assertion_kill_runs.create_index([("project_id", 1), ("created_at", -1)])
-    await db.repair_runs.create_index([("project_id", 1), ("created_at", -1)])
-    await db.simulations.create_index([("project_id", 1), ("created_at", -1)])
-    await db.regressions.create_index([("project_id", 1), ("created_at", -1)])
-    await db.synth_runs.create_index([("project_id", 1), ("created_at", -1)])
-    await db.cocotb_runs.create_index([("project_id", 1), ("created_at", -1)])
-    await db.sta_runs.create_index([("project_id", 1), ("created_at", -1)])
+    _idx_sem = asyncio.Semaphore(4)
+
+    async def _core_idx(coll, keys, **opts):
+        async with _idx_sem:
+            return await create_index_safe(coll, keys, **opts)
+
+    await asyncio.gather(
+        _core_idx(db.users, "email", unique=True),
+        _core_idx(db.projects, "user_id"),
+        _core_idx(db.projects, "org_id"),
+        _core_idx(db.files, "project_id"),
+        _core_idx(db.generations, "project_id"),
+        # Durable job events: one row per SSE frame, tailed by seq + auto-purged via BSON TTL.
+        _core_idx(db.generation_events, [("generation_id", 1), ("seq", 1)], unique=True),
+        _core_idx(db.generation_events, "expires_at", expireAfterSeconds=0),
+        # Scoped CI API keys & tamper-evident security audit log + short-lived OAuth codes.
+        _core_idx(db.api_keys, "key_hash", unique=True),
+        _core_idx(db.api_keys, "owner_id"),
+        _core_idx(db.audit_logs, [("chain_scope", 1), ("seq", 1)], unique=True),
+        _core_idx(db.audit_logs, [("org_id", 1), ("created_at", -1)]),
+        _core_idx(db.oauth_codes, "code_hash", unique=True),
+        _core_idx(db.oauth_codes, "expires_at", expireAfterSeconds=0),
+        # Organisations: billing/seat unit. Indexed by member for the org switcher.
+        _core_idx(db.orgs, "members.user_id"),
+        _core_idx(db.orgs, "slug"),
+        _core_idx(db.waitlist, "email", unique=True),
+        _core_idx(db.workspaces, "owner_id"),
+        _core_idx(db.workspaces, "members.user_id"),
+        _core_idx(db.notifications, [("user_id", 1), ("created_at", -1)]),
+        _core_idx(db.activity, [("workspace_id", 1), ("created_at", -1)]),
+        _core_idx(db.coverage_runs, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.formal_runs, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.cdc_runs, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.equiv_runs, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.assertion_kill_runs, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.repair_runs, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.simulations, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.regressions, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.synth_runs, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.cocotb_runs, [("project_id", 1), ("created_at", -1)]),
+        _core_idx(db.sta_runs, [("project_id", 1), ("created_at", -1)]),
+    )
     _idx = await ensure_indexes(db)
     if _idx["failed"]:
         logger.warning("%d optional index(es) not created: %s", len(_idx["failed"]), _idx["failed"])
@@ -967,6 +976,8 @@ class ApiKeyIn(BaseModel):
 async def register(inp: RegisterIn, request: Request):
     _rate_limit(f"register:{_client_ip(request)}", max_calls=10, window_s=600)
     email = inp.email.lower()
+    if not signup_allowed(email):
+        raise HTTPException(403, SIGNUP_CLOSED_MESSAGE)
     if await db.users.find_one({"email": email}):
         raise HTTPException(400, "Email already registered")
     user_id = str(uuid.uuid4())
@@ -6670,6 +6681,8 @@ async def _issue_google_user_token(userinfo: dict) -> dict:
     user = await db.users.find_one({"email": email})
     tv = 0
     if not user:
+        if not signup_allowed(email):
+            raise HTTPException(403, SIGNUP_CLOSED_MESSAGE)
         user_id = str(uuid.uuid4())
         await db.users.insert_one({
             "id": user_id, "email": email, "name": name, "role": "user",

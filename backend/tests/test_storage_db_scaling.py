@@ -388,6 +388,29 @@ def test_index_failure_does_not_abort_startup():
     assert out["created"] == len(INDEXES) - len(out["failed"])
 
 
+def test_create_index_retries_transient_contention(monkeypatch):
+    from db_indexes import create_index_safe
+
+    class _Aborted(RuntimeError):
+        code = 112
+
+    calls = {"n": 0}
+
+    class _FlakyColl:
+        async def create_index(self, keys, **opts):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise _Aborted("Aborted due to cross-transaction contention")
+            return "ok"
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr("db_indexes.asyncio.sleep", _no_sleep)
+    assert _run(create_index_safe(_FlakyColl(), "email", unique=True)) == "ok"
+    assert calls["n"] == 3
+
+
 # ---------------------------------------------------------------------------
 # 5. Retention and blob GC
 # ---------------------------------------------------------------------------

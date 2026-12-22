@@ -6,12 +6,29 @@ All notable changes to ChipSutra are recorded here. Format follows
 
 ## [Unreleased]
 
+### Changed
+- Ollama is pinned to 0.40.25, the current free release, in `toolchain.json`, Compose, and the
+  Cloud Run model image. The ChipSutra-VLSI tags are still built from the same Modelfiles on that
+  runtime. Flash attention is on, and each Ollama server keeps one model loaded.
+
 ### Added
+- Google Cloud Phase 1 deploy (`deploy/gcp/`): idempotent `bootstrap.sh`, slim CPU/GPU Ollama
+  image, Cloud Build configs for the private LLM, API (Firestore MongoDB compatibility + GCSFuse
+  volume mount), and nginx frontend, plus `firebase.json` and `.gcloudignore`.
+- Google identity-token auth for a private Cloud Run Ollama service (`OLLAMA_AUTH=gcp_id_token`,
+  `backend/ollama_auth.py`).
+- Sign-up allowlist (`CHIPSUTRA_SIGNUP_ALLOWLIST`, `backend/core/signup.py`) gating registration
+  and new-user Google sign-in while keeping existing accounts able to sign in.
 - Repository governance: `CODEOWNERS`, PR and issue templates, `CONTRIBUTING.md`,
   `CODE_OF_CONDUCT.md`, `SUPPORT.md`, `.editorconfig`, this changelog.
 - Byte-exact snapshot pin for every TB, SVA, VIP-stub, RAL and lint output (755 cases).
 
 ### Fixed
+- `backend/formal_verify.py` avoids a Python 3.12-only backslash inside an f-string so the API
+  imports cleanly on Python 3.11 (`debian:bookworm-slim`).
+- Startup index creation runs with bounded concurrency (4) and retries transient schema contention
+  (code 112), preventing fresh Firestore databases from hitting Cloud Run's startup timeout
+  (`db_indexes.create_index_safe`).
 - A Verilator launcher outage (the WSL shim failing with `Wsl/Service/E_UNEXPECTED`, a shell
   that cannot exec the tool) is now reported as `toolchain_unavailable` — skipped, not verified —
   instead of a parse error or `sim_failed`. Generate no longer runs LLM repair rounds against a
