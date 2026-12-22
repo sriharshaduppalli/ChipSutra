@@ -130,6 +130,37 @@
         "rx_loses_sync_after_framing_err",
         "fifo_overwrite_on_rx_overrun"
       ]
+    },
+    {
+      "id": "ip:gpio_ctrl",
+      "kind": "pattern",
+      "label": "GPIO Direction, Interrupts, and Pin Control",
+      "dependencies": ["input_synchronization", "output_enable", "pin_multiplexing", "edge_detection", "interrupt_masking", "register_interface"],
+      "gates": [
+        "input_output_dir_correct",
+        "output_enable_polarity_correct",
+        "gpio_input_synchronized",
+        "rising_and_falling_edge_irqs",
+        "irq_status_clear_deterministic",
+        "pinmux_no_multiple_drivers",
+        "reset_values_match_reg_spec"
+      ],
+      "sequence": [
+        "configure_pin_mux",
+        "configure_gpio_direction",
+        "configure_output_or_irq_mode",
+        "enable_irq_mask_if_needed",
+        "detect_configured_event",
+        "set_irq_status",
+        "sw_services_and_clears_irq"
+      ],
+      "failure_modes": [
+        "edge_detect_on_async_input",
+        "interrupt_pulse_lost",
+        "w1c_loses_simultaneous_new_event",
+        "output_enable_polarity_reversed",
+        "pinmux_briefly_enables_conflict"
+      ]
     }
   ],
   "edges": [
@@ -138,6 +169,7 @@
     {"src": "ip:i2c_clock_stretching", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:spi_cpol_cpha", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:uart_tx_rx", "dst": "ip:serial_interface", "rel": "specializes"},
+    {"src": "ip:gpio_ctrl", "dst": "ip:interrupt_ctrl", "rel": "specializes"},
     {"src": "ip:interrupt_ctrl", "dst": "ip:csr_map", "rel": "configured_by"},
     {"src": "ip:serial_interface", "dst": "ip:cdc_boundary", "rel": "crosses"},
     {"src": "ip:bus_interface", "dst": "ip:cdc_boundary", "rel": "crosses"}

@@ -144,3 +144,37 @@ Verification Pattern:
 - Use oversampling and start-bit qualification.
 - Define explicit framing-error recovery.
 - Verify back-to-back frames with baud-rate mismatch.
+
+# IP Pattern: GPIO Direction, Interrupts, and Pin Control
+
+Dependencies: input synchronization -> output enable -> pin multiplexing -> edge detection -> interrupt masking -> register interface.
+
+Must-Verify Checks (gates):
+- Input and output directions behave correctly.
+- Output-enable polarity is correct.
+- GPIO input synchronization is implemented where required.
+- Rising-edge and falling-edge interrupts work.
+- Interrupt status clear behavior is deterministic.
+- Pin multiplexing does not create multiple output drivers.
+- Reset values match the register specification.
+
+Ordered Sequence:
+1. Configure pin multiplexing.
+2. Configure GPIO direction.
+3. Configure output value or input interrupt mode.
+4. Enable interrupt mask if needed.
+5. Detect configured event.
+6. Set interrupt status.
+7. Software services and clears the interrupt.
+
+Common Failure Modes:
+- Edge detector compares asynchronous input directly.
+- Interrupt pulse is lost.
+- Write-one-to-clear (W1C) register loses a simultaneous new event.
+- Output-enable polarity is reversed.
+- Pin mux briefly enables conflicting drivers.
+
+Verification Pattern:
+- Synchronize external inputs and detect edges using registered samples.
+- Specify priority between new events and status clearing.
+- Verify simultaneous GPIO events and software register accesses.
