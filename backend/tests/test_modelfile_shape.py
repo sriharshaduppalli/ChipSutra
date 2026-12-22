@@ -1,4 +1,4 @@
-"""One layered TB shape across ChipSutra-VLSI Modelfiles (v1.9.0)."""
+"""One layered TB shape across ChipSutra-VLSI Modelfiles (v1.10.0)."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,8 +24,8 @@ def _system(text: str) -> str:
     return text[start:end]
 
 
-def test_version_is_190():
-    assert (MF / "VERSION").read_text(encoding="utf-8").strip() == "1.9.0"
+def test_version_is_1100():
+    assert (MF / "VERSION").read_text(encoding="utf-8").strip() == "1.10.0"
 
 
 def test_3b_7b_14b_share_layered_fewshot():

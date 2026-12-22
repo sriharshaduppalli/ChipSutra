@@ -1,6 +1,6 @@
 # ChipSutra-VLSI model card (learning state)
 
-Generated 2026-12-20 UTC by `scripts/learning_cycle.py`. Prompt/Modelfile version `1.9.0`.
+Generated 2026-12-20 UTC by `scripts/learning_cycle.py`. Prompt/Modelfile version `1.10.0`.
 
 ## What the model is
 

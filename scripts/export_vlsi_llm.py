@@ -39,6 +39,20 @@ RAG_MAP = {
     "vlsi_verification_glossary.txt": "prompts/vlsi_verification_glossary.txt",
     "vlsi_formal_and_signoff.txt": "prompts/vlsi_formal_and_signoff.txt",
     "covergroup_patterns.txt": "prompts/covergroup_patterns.txt",
+    "block_arithmetic_patterns.txt": "prompts/block_arithmetic_patterns.txt",
+    "ip_protocol_patterns.txt": "prompts/ip_protocol_patterns.txt",
+    "ip_extended_patterns.txt": "prompts/ip_extended_patterns.txt",
+    "ip_sva_templates.txt": "prompts/ip_sva_templates.txt",
+    "subsystem_integration_patterns.txt": "prompts/subsystem_integration_patterns.txt",
+    "soc_system_patterns.txt": "prompts/soc_system_patterns.txt",
+    "chiplet_patterns.txt": "prompts/chiplet_patterns.txt",
+    "interchiplet_patterns.txt": "prompts/interchiplet_patterns.txt",
+    "clock_reset_power_patterns.txt": "prompts/clock_reset_power_patterns.txt",
+}
+# Subdirectories mirrored verbatim (separated KGs + Verilator-linted SVA checkers).
+DIR_MAP = {
+    "kg": ("knowledge/kg", "kg_*.json"),
+    "sva": ("verification/sva", "*.sv"),
 }
 DOC_MAP = {
     # LORA.md is deliberately NOT mapped onto the repo's docs/FINE_TUNING.md:
@@ -121,6 +135,12 @@ def outputs() -> List[Output]:
         src = KNOWLEDGE / src_name
         if src.is_file():
             out.append((f"rag {src_name}", Path(dst_rel), src.read_bytes()))
+    for src_sub, (dst_sub, pattern) in DIR_MAP.items():
+        sub_dir = KNOWLEDGE / src_sub
+        if sub_dir.is_dir():
+            for src in sorted(sub_dir.glob(pattern)):
+                if src.is_file():
+                    out.append((f"{src_sub} {src.name}", Path(dst_sub) / src.name, src.read_bytes()))
     for src_name, dst_rel in DOC_MAP.items():
         src = MODELS / src_name
         if src.is_file():

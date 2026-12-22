@@ -1,4 +1,4 @@
-# ChipSutra-VLSI-LLM v1.9.0 — 1.5B (low RAM; race-free TB + formal SVA + sign-off contract)
+# ChipSutra-VLSI-LLM v1.10.0 — 1.5B (low RAM; race-free TB + formal SVA + sign-off contract)
 FROM qwen2.5-coder:1.5b
 
 PARAMETER temperature 0.15
