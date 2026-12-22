@@ -1,0 +1,71 @@
+# IP Patterns (Extended): Bus, Memory, Connectivity, Security, and Integrity
+
+## AHB-Lite Address/Data Pipeline (`IP_AHB_001_PIPELINE`)
+Gates: associate address/data phases; HREADY gates advancement; IDLE/BUSY do not write; decode HSIZE/HBURST; protocol error responses; wait states preserve metadata.
+Pattern: register accepted address-phase metadata; qualify advancement with HREADY; test consecutive transfers with changing addresses and wait states.
+Bugs: using current HADDR for previous data; ignoring HREADY; writes on IDLE/BUSY.
+
+## DMA Descriptor Processing (`IP_DMA_001_DESCRIPTOR`)
+Gates: decode descriptor fields; valid src/dst; accurate transfer count; burst splitting respects boundaries; track read/write responses; safe error/abort; completion IRQ after final write response.
+Pattern: separate request issue from completion tracking; accepted/completed counters; end-to-end memory scoreboard; partial bursts, errors, reset under load.
+Bugs: count underflow; partial last burst bug; completion before final write response; untracked abort txns.
+
+## Synchronous and Asynchronous FIFO (`IP_FIFO_001_POINTER`)
+Gates: full/empty correct; simultaneous R/W defined; overflow/underflow guarded; pointer wraparound; async pointers use CDC-safe Gray code; reset release follows CDC; AF/AE thresholds.
+Pattern: extended pointers for full/empty; synchronized Gray pointers for async FIFOs; independent clocks, wraparound, reset tests.
+Bugs: wrong full detection; insufficient pointer width; binary pointer crossing clocks; multi-bit Gray glitch.
+
+## Interrupt Priority and Pending-State Management (`IP_IRQ_001_PRIORITY`)
+Gates: source mapping; mask/enable; sticky pending preserves unserviced; priority selection; simultaneous IRQs; clear-vs-new-event race defined; reset init.
+Pattern: sticky pending registers; explicit event-vs-clear priority; distinguish edge vs level sources; test simultaneous events and SW access.
+Bugs: lost pulse IRQ; starvation; clear drops simultaneous event; level IRQ storms.
+
+## PCIe Transaction and Link Management (`IP_PCIE_001_LINK_TRAINING`)
+Dependencies: PHY -> link training -> LTSSM -> TLPs -> config space -> flow control -> completion -> error reporting.
+Gates: legal LTSSM transitions; traffic only in valid link states; TLP format; tag/completion matching; credit accounting; UR/error handling; reset/recovery handles outstanding; config space matches caps.
+Pattern: track outstanding non-posted requests; verify credits and completions; model link-state changes during traffic; include malformed/UR tests.
+Bugs: tag reuse while outstanding; mismatched completion; credit mismatch; lost/dup state on recovery.
+
+## DDR Initialization, Scheduling, and Refresh (`IP_DDR_001_REFRESH`)
+Dependencies: PHY training -> timing params -> bank/row -> R/W scheduling -> refresh -> low-power -> ECC.
+Gates: init sequence; PHY training before traffic; timing constraints; refresh met; R/W ordering; bank/row state; low-power entry/exit; ECC if enabled.
+Pattern: command scheduler with explicit timing eligibility; bank/rank state tracking; refresh under sustained traffic; protocol-aware memory model.
+Bugs: postponed refresh; wrong bank state after precharge; mismatched read data; turnaround timing violation.
+
+## Ethernet Frame Transmission and Reception (`IP_ETH_001_FRAME_CRC`)
+Gates: frame boundaries; length handling; CRC/FCS gen and check; min frame/padding; RX/TX buffering; pause/flow control; error frames reported/discarded; PHY timing.
+Pattern: reference CRC model; min/max/malformed frames; variable IFG; track boundaries and metadata end-to-end.
+Bugs: wrong CRC byte coverage; last-byte bug; RX FIFO overflow; misaligned metadata.
+
+## Timer Expiration and Watchdog Reset (`IP_TIMER_001_TIMEOUT`)
+Gates: counter width/rollover; prescaler; compare-match; one-shot/periodic; watchdog service window; timeout action; reset domain.
+Pattern: precise cycle-level counter semantics; assert timeout; boundary/rollover; test servicing right before/after window.
+Bugs: off-by-one expiration; unexpected wrap; out-of-window service; lost timeout on reg access; reset wipes diagnostic status.
+
+## Reset Generation and Distribution (`IP_RESET_001_RELEASE`)
+Gates: source priority; assertion reaches all domains; deassertion follows clock domain; min pulse width; warm vs cold scope; reset cause captured; active-txn reset handling.
+Bugs: async deassertion into active logic; pulse too short; bad reset synchronizer; warm reset clears retained/diagnostic state; overwritten cause.
+```systemverilog
+// Illustrative async-assert, sync-release reset synchronizer (use approved cells/constraints in silicon)
+logic [1:0] rst_sync;
+always_ff @(posedge clk or negedge arst_n) begin
+    if (!arst_n) rst_sync <= 2'b00;
+    else         rst_sync <= {rst_sync[0], 1'b1};
+end
+assign srst_n = rst_sync[1];
+```
+
+## AES Data Processing and Key Management (`IP_AES_001_KEY_MANAGEMENT`)
+Gates: key sizes/modes; KAT pass; I/O byte ordering; key schedule; start/busy/done; key register protection; reset/zeroization; fault/error reporting.
+Pattern: approved KAT vectors; explicit key ownership/update rules; verify zeroization; separate functional DV from SCA/fault eval.
+Bugs: wrong endian; key changes mid-op; done before valid output; residual sensitive state.
+
+## ECC Error Detection and Correction (`IP_ECC_001_SYNDROME`)
+Gates: encoding matches code; clean data unchanged; correctable corrected; uncorrectable reported; syndrome correct; partial writes keep ECC consistent; error injection/status; scrubbing if present.
+Pattern: independent encoder/decoder; inject error at every bit position; test CE/UE under concurrent traffic.
+Bugs: bit order mismatch; partial write leaves stale ECC; wrong syndrome map; double-bit misclassified as CE.
+
+## CRC Generation and Checking (`IP_CRC_001_GENERATION`)
+Gates: polynomial; init value; input reflection; final XOR; byte/bit ordering; streaming matches whole-message; reset/restart.
+Pattern: independent SW reference model; known protocol vectors; empty/1-byte/multi-byte; backpressured streaming.
+Bugs: reflected vs non-reflected mix; last byte dropped; updates when data invalid; bad reset between packets.

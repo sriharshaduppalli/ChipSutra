@@ -65,3 +65,14 @@ def test_cross_level_links_valid_and_complete():
     assert {l["src_level"] for l in links} == set(DESIGN_KG_FILES) | {"clock_reset_power"}
     assert LANGUAGE_KG_FILE not in {CROSS_LEVEL_KG_FILE}
 
+
+def test_canonical_ids_unique_in_ip_kg():
+    ip_kg = load_kg_file(DESIGN_KG_FILES["ip"])
+    cids = [n["canonical_id"] for n in ip_kg["nodes"] if "canonical_id" in n]
+    assert len(cids) == 20
+    assert len(cids) == len(set(cids))
+    assert "IP_AXI_001_HANDSHAKE" in cids
+    assert "IP_I2C_001_CLOCK_STRETCH" in cids
+    assert "IP_CRC_001_GENERATION" in cids
+
+
