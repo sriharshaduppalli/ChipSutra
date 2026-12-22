@@ -68,6 +68,16 @@ gcloud builds submit --config deploy/gcp/cloudbuild-llm.yaml --region us-central
   --substitutions _MODEL_TAG=7b,_TARGET=gpu,_SERVICE=chipsutra-llm-gpu .
 ```
 
+## GitHub Actions auto-deploy (Workload Identity Federation)
+
+`.github/workflows/deploy-cloudrun.yml` deploys changed services automatically after `ChipSutra Community CI` passes on `main` (or on manual dispatch), with zero service-account key files.
+
+```bash
+PROJECT_ID=<your-project-id> GITHUB_REPO=sriharshaduppalli/ChipSutra bash deploy/gcp/setup-wif.sh
+```
+
+Then set the three printed values as GitHub Actions repository variables (`GCP_PROJECT_ID`, `GCP_WIF_PROVIDER`, `GCP_DEPLOYER_SA`).
+
 ## Firebase Hosting (optional)
 
 `firebase.json` at the repo root is also provided if you prefer Firebase Hosting over the `chipsutra-web` Cloud Run nginx container.

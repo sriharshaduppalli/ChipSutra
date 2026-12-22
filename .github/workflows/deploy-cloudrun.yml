@@ -1,0 +1,169 @@
+name: Deploy to Google Cloud Run
+
+# Automatically deploys ChipSutra to Cloud Run after Community CI succeeds on main,
+# or on manual dispatch. Uses Workload Identity Federation (zero service-account keys).
+#
+# Required repository variables (see deploy/gcp/README.md):
+#   GCP_PROJECT_ID    e.g. sage-now-506408-n3
+#   GCP_WIF_PROVIDER  projects/<num>/locations/global/workloadIdentityPools/github-actions/providers/github-oidc
+#   GCP_DEPLOYER_SA   chipsutra-deployer@<project>.iam.gserviceaccount.com
+# Optional repository variables:
+#   GCP_REGION        defaults to us-central1
+
+on:
+  workflow_run:
+    workflows: ["ChipSutra Community CI"]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      component:
+        description: "Which Cloud Run service(s) to deploy"
+        required: true
+        type: choice
+        default: auto
+        options:
+          - auto
+          - api
+          - web
+          - llm
+          - all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cloudrun
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # workflow_run fires on failure too; only deploy green builds when configured.
+    if: >
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.workflow_run.conclusion == 'success') &&
+      vars.GCP_PROJECT_ID != '' &&
+      vars.GCP_WIF_PROVIDER != '' &&
+      vars.GCP_DEPLOYER_SA != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Decide which services to deploy
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          COMPONENT: ${{ inputs.component || 'auto' }}
+        run: |
+          set -euo pipefail
+          deploy_llm=false
+          deploy_api=false
+          deploy_web=false
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$COMPONENT" != "auto" ]; then
+            case "$COMPONENT" in
+              llm) deploy_llm=true ;;
+              api) deploy_api=true ;;
+              web) deploy_web=true ;;
+              all) deploy_llm=true; deploy_api=true; deploy_web=true ;;
+            esac
+          else
+            changed="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "backend/ frontend/ deploy/gcp/")"
+            printf 'Changed files:\n%s\n' "$changed"
+            if echo "$changed" | grep -Eq '^(models/chipsutra-vlsi/|toolchain\.json|deploy/gcp/llm\.Dockerfile|deploy/gcp/cloudbuild-llm\.yaml)'; then
+              deploy_llm=true
+            fi
+            if echo "$changed" | grep -Eq '^(backend/|deploy/gcp/cloudbuild-api\.yaml)'; then
+              deploy_api=true
+            fi
+            if echo "$changed" | grep -Eq '^(frontend/|deploy/gcp/cloudbuild-web\.yaml)'; then
+              deploy_web=true
+            fi
+          fi
+          {
+            echo "llm=$deploy_llm"
+            echo "api=$deploy_api"
+            echo "web=$deploy_web"
+          } >> "$GITHUB_OUTPUT"
+          echo "Plan: llm=$deploy_llm api=$deploy_api web=$deploy_web"
+
+      - name: Deploy chipsutra-llm (private CPU model)
+        if: steps.plan.outputs.llm == 'true'
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+        run: |
+          gcloud builds submit \
+            --config deploy/gcp/cloudbuild-llm.yaml \
+            --region "$REGION" \
+            --project "$PROJECT_ID" \
+            --gcs-source-staging-dir "gs://${PROJECT_ID}_cloudbuild/source" \
+            .
+
+      - name: Deploy chipsutra-api
+        if: steps.plan.outputs.api == 'true'
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+        run: |
+          LLM_URL="$(gcloud run services describe chipsutra-llm \
+            --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')"
+          WEB_URL="$(gcloud run services describe chipsutra-web \
+            --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)' 2>/dev/null || true)"
+          test -n "$LLM_URL" || { echo "::error::chipsutra-llm URL not found"; exit 1; }
+          SUBS="_LLM_URL=${LLM_URL}"
+          if [ -n "$WEB_URL" ]; then
+            SUBS="${SUBS},_FRONTEND_URL=${WEB_URL},_CORS_ORIGINS=${WEB_URL}"
+          fi
+          gcloud builds submit \
+            --config deploy/gcp/cloudbuild-api.yaml \
+            --region "$REGION" \
+            --project "$PROJECT_ID" \
+            --gcs-source-staging-dir "gs://${PROJECT_ID}_cloudbuild/source" \
+            --substitutions "$SUBS" \
+            .
+
+      - name: Deploy chipsutra-web
+        if: steps.plan.outputs.web == 'true'
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+        run: |
+          API_URL="$(gcloud run services describe chipsutra-api \
+            --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')"
+          test -n "$API_URL" || { echo "::error::chipsutra-api URL not found"; exit 1; }
+          gcloud builds submit \
+            --config deploy/gcp/cloudbuild-web.yaml \
+            --region "$REGION" \
+            --project "$PROJECT_ID" \
+            --gcs-source-staging-dir "gs://${PROJECT_ID}_cloudbuild/source" \
+            --substitutions "_API_URL=${API_URL}" \
+            .
+
+      - name: Smoke-check live API health
+        if: steps.plan.outputs.api == 'true' || steps.plan.outputs.web == 'true'
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+        run: |
+          API_URL="$(gcloud run services describe chipsutra-api \
+            --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')"
+          WEB_URL="$(gcloud run services describe chipsutra-web \
+            --region "$REGION" --project "$PROJECT_ID" --format='value(status.url)')"
+          curl -fsS --max-time 60 "${API_URL}/api/health" | grep -q '"healthy"'
+          curl -fsS --max-time 30 -o /dev/null "$WEB_URL"
+          echo "Cloud Run smoke check passed: api=$API_URL web=$WEB_URL"
