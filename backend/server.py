@@ -2046,6 +2046,13 @@ async def generate_stream(
         # Measured on CPU: bloated RAG pushed spec2rtl prompt-eval (TTFT) to 115–122s
         # vs 23–32s decode. Keep 1 concise chunk; ports/reset/lint gates enforce correctness.
         _rag_k, _rag_chars = 1, 900
+        system_msg += (
+            "\n\nRTL arithmetic & driver rules (avoid Verilator errors/warnings):\n"
+            "- For overflow/saturation on N-bit unsigned inputs, compute in (N+1) bits "
+            "(e.g. logic [8:0] sum = {1'b0, a} + {1'b0, b}; assign sat = sum[8]; assign y = sum[8] ? 8'hFF : sum[7:0];).\n"
+            "- Drive each output/variable from exactly one always_comb, always_ff, or assign (never multiple blocks).\n"
+            "- Match 1-bit outputs with 1'b0/1'b1 (never 8'hFF)."
+        )
     else:
         _rag_k, _rag_chars = 3, 3200
     rag_block = augment_generation_context(
