@@ -178,3 +178,47 @@ Verification Pattern:
 - Synchronize external inputs and detect edges using registered samples.
 - Specify priority between new events and status clearing.
 - Verify simultaneous GPIO events and software register accesses.
+
+# IP Pattern: AXI4 Burst Transactions and Backpressure
+
+Dependencies: VALID/READY -> five AXI channels -> burst types -> transaction IDs -> outstanding requests -> response ordering -> arbitration.
+
+Must-Verify Checks (gates):
+- VALID and payload remain stable during stalls.
+- Address and burst parameters are legal.
+- Burst address generation is correct.
+- Transfers obey the 4 KB boundary restriction where applicable.
+- Write data beat count matches AWLEN (AWLEN + 1 beats).
+- WLAST is asserted on the correct final beat.
+- Read responses contain the correct RID and RLAST.
+- Outstanding transactions are tracked and responses matched to requests.
+
+Ordered Sequence (conceptual overview; read/write channels are independent):
+1. Accept transaction request.
+2. Generate address-channel transaction.
+3. Complete address handshake.
+4. Transfer data beats.
+5. Handle backpressure.
+6. Receive completion response.
+7. Retire transaction.
+
+Common Failure Modes:
+- WLAST asserted one beat early.
+- AWLEN interpreted as beat count instead of beats minus one.
+- Transaction ID reused before safe retirement.
+- Payload changes under backpressure.
+- Write completion reported before B response.
+- Testbench assumes address and data channels always advance together.
+
+Source-Side SVA Pattern (apply equivalent checks to other channels and sidebands):
+```systemverilog
+property p_axi_valid_stable;
+    @(posedge aclk) disable iff (!aresetn)
+    awvalid && !awready
+      |=> awvalid && $stable({
+          awaddr, awlen, awsize, awburst, awid
+      });
+endproperty
+
+assert property (p_axi_valid_stable);
+```

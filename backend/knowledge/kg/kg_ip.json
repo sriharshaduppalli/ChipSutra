@@ -161,11 +161,46 @@
         "output_enable_polarity_reversed",
         "pinmux_briefly_enables_conflict"
       ]
+    },
+    {
+      "id": "ip:axi4_burst_backpressure",
+      "kind": "pattern",
+      "label": "AXI4 Burst Transactions and Backpressure",
+      "dependencies": ["valid_ready", "five_axi_channels", "burst_types", "transaction_ids", "outstanding_requests", "response_ordering", "arbitration"],
+      "gates": [
+        "valid_and_payload_stable_on_stall",
+        "addr_and_burst_params_legal",
+        "burst_addr_gen_correct",
+        "respect_4kb_boundary",
+        "wdata_beat_count_matches_awlen",
+        "wlast_on_correct_beat",
+        "read_resp_rid_and_rlast_correct",
+        "outstanding_txns_tracked",
+        "responses_matched_to_requests"
+      ],
+      "sequence": [
+        "accept_txn_request",
+        "generate_addr_channel_txn",
+        "complete_addr_handshake",
+        "transfer_data_beats",
+        "handle_backpressure",
+        "receive_completion_response",
+        "retire_transaction"
+      ],
+      "failure_modes": [
+        "wlast_asserted_one_beat_early",
+        "awlen_treated_as_beats_not_minus_one",
+        "txn_id_reused_before_retire",
+        "payload_changes_under_backpressure",
+        "write_done_before_b_response",
+        "tb_assumes_addr_and_data_lockstep"
+      ]
     }
   ],
   "edges": [
     {"src": "ip:csr_map", "dst": "ip:bus_interface", "rel": "accessed_via"},
     {"src": "ip:axi_valid_ready", "dst": "ip:bus_interface", "rel": "specializes"},
+    {"src": "ip:axi4_burst_backpressure", "dst": "ip:axi_valid_ready", "rel": "specializes"},
     {"src": "ip:i2c_clock_stretching", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:spi_cpol_cpha", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:uart_tx_rx", "dst": "ip:serial_interface", "rel": "specializes"},
