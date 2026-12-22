@@ -9,10 +9,38 @@
     {"id": "block:arithmetic", "kind": "concept", "label": "Arithmetic / Saturating Ops", "gates": ["carry_extension", "overflow_check", "signedness_explicit"]},
     {"id": "block:fsm", "kind": "concept", "label": "Finite State Machine", "gates": ["default_state", "illegal_state_recovery", "reset_state"]},
     {"id": "block:fifo_mem", "kind": "concept", "label": "FIFO / Register Array", "gates": ["full_empty_clamp", "pointer_wrap", "reset_empty"]},
-    {"id": "block:arbiter", "kind": "concept", "label": "Arbiter / Mux", "gates": ["mutual_exclusion", "starvation_check", "select_coverage"]}
+    {"id": "block:arbiter", "kind": "concept", "label": "Arbiter / Mux", "gates": ["mutual_exclusion", "starvation_check", "select_coverage"]},
+    {
+      "id": "block:sat_add",
+      "kind": "pattern",
+      "label": "Saturating Adder",
+      "dependencies": ["arithmetic_width", "signedness", "overflow_detection", "saturation", "pipeline_timing"],
+      "gates": [
+        "confirm_signedness_and_width",
+        "verify_pos_and_neg_overflow",
+        "test_max_and_min_values",
+        "check_intermediate_width",
+        "verify_pipeline_latency_and_reset"
+      ],
+      "sequence": [
+        "receive_operands",
+        "extend_operands_to_calc_width",
+        "perform_addition",
+        "detect_overflow",
+        "select_saturation_or_result",
+        "register_if_required"
+      ],
+      "failure_modes": [
+        "detecting_overflow_after_truncation",
+        "mixing_signed_and_unsigned_operands",
+        "incorrect_saturation_constants",
+        "tb_checks_only_normal_cases"
+      ]
+    }
   ],
   "edges": [
     {"src": "block:arithmetic", "dst": "block:comb_logic", "rel": "implemented_with"},
+    {"src": "block:sat_add", "dst": "block:arithmetic", "rel": "specializes"},
     {"src": "block:fsm", "dst": "block:seq_logic", "rel": "implemented_with"},
     {"src": "block:fifo_mem", "dst": "block:seq_logic", "rel": "implemented_with"},
     {"src": "block:arbiter", "dst": "block:comb_logic", "rel": "implemented_with"}
