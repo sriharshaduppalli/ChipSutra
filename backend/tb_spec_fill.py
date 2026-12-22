@@ -28,8 +28,57 @@ Honesty
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import hashlib
+import json
 import re
 from typing import Any, Dict, List, Optional
+
+_SPEC_FILL_CACHE_VER = "v1"
+_SPEC_FILL_CACHE_MAX = 128
+_SPEC_FILL_CACHE: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+
+
+def spec_fill_cache_key(
+    module: Dict[str, Any],
+    requirements: List[Any],
+    protocol: str = "generic",
+) -> str:
+    """Deterministic cache key for validated spec_fill outputs."""
+    ports = sorted(
+        (
+            str(p.get("direction") or "").lower(),
+            str(p.get("name") or ""),
+            str(p.get("width") or "1"),
+        )
+        for p in (module.get("ports") or [])
+    )
+    payload = {
+        "v": _SPEC_FILL_CACHE_VER,
+        "name": str(module.get("name") or ""),
+        "ports": ports,
+        "reqs": [str(r).strip() for r in (requirements or [])],
+        "protocol": str(protocol or "generic").lower(),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def get_cached_spec_fill(key: str) -> Optional[Dict[str, Any]]:
+    val = _SPEC_FILL_CACHE.get(key)
+    if val is None:
+        return None
+    _SPEC_FILL_CACHE.move_to_end(key)
+    return dict(val)
+
+
+def put_cached_spec_fill(key: str, value: Dict[str, Any]) -> None:
+    if not key or not value.get("predict_fn") or not value.get("check_fn"):
+        return
+    _SPEC_FILL_CACHE[key] = dict(value)
+    _SPEC_FILL_CACHE.move_to_end(key)
+    while len(_SPEC_FILL_CACHE) > _SPEC_FILL_CACHE_MAX:
+        _SPEC_FILL_CACHE.popitem(last=False)
 
 from core.sv import ports_brief as _ports_brief
 from core.sv import raw_decl, strip_sv_comments

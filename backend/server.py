@@ -2514,46 +2514,71 @@ async def generate_stream(
                 # the whole point: no DUT source is shown to the model.
                 from tb_spec_fill import (
                     build_spec_fill_prompt,
+                    get_cached_spec_fill,
                     parse_spec_fill,
+                    put_cached_spec_fill,
                     spec_checker_claim,
+                    spec_fill_cache_key,
                 )
                 from tb_model_fill import ScoreboardFillError
 
                 _mod0 = parsed_modules[0]
                 _reqs = list((spec_ir or {}).get("requirements") or [])
-                yield _sse({
-                    "type": "progress",
-                    "stage": "llm",
-                    "message": (
-                        f"Spec mode: {len(_reqs)} requirement(s) found — asking "
-                        f"{resolved_model} for a spec-derived checker (no RTL shown)"
-                    ),
-                    "model": resolved_model,
-                })
+                _sf_t0 = time.perf_counter()
+                _sf_ttft_ms = None
+                _sf_tokens = 0
+                _sf_key = spec_fill_cache_key(_mod0, _reqs, protocol=protocol_pack)
+                _sf_cached = get_cached_spec_fill(_sf_key)
                 fill_chunks: List[str] = []
-                try:
-                    async for delta in llm_stream_chat(
-                        provider=resolved_provider,
-                        model=resolved_model,
-                        system=(
-                            "You are a VLSI verification engineer. Implement the checker "
-                            "from the REQUIREMENTS only. Output only the two functions."
+                if _sf_cached is not None:
+                    _timings["spec_fill_cache_hit"] = True
+                    yield _sse({
+                        "type": "progress",
+                        "stage": "llm",
+                        "message": "Spec mode: reused cached spec-derived checker (0 LLM tokens).",
+                        "model": resolved_model,
+                    })
+                else:
+                    _timings["spec_fill_cache_hit"] = False
+                    yield _sse({
+                        "type": "progress",
+                        "stage": "llm",
+                        "message": (
+                            f"Spec mode: {len(_reqs)} requirement(s) found — asking "
+                            f"{resolved_model} for a spec-derived checker (no RTL shown)"
                         ),
-                        user_text=build_spec_fill_prompt(
-                            module=_mod0, requirements=_reqs, protocol=protocol_pack
-                        ),
-                        session_id=session_id,
-                        num_predict=420,
-                        module="testbench",
-                        cancel_check=_client_gone,
-                    ):
-                        if await _disconnected():
-                            break
-                        fill_chunks.append(delta)
-                        yield _sse({"type": "delta", "content": delta})
-                except Exception as fill_err:
-                    logger.warning("spec fill failed: %s", fill_err)
-                    fill_chunks = []
+                        "model": resolved_model,
+                    })
+                    try:
+                        async for delta in llm_stream_chat(
+                            provider=resolved_provider,
+                            model=resolved_model,
+                            system=(
+                                "You are a VLSI verification engineer. Implement the checker "
+                                "from the REQUIREMENTS only. Output only the two functions."
+                            ),
+                            user_text=build_spec_fill_prompt(
+                                module=_mod0, requirements=_reqs, protocol=protocol_pack
+                            ),
+                            session_id=session_id,
+                            num_predict=420,
+                            module="testbench",
+                            cancel_check=_client_gone,
+                        ):
+                            if await _disconnected():
+                                break
+                            if _sf_ttft_ms is None:
+                                _sf_ttft_ms = round((time.perf_counter() - _sf_t0) * 1000)
+                            _sf_tokens += 1
+                            fill_chunks.append(delta)
+                            yield _sse({"type": "delta", "content": delta})
+                    except Exception as fill_err:
+                        logger.warning("spec fill failed: %s", fill_err)
+                        fill_chunks = []
+                _timings["spec_fill_ms"] = round((time.perf_counter() - _sf_t0) * 1000)
+                _timings["spec_fill_tokens"] = _sf_tokens
+                if _sf_ttft_ms is not None:
+                    _timings["spec_fill_ttft_ms"] = _sf_ttft_ms
 
                 _out_name = next(
                     (
@@ -2564,10 +2589,12 @@ async def generate_stream(
                     "y",
                 )
                 try:
-                    parsed_spec = parse_spec_fill(
+                    parsed_spec = _sf_cached if _sf_cached is not None else parse_spec_fill(
                         "".join(fill_chunks), out_name=str(_out_name), requirements=_reqs,
                         spec_text=tb_spec_text or spec_blob,
                     )
+                    if _sf_cached is None:
+                        put_cached_spec_fill(_sf_key, parsed_spec)
                     final = render_class_sv_tb(
                         _mod0, cycles=cycles, seed=seed,
                         scoreboard_fill={
@@ -3263,12 +3290,14 @@ async def generate_stream(
                         for i, body in enumerate(file_bodies[:6]):
                             fn = (file_names[i] if i < len(file_names) else f"dut_{i}.sv") or f"dut_{i}.sv"
                             rtl_sources.append((fn, body))
+                    _ver_t0 = time.perf_counter()
                     vres = verify_testbench(
                         rtl_sources,
                         extract_sv(full) or full,
                         tb_name=f"{(dut_name or 'dut')}_tb.sv",
                         mode="lint",
                     )
+                    _timings["verify_ms"] = round((time.perf_counter() - _ver_t0) * 1000)
                     learning.update(verify_status_for_learning(vres))
                     if vres.get("skipped"):
                         yield _sse({'type': 'progress', 'stage': 'verify', 'message': verify_skip_message(vres)})
@@ -3356,6 +3385,7 @@ async def generate_stream(
                                 from tb_class_lint import repair_class_sv_tb as _mech
 
                                 yield _sse({'type': 'progress', 'stage': 'repair', 'message': f'Compiler-error self-repair via {resolved_model}…'})
+                                _rep_t0 = time.perf_counter()
                                 cand_raw, _oks = await llm_repair_class_sv(
                                     provider=resolved_provider,
                                     model=resolved_model,
@@ -3366,6 +3396,7 @@ async def generate_stream(
                                     compiler_errors=vres.get("errors") or [],
                                     cancel_check=_client_gone,
                                 )
+                                _timings["repair_ms"] = _timings.get("repair_ms", 0) + round((time.perf_counter() - _rep_t0) * 1000)
                                 if _oks and cand_raw:
                                     cand = extract_sv(cand_raw) or cand_raw
                                     cand = _mech(
