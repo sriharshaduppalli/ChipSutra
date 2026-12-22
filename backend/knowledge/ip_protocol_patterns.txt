@@ -222,3 +222,32 @@ endproperty
 
 assert property (p_axi_valid_stable);
 ```
+
+# IP Pattern: AXI4-Lite Register Access
+
+Must-Verify Checks (gates):
+- AW and W channels can arrive independently.
+- Write response (B) is generated only after accepting both address and data.
+- WSTRB correctly controls byte updates.
+- Read data matches register contents.
+- Invalid addresses produce the specified response.
+- Back-to-back accesses work.
+- Reset values match the register specification.
+
+Ordered Sequence:
+1. Accept write address and write data, in either order.
+2. Perform the register update.
+3. Generate B response.
+4. Complete response handshake.
+
+Common Failure Modes:
+- Requiring AWVALID and WVALID in the same cycle.
+- Ignoring WSTRB.
+- Repeating a register write while BREADY is low.
+- Clearing status registers on an unaccepted read request.
+
+Verification Pattern:
+- Buffer write address and data independently.
+- Commit each accepted write exactly once.
+- Hold response valid until accepted.
+- Verify register side effects with a reference model.

@@ -195,12 +195,40 @@
         "write_done_before_b_response",
         "tb_assumes_addr_and_data_lockstep"
       ]
+    },
+    {
+      "id": "ip:axi4_lite_reg_access",
+      "kind": "pattern",
+      "label": "AXI4-Lite Register Access",
+      "dependencies": ["axi_valid_ready", "register_interface", "wstrb_byte_enables", "response_handshake"],
+      "gates": [
+        "aw_and_w_arrive_independently",
+        "b_resp_after_addr_and_data",
+        "wstrb_controls_byte_updates",
+        "read_data_matches_regs",
+        "invalid_addr_spec_response",
+        "back_to_back_accesses_work",
+        "reset_values_match_reg_spec"
+      ],
+      "sequence": [
+        "accept_aw_and_w_either_order",
+        "perform_register_update",
+        "generate_b_response",
+        "complete_response_handshake"
+      ],
+      "failure_modes": [
+        "requires_awvalid_and_wvalid_same_cycle",
+        "ignores_wstrb",
+        "repeats_write_while_bready_low",
+        "clears_status_on_unaccepted_read"
+      ]
     }
   ],
   "edges": [
     {"src": "ip:csr_map", "dst": "ip:bus_interface", "rel": "accessed_via"},
     {"src": "ip:axi_valid_ready", "dst": "ip:bus_interface", "rel": "specializes"},
     {"src": "ip:axi4_burst_backpressure", "dst": "ip:axi_valid_ready", "rel": "specializes"},
+    {"src": "ip:axi4_lite_reg_access", "dst": "ip:csr_map", "rel": "specializes"},
     {"src": "ip:i2c_clock_stretching", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:spi_cpol_cpha", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:uart_tx_rx", "dst": "ip:serial_interface", "rel": "specializes"},
