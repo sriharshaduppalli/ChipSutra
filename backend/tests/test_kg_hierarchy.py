@@ -76,3 +76,17 @@ def test_canonical_ids_unique_in_ip_kg():
     assert "IP_CRC_001_GENERATION" in cids
 
 
+def test_ip_sva_template_refs_resolve():
+    ip_kg = load_kg_file(DESIGN_KG_FILES["ip"])
+    knowledge_root = KG_DIR.parent
+    for n in ip_kg["nodes"]:
+        ref = n.get("sva_template_ref")
+        if not ref:
+            continue
+        fname, anchor = ref.split("#", 1)
+        path = knowledge_root / fname
+        assert path.exists(), f"missing SVA template file: {path}"
+        assert anchor in path.read_text(encoding="utf-8"), f"missing anchor {anchor} in {fname}"
+
+
+

@@ -89,7 +89,8 @@
         "counter_advances_without_handshake",
         "tb_assumes_ready_always_high"
       ],
-      "canonical_id": "IP_AXI_001_HANDSHAKE"
+      "canonical_id": "IP_AXI_001_HANDSHAKE",
+      "sva_template_ref": "ip_sva_templates.txt#IP_AXI_001_HANDSHAKE"
     },
     {
       "id": "ip:i2c_clock_stretching",
@@ -129,7 +130,8 @@
         "missing_stretch_timeout",
         "tb_models_scl_not_open_drain"
       ],
-      "canonical_id": "IP_I2C_001_CLOCK_STRETCH"
+      "canonical_id": "IP_I2C_001_CLOCK_STRETCH",
+      "sva_template_ref": "ip_sva_templates.txt#IP_I2C_001_CLOCK_STRETCH"
     },
     {
       "id": "ip:spi_cpol_cpha",
@@ -170,7 +172,8 @@
         "clk_divider_off_by_one",
         "tb_checks_only_mode_0"
       ],
-      "canonical_id": "IP_SPI_001_CPOL_CPHA"
+      "canonical_id": "IP_SPI_001_CPOL_CPHA",
+      "sva_template_ref": "ip_sva_templates.txt#IP_SPI_001_CPOL_CPHA"
     },
     {
       "id": "ip:uart_tx_rx",
@@ -211,7 +214,8 @@
         "rx_loses_sync_after_framing_err",
         "fifo_overwrite_on_rx_overrun"
       ],
-      "canonical_id": "IP_UART_001_RX_SAMPLING"
+      "canonical_id": "IP_UART_001_RX_SAMPLING",
+      "sva_template_ref": "ip_sva_templates.txt#IP_UART_001_RX_SAMPLING"
     },
     {
       "id": "ip:gpio_ctrl",
@@ -250,7 +254,8 @@
         "output_enable_polarity_reversed",
         "pinmux_briefly_enables_conflict"
       ],
-      "canonical_id": "IP_GPIO_001_INTERRUPT"
+      "canonical_id": "IP_GPIO_001_INTERRUPT",
+      "sva_template_ref": "ip_sva_templates.txt#IP_GPIO_001_INTERRUPT"
     },
     {
       "id": "ip:axi4_burst_backpressure",
@@ -293,7 +298,8 @@
         "write_done_before_b_response",
         "tb_assumes_addr_and_data_lockstep"
       ],
-      "canonical_id": "IP_AXI_002_BURST"
+      "canonical_id": "IP_AXI_002_BURST",
+      "sva_template_ref": "ip_sva_templates.txt#IP_AXI_002_BURST"
     },
     {
       "id": "ip:axi4_lite_reg_access",
@@ -326,7 +332,8 @@
         "repeats_write_while_bready_low",
         "clears_status_on_unaccepted_read"
       ],
-      "canonical_id": "IP_AXIL_001_REGISTER_ACCESS"
+      "canonical_id": "IP_AXIL_001_REGISTER_ACCESS",
+      "sva_template_ref": "ip_sva_templates.txt#IP_AXIL_001_REGISTER_ACCESS"
     },
     {
       "id": "ip:apb_setup_access",
@@ -360,7 +367,8 @@
         "addr_changes_while_pready_low",
         "pslverr_checked_outside_complete"
       ],
-      "canonical_id": "IP_APB_001_WAIT_STATE"
+      "canonical_id": "IP_APB_001_WAIT_STATE",
+      "sva_template_ref": "ip_sva_templates.txt#IP_APB_001_WAIT_STATE"
     },
     {
       "id": "ip:ahb_lite_pipeline",
@@ -394,7 +402,8 @@
         "ignores_hready_stall",
         "writes_on_idle_busy",
         "loses_addr_ctrl_in_pipeline"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_AHB_001_PIPELINE"
     },
     {
       "id": "ip:dma_descriptor",
@@ -432,7 +441,8 @@
         "done_before_final_b_resp",
         "data_lost_under_backpressure",
         "abort_leaves_untracked_txns"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_DMA_001_DESCRIPTOR"
     },
     {
       "id": "ip:fifo_sync_async",
@@ -470,7 +480,8 @@
         "binary_ptr_crosses_cdc",
         "gray_ptr_multibit_change",
         "tb_assumes_fixed_cdc_latency"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_FIFO_001_POINTER"
     },
     {
       "id": "ip:irq_priority_pending",
@@ -506,7 +517,8 @@
         "low_prio_irq_starves",
         "clear_drops_new_event",
         "level_irq_storms"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_IRQ_001_PRIORITY"
     },
     {
       "id": "ip:pcie_link_txn",
@@ -548,7 +560,8 @@
         "credit_accounting_mismatch",
         "recovery_dup_or_lost_state",
         "tb_assumes_always_active_link"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_PCIE_001_LINK_TRAINING"
     },
     {
       "id": "ip:ddr_init_sched_refresh",
@@ -589,7 +602,8 @@
         "read_data_wrong_txn",
         "rw_turnaround_timing_violation",
         "training_assumed_unchecked"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_DDR_001_REFRESH"
     },
     {
       "id": "ip:eth_mac_frame_crc",
@@ -629,7 +643,8 @@
         "rx_fifo_overflow_backpressure",
         "metadata_misaligned",
         "tb_checks_payload_not_fcs"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_ETH_001_FRAME_CRC"
     },
     {
       "id": "ip:timer_watchdog",
@@ -666,7 +681,8 @@
         "wdog_serviced_outside_window",
         "timeout_lost_on_reg_access",
         "reset_clears_diag_status"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_TIMER_001_TIMEOUT"
     },
     {
       "id": "ip:reset_ctrl",
@@ -703,7 +719,8 @@
         "bad_reset_synchronizer",
         "warm_reset_clears_retention",
         "reset_cause_overwritten"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_RESET_001_RELEASE"
     },
     {
       "id": "ip:aes_key_mgmt",
@@ -742,7 +759,8 @@
         "done_before_output_valid",
         "sensitive_state_accessible",
         "tb_single_key_or_vector"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_AES_001_KEY_MANAGEMENT"
     },
     {
       "id": "ip:ecc_syndrome",
@@ -781,7 +799,8 @@
         "wrong_syndrome_to_bit_map",
         "double_bit_misclassified_ce",
         "corrected_without_counter_inc"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_ECC_001_SYNDROME"
     },
     {
       "id": "ip:crc_generation",
@@ -818,7 +837,8 @@
         "updates_on_invalid_cycles",
         "bad_init_between_packets",
         "tb_shares_flawed_algo"
-      ]
+      ],
+      "sva_template_ref": "ip_sva_templates.txt#IP_CRC_001_GENERATION"
     }
   ],
   "edges": [

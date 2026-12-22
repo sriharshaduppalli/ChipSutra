@@ -1,0 +1,259 @@
+# IP-Level SVA Checker Template Library (19 VLSI IP Topics)
+
+Assumptions & Caveats:
+- Reusable assertion templates, not drop-in sign-off checkers.
+- Signals are illustrative, synchronous to clk, active-low rst_n unless noted.
+- Events (transfer_done, write_commit, error_detected) must derive from actual RTL events; reference/eligibility signals (cmd_timing_eligible, reference_crc) must be independent of the DUT.
+- Check $past first-cycle validity, handle reset/abort interruptions, add cover properties, and inject representative failures to prove checkers fire.
+- Organize per IP into 5 groups: interface, microarchitecture, data integrity, reset/power, liveness.
+
+## 1. I2C Clock Stretching (`IP_I2C_001_CLOCK_STRETCH`)
+```systemverilog
+property p_i2c_no_advance_during_stretch;
+    @(posedge clk) disable iff (!rst_n)
+    scl_stretched |-> !bit_advance;
+endproperty
+a_i2c_no_advance: assert property (p_i2c_no_advance_during_stretch);
+a_i2c_open_drain: assert property (@(posedge clk) disable iff (!rst_n) scl_oe |-> !scl_out);
+```
+
+## 2. SPI CPOL/CPHA and Chip Select (`IP_SPI_001_CPOL_CPHA`)
+```systemverilog
+property p_spi_idle_clock;
+    @(posedge clk) disable iff (!rst_n) !spi_busy |-> (sclk == cpol);
+endproperty
+property p_spi_transfer_selected;
+    @(posedge clk) disable iff (!rst_n) shift_event |-> !cs_n;
+endproperty
+property p_spi_done_count;
+    @(posedge clk) disable iff (!rst_n) spi_done |-> (bit_count == frame_bits);
+endproperty
+```
+
+## 3. UART RX Sampling and Frame Validation (`IP_UART_001_RX_SAMPLING`)
+```systemverilog
+property p_uart_valid_frame;
+    @(posedge clk) disable iff (!rst_n) rx_commit |-> frame_valid;
+endproperty
+property p_uart_no_commit_on_frame_error;
+    @(posedge clk) disable iff (!rst_n) framing_error |-> !rx_commit;
+endproperty
+property p_uart_no_overflow;
+    @(posedge clk) disable iff (!rst_n) rx_fifo_write |-> (!rx_fifo_full || rx_fifo_read);
+endproperty
+```
+
+## 4. GPIO Interrupt Generation (`IP_GPIO_001_INTERRUPT`)
+```systemverilog
+property p_gpio_rising_edge;
+    @(posedge clk) disable iff (!rst_n) gpio_rise_detect && irq_enable |=> irq_pending;
+endproperty
+property p_gpio_pending_sticky;
+    @(posedge clk) disable iff (!rst_n) irq_pending && !irq_clear |=> irq_pending;
+endproperty
+property p_gpio_irq_output;
+    @(posedge clk) disable iff (!rst_n) irq_out == (|(irq_pending_vec & irq_enable_vec));
+endproperty
+```
+
+## 5. AXI4 VALID/READY and Burst Integrity (`IP_AXI_001_HANDSHAKE`, `IP_AXI_002_BURST`)
+```systemverilog
+property p_axi_aw_stable;
+    @(posedge aclk) disable iff (!aresetn)
+    awvalid && !awready |=> awvalid && $stable({awaddr, awlen, awsize, awburst, awid});
+endproperty
+property p_axi_w_stable;
+    @(posedge aclk) disable iff (!aresetn)
+    wvalid && !wready |=> wvalid && $stable({wdata, wstrb, wlast});
+endproperty
+property p_axi_wlast;
+    @(posedge aclk) disable iff (!aresetn)
+    wvalid && wready |-> (wlast == (write_beat_index == awlen_q));
+endproperty
+```
+
+## 6. AXI4-Lite Independent AW/W (`IP_AXIL_001_REGISTER_ACCESS`)
+```systemverilog
+property p_axil_write_commit;
+    @(posedge clk) disable iff (!rst_n) write_commit |-> (aw_captured && w_captured);
+endproperty
+property p_axil_bvalid_hold;
+    @(posedge clk) disable iff (!rst_n) bvalid && !bready |=> bvalid && $stable(bresp);
+endproperty
+```
+
+## 7. APB Setup/Access Protocol (`IP_APB_001_WAIT_STATE`)
+```systemverilog
+property p_apb_penable;
+    @(posedge pclk) disable iff (!presetn) penable |-> psel;
+endproperty
+property p_apb_stable_wait;
+    @(posedge pclk) disable iff (!presetn)
+    psel && penable && !pready |=> psel && penable && $stable({paddr, pwrite, pwdata, pstrb});
+endproperty
+property p_apb_write_commit;
+    @(posedge pclk) disable iff (!presetn) apb_write_commit |-> (psel && penable && pready && pwrite);
+endproperty
+```
+
+## 8. AHB-Lite Pipelined Transfers (`IP_AHB_001_PIPELINE`)
+```systemverilog
+property p_ahb_hold_on_wait;
+    @(posedge hclk) disable iff (!hresetn) !hready |=> $stable({haddr, hwrite, hsize, hburst, htrans});
+endproperty
+property p_ahb_valid_commit;
+    @(posedge hclk) disable iff (!hresetn) transfer_commit |-> data_phase_valid;
+endproperty
+```
+
+## 9. DMA Descriptor & Completion (`IP_DMA_001_DESCRIPTOR`)
+```systemverilog
+property p_dma_no_over_retire;
+    @(posedge clk) disable iff (!rst_n) completed_count <= issued_count;
+endproperty
+property p_dma_done;
+    @(posedge clk) disable iff (!rst_n) dma_done |-> (completed_count == expected_count) && (outstanding_count == 0);
+endproperty
+property p_dma_abort;
+    @(posedge clk) disable iff (!rst_n) abort_active |-> !new_request_issue;
+endproperty
+```
+
+## 10. FIFO Full/Empty & Pointer Integrity (`IP_FIFO_001_POINTER`)
+```systemverilog
+property p_fifo_occupancy;
+    @(posedge clk) disable iff (!rst_n) occupancy <= DEPTH;
+endproperty
+property p_fifo_no_underflow;
+    @(posedge clk) disable iff (!rst_n) read_accept |-> !empty;
+endproperty
+property p_fifo_no_overflow;
+    @(posedge clk) disable iff (!rst_n) write_accept |-> !full;
+endproperty
+property p_fifo_write_ptr;
+    @(posedge clk) disable iff (!rst_n) !write_accept |=> $stable(wr_ptr);
+endproperty
+```
+
+## 11. Interrupt Priority & Pending (`IP_IRQ_001_PRIORITY`)
+```systemverilog
+property p_irq_pending_sticky;
+    @(posedge clk) disable iff (!rst_n) pending && !clear_pending |=> pending;
+endproperty
+property p_irq_valid_selection;
+    @(posedge clk) disable iff (!rst_n) irq_valid |-> eligible_irq[irq_id];
+endproperty
+property p_irq_output;
+    @(posedge clk) disable iff (!rst_n) irq_any == (|eligible_irq);
+endproperty
+```
+
+## 12. PCIe Link State & Tracking (`IP_PCIE_001_LINK_TRAINING`)
+```systemverilog
+property p_pcie_link_ready;
+    @(posedge clk) disable iff (!rst_n) tlp_tx_valid |-> link_tx_allowed;
+endproperty
+property p_pcie_tag_available;
+    @(posedge clk) disable iff (!rst_n) np_req_issue |-> !tag_busy[req_tag];
+endproperty
+property p_pcie_completion_match;
+    @(posedge clk) disable iff (!rst_n) cpl_accept |-> completion_matches_request;
+endproperty
+property p_pcie_credit;
+    @(posedge clk) disable iff (!rst_n) tx_credit_used <= tx_credit_limit;
+endproperty
+```
+
+## 13. DDR Init, Timing & Refresh (`IP_DDR_001_REFRESH`)
+```systemverilog
+property p_ddr_initialized;
+    @(posedge clk) disable iff (!rst_n) normal_cmd_issue |-> init_done && phy_ready;
+endproperty
+property p_ddr_timing;
+    @(posedge clk) disable iff (!rst_n) cmd_issue |-> cmd_timing_eligible;
+endproperty
+property p_ddr_refresh;
+    @(posedge clk) disable iff (!rst_n) refresh_issue |-> refresh_legal;
+endproperty
+```
+
+## 14. Ethernet Frame Integrity & CRC (`IP_ETH_001_FRAME_CRC`)
+```systemverilog
+property p_eth_frame_end;
+    @(posedge clk) disable iff (!rst_n) frame_end |-> frame_active;
+endproperty
+property p_eth_crc;
+    @(posedge clk) disable iff (!rst_n) frame_check_done |-> (crc_result == crc_reference);
+endproperty
+property p_eth_tx_stable;
+    @(posedge clk) disable iff (!rst_n) tx_valid && !tx_ready |=> tx_valid && $stable({tx_data, tx_last, tx_keep});
+endproperty
+```
+
+## 15. Timer & Watchdog (`IP_TIMER_001_TIMEOUT`)
+```systemverilog
+property p_timer_hold;
+    @(posedge clk) disable iff (!rst_n) !timer_enable |=> $stable(timer_count);
+endproperty
+property p_timer_increment;
+    @(posedge clk) disable iff (!rst_n) timer_enable && !timer_reload |=> timer_count == $past(timer_count) + 1'b1;
+endproperty
+property p_watchdog_timeout;
+    @(posedge clk) disable iff (!rst_n) watchdog_expired |=> watchdog_reset_req;
+endproperty
+```
+
+## 16. Reset Controller (`IP_RESET_001_RELEASE`)
+```systemverilog
+property p_reset_release_safe;
+    @(posedge clk) $rose(domain_rst_n) |-> power_good && clock_ready;
+endproperty
+property p_reset_hold;
+    @(posedge clk) !release_allowed && !domain_rst_n |=> !domain_rst_n;
+endproperty
+property p_reset_cause;
+    @(posedge clk) disable iff (!aon_rst_n) reset_request |=> reset_cause_valid;
+endproperty
+```
+
+## 17. AES Accelerator (`IP_AES_001_KEY_MANAGEMENT`)
+```systemverilog
+property p_aes_start;
+    @(posedge clk) disable iff (!rst_n) aes_start_accept |-> !aes_busy;
+endproperty
+property p_aes_key_stable;
+    @(posedge clk) disable iff (!rst_n) aes_busy && !key_update_allowed |=> $stable(active_key);
+endproperty
+property p_aes_done;
+    @(posedge clk) disable iff (!rst_n) aes_done |-> result_valid;
+endproperty
+property p_aes_zeroize;
+    @(posedge clk) disable iff (!rst_n) zeroize_complete |-> (sensitive_state == '0);
+endproperty
+```
+
+## 18. ECC Controller (`IP_ECC_001_SYNDROME`)
+```systemverilog
+property p_ecc_no_error;
+    @(posedge clk) disable iff (!rst_n) decode_valid && syndrome_zero |-> (decoded_data == encoded_data_payload);
+endproperty
+property p_ecc_correctable;
+    @(posedge clk) disable iff (!rst_n) decode_valid && correctable_error |-> (decoded_data == reference_corrected_data);
+endproperty
+property p_ecc_uncorrectable;
+    @(posedge clk) disable iff (!rst_n) decode_valid && uncorrectable_error |-> error_report;
+endproperty
+```
+
+## 19. CRC Controller (`IP_CRC_001_GENERATION`)
+```systemverilog
+property p_crc_hold;
+    @(posedge clk) disable iff (!rst_n) !data_accept && !crc_init |=> $stable(crc_state);
+endproperty
+property p_crc_result;
+    @(posedge clk) disable iff (!rst_n) crc_done |-> (crc_result == reference_crc);
+endproperty
+property p_crc_init;
+    @(posedge clk) disable iff (!rst_n) crc_init |=> crc_state == CRC_INIT_VALUE;
+endproperty
+```
