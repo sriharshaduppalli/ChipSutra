@@ -66,12 +66,45 @@
         "missing_stretch_timeout",
         "tb_models_scl_not_open_drain"
       ]
+    },
+    {
+      "id": "ip:spi_cpol_cpha",
+      "kind": "pattern",
+      "label": "SPI Clock Polarity and Phase",
+      "dependencies": ["cpol", "cpha", "chip_select", "shift_registers", "sampling_edges", "clock_divider", "full_duplex_transfer"],
+      "gates": [
+        "all_four_cpol_cpha_modes",
+        "mosi_setup_and_hold",
+        "miso_sampled_configured_edge",
+        "cs_asserted_before_edge",
+        "cs_active_full_txn_duration",
+        "transfer_len_and_bit_order",
+        "clk_divider_min_and_max"
+      ],
+      "sequence": [
+        "sw_configures_spi_mode",
+        "ctrl_loads_tx_data",
+        "ctrl_asserts_cs",
+        "ctrl_generates_sclk",
+        "shift_and_sample_on_configured_edges",
+        "ctrl_completes_programmed_bits",
+        "ctrl_deasserts_cs",
+        "completion_status_updated"
+      ],
+      "failure_modes": [
+        "cpha1_shifts_one_edge_early",
+        "first_tx_bit_incorrect",
+        "cs_deasserts_before_final_sample",
+        "clk_divider_off_by_one",
+        "tb_checks_only_mode_0"
+      ]
     }
   ],
   "edges": [
     {"src": "ip:csr_map", "dst": "ip:bus_interface", "rel": "accessed_via"},
     {"src": "ip:axi_valid_ready", "dst": "ip:bus_interface", "rel": "specializes"},
     {"src": "ip:i2c_clock_stretching", "dst": "ip:serial_interface", "rel": "specializes"},
+    {"src": "ip:spi_cpol_cpha", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:interrupt_ctrl", "dst": "ip:csr_map", "rel": "configured_by"},
     {"src": "ip:serial_interface", "dst": "ip:cdc_boundary", "rel": "crosses"},
     {"src": "ip:bus_interface", "dst": "ip:cdc_boundary", "rel": "crosses"}

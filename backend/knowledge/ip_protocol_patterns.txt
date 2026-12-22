@@ -72,3 +72,39 @@ wire scl_observed_high = (scl === 1'b1);
 // Advance only after observed SCL high, subject to timing conditions.
 ```
 Verification scenarios: stretch on address, data, ACK, repeated START, and recovery.
+
+# IP Pattern: SPI Clock Polarity and Phase (CPOL/CPHA)
+
+Dependencies: CPOL -> CPHA -> chip select -> shift registers -> sampling edges -> clock divider -> full-duplex transfer.
+
+Must-Verify Checks (gates):
+- All four CPOL/CPHA modes (0, 1, 2, 3) operate correctly.
+- MOSI data meets setup and hold requirements.
+- MISO is sampled on the configured edge.
+- Chip select is asserted before the required transfer edge.
+- Chip select remains active for the required transaction duration.
+- Transfer length and bit ordering are correct.
+- Clock divider behavior is correct at minimum and maximum settings.
+
+Ordered Sequence:
+1. Software configures SPI mode.
+2. Controller loads transmit data.
+3. Controller asserts chip select.
+4. Controller generates SCLK.
+5. Data shifts and samples on configured edges.
+6. Controller completes the programmed number of bits.
+7. Controller deasserts chip select.
+8. Completion status is updated.
+
+Common Failure Modes:
+- CPHA=1 shifts data one edge too early.
+- First transmitted bit is incorrect.
+- Chip select deasserts before the final sampling edge.
+- Clock divider has an off-by-one error.
+- Testbench verifies only SPI mode 0.
+
+Verification Pattern:
+- Separate leading-edge and trailing-edge events.
+- Derive shift and sample actions from CPOL/CPHA.
+- Verify all four modes with a protocol-aware scoreboard.
+- Assert expected chip-select timing.
