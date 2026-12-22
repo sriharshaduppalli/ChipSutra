@@ -1,0 +1,55 @@
+# Automatically regenerate SVG progress & accuracy graphs in docs/assets/
+# whenever measured benchmark history, hierarchical KGs, or SVA checkers change.
+
+name: Update Progress Graphs
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - "benchmarks/history.json"
+      - "backend/knowledge/kg/**"
+      - "backend/knowledge/sva/**"
+      - "scripts/gen_progress_graphs.py"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-progress-graphs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Read toolchain.json
+        id: toolchain
+        run: python3 scripts/toolchain.py github-output >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ steps.toolchain.outputs.runtime_python }}
+
+      - name: Generate SVG progress graphs
+        run: python scripts/gen_progress_graphs.py
+
+      - name: Commit updated graphs if changed
+        run: |
+          if git diff --quiet docs/assets/; then
+            echo "No graph changes detected."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/assets/chipsutra-latency.svg docs/assets/chipsutra-accuracy.svg docs/assets/chipsutra-knowledge.svg
+          git commit -m "chore(docs): auto-update progress and accuracy graphs [skip ci]"
+          git push

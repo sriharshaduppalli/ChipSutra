@@ -34,6 +34,18 @@ Upload your RTL. Click **Generate**. Get production-quality verification artifac
 
 ---
 
+## 📈 Progress & verification benchmarks
+
+Auto-updated on `main` by `scripts/gen_progress_graphs.py` from measured runs in [`benchmarks/history.json`](./benchmarks/history.json), separated Knowledge Graphs in `backend/knowledge/kg/`, and Verilator-linted checkers in `backend/knowledge/sva/`.
+
+![ChipSutra core latency progression](./docs/assets/chipsutra-latency.svg)
+
+![ChipSutra verification accuracy and honesty score](./docs/assets/chipsutra-accuracy.svg)
+
+![ChipSutra knowledge graph and SVA checker growth](./docs/assets/chipsutra-knowledge.svg)
+
+---
+
 ## 🚀 Quick start
 
 **Prerequisites**: **6 GB RAM** (8 GB recommended). The repo **installs/configures what it can** via scripts; Docker Desktop is installed via `winget` on Windows (one-time, ~500MB). Details: **[docs/AUTOMATED_SETUP.md](./docs/AUTOMATED_SETUP.md)**.

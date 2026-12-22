@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 380" width="820" height="380" role="img" aria-label="ChipSutra Knowledge Base &amp; SVA Coverage">
+<title>ChipSutra Knowledge Base &amp; SVA Coverage</title>
+<rect width="820" height="380" rx="12" fill="#0d1117" stroke="#30363d"/>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; fill: #e6edf3; }
+  .muted { fill: #8b949e; font-size: 12px; }
+  .label { fill: #e6edf3; font-size: 12px; }
+  .val { fill: #e6edf3; font-size: 11px; font-weight: 600; }
+  .title { fill: #e6edf3; font-size: 16px; font-weight: 600; }
+</style>
+<text class="title" x="28" y="32">Knowledge graph and SVA checker growth</text>
+<text class="muted" x="28" y="52">Auto-counted from backend/knowledge/kg/kg_*.json and backend/knowledge/sva/*.sv</text>
+<text class="label" x="198" y="90" text-anchor="end">IP</text>
+<rect x="210" y="77" width="419.6" height="20" rx="3" fill="#58a6ff"><title>IP: 25 nodes, 26 edges</title></rect>
+<text class="val" x="637.6" y="91">25 nodes, 26 edges</text>
+<text class="label" x="198" y="124" text-anchor="end">Clock / Reset / Power</text>
+<rect x="210" y="111" width="151.1" height="20" rx="3" fill="#58a6ff"><title>Clock / Reset / Power: 9 nodes, 7 edges</title></rect>
+<text class="val" x="369.1" y="125">9 nodes, 7 edges</text>
+<text class="label" x="198" y="158" text-anchor="end">Block</text>
+<rect x="210" y="145" width="117.5" height="20" rx="3" fill="#58a6ff"><title>Block: 7 nodes, 5 edges</title></rect>
+<text class="val" x="335.5" y="159">7 nodes, 5 edges</text>
+<text class="label" x="198" y="192" text-anchor="end">SoC</text>
+<rect x="210" y="179" width="117.5" height="20" rx="3" fill="#58a6ff"><title>SoC: 7 nodes, 6 edges</title></rect>
+<text class="val" x="335.5" y="193">7 nodes, 6 edges</text>
+<text class="label" x="198" y="226" text-anchor="end">Chiplet</text>
+<rect x="210" y="213" width="100.7" height="20" rx="3" fill="#58a6ff"><title>Chiplet: 6 nodes, 5 edges</title></rect>
+<text class="val" x="318.7" y="227">6 nodes, 5 edges</text>
+<text class="label" x="198" y="260" text-anchor="end">Interchiplet</text>
+<rect x="210" y="247" width="100.7" height="20" rx="3" fill="#58a6ff"><title>Interchiplet: 6 nodes, 5 edges</title></rect>
+<text class="val" x="318.7" y="261">6 nodes, 5 edges</text>
+<text class="label" x="198" y="294" text-anchor="end">Subsystem</text>
+<rect x="210" y="281" width="100.7" height="20" rx="3" fill="#58a6ff"><title>Subsystem: 6 nodes, 5 edges</title></rect>
+<text class="val" x="318.7" y="295">6 nodes, 5 edges</text>
+<text class="label" x="198" y="328" text-anchor="end">IP SVA Checkers (.sv)</text>
+<rect x="210" y="315" width="318.9" height="20" rx="3" fill="#3fb950"><title>IP SVA Checkers (.sv): 19 Verilator-linted modules</title></rect>
+<text class="val" x="536.9" y="329">19 Verilator-linted modules</text>
+</svg>
