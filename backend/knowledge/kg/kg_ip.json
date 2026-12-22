@@ -35,11 +35,43 @@
         "counter_advances_without_handshake",
         "tb_assumes_ready_always_high"
       ]
+    },
+    {
+      "id": "ip:i2c_clock_stretching",
+      "kind": "pattern",
+      "label": "I2C Clock Stretching",
+      "dependencies": ["open_drain_signaling", "start_stop_detect", "scl_sda_timing", "clock_stretching", "arbitration", "ack_nack_gen", "timeout_handling"],
+      "gates": [
+        "never_drive_high_open_drain",
+        "sample_actual_scl_pin",
+        "no_bit_advance_while_scl_low",
+        "start_stop_from_observed_bus",
+        "stretch_no_data_corruption",
+        "arbitration_loss_detected",
+        "reset_during_txn_defined"
+      ],
+      "sequence": [
+        "ctrl_generates_start",
+        "ctrl_drives_scl_low",
+        "ctrl_updates_sda_while_scl_low",
+        "ctrl_releases_scl",
+        "target_may_hold_scl_low",
+        "ctrl_waits_observed_scl_high",
+        "ctrl_samples_or_completes_bit",
+        "ctrl_continues_to_ack_nack_stop"
+      ],
+      "failure_modes": [
+        "fsm_uses_internal_scl_counter",
+        "push_pull_drives_scl_high",
+        "missing_stretch_timeout",
+        "tb_models_scl_not_open_drain"
+      ]
     }
   ],
   "edges": [
     {"src": "ip:csr_map", "dst": "ip:bus_interface", "rel": "accessed_via"},
     {"src": "ip:axi_valid_ready", "dst": "ip:bus_interface", "rel": "specializes"},
+    {"src": "ip:i2c_clock_stretching", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:interrupt_ctrl", "dst": "ip:csr_map", "rel": "configured_by"},
     {"src": "ip:serial_interface", "dst": "ip:cdc_boundary", "rel": "crosses"},
     {"src": "ip:bus_interface", "dst": "ip:cdc_boundary", "rel": "crosses"}

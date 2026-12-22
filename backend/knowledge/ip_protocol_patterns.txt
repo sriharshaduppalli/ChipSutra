@@ -34,3 +34,41 @@ endproperty
 
 assert property (p_stable_when_stalled);
 ```
+
+# IP Pattern: I2C Clock Stretching (Open-Drain Controller Rules)
+
+Dependencies: open-drain signaling -> START/STOP detection -> SCL/SDA timing -> clock stretching -> arbitration -> ACK/NACK generation -> timeout handling.
+
+Must-Verify Checks (gates):
+- SCL and SDA are never actively driven high by the open-drain interface.
+- Controller samples the actual SCL pin, not only its internal clock-generation signal.
+- Controller does not advance a bit transfer while SCL remains low.
+- START and STOP detection use the observed bus signals.
+- Clock stretching does not corrupt transmitted or received data.
+- Arbitration loss is detected when applicable.
+- Reset during a transfer returns the controller to a defined state.
+
+Ordered Sequence:
+1. Controller generates START.
+2. Controller drives SCL low.
+3. Controller updates SDA while SCL is low.
+4. Controller releases SCL.
+5. Target may hold SCL low (stretch).
+6. Controller waits until SCL is observed high.
+7. Controller samples or completes the data bit.
+8. Controller continues until ACK/NACK and STOP.
+
+Common Failure Modes:
+- FSM advances based on internal SCL counter rather than actual SCL.
+- Push-pull output drives SCL high against another device pulling it low.
+- Clock stretching timeout is missing.
+- Testbench models SCL as a single driven signal instead of a resolved open-drain bus.
+
+Open-Drain Pattern:
+```systemverilog
+// Drive-low enable: 1 = pull low, 0 = release.
+assign scl = scl_drive_low ? 1'b0 : 1'bz;
+wire scl_observed_high = (scl === 1'b1);
+// Advance only after observed SCL high, subject to timing conditions.
+```
+Verification scenarios: stretch on address, data, ACK, repeated START, and recovery.
