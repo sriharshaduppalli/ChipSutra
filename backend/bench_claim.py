@@ -107,7 +107,8 @@ def spec_width(raw: str) -> tuple[str, int]:
         return "", 1
     if w.startswith("["):
         return resolve_width_expr(w, {})
-    m = re.match(r"(\d+)\s*-?\s*bits?", w, re.I)
+    w_norm = " ".join(w.split())
+    m = re.match(r"(\d+)(?: ?- ?| )?bits?", w_norm, re.I)
     if m:
         n = max(int(m.group(1)), 1)
         return ("" if n == 1 else f"[{n - 1}:0]"), n

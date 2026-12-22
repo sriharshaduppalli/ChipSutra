@@ -246,13 +246,16 @@ def _verify_sv_sources_once(
     with tempfile.TemporaryDirectory(
         prefix="chipsutra_dv_verify_", ignore_cleanup_errors=True
     ) as tmp:
+        tmp_root = Path(tmp).resolve()
         paths: List[str] = []
         for fname, body in sources:
             if not (body or "").strip():
                 continue
             local = _safe_name(fname, f"src_{len(paths)}.sv")
-            p = os.path.join(tmp, local)
-            Path(p).write_text(body, encoding="utf-8")
+            dest = (tmp_root / local).resolve()
+            if not dest.is_relative_to(tmp_root):
+                raise ValueError(f"Unsafe source path rejected: {local!r}")
+            dest.write_text(body, encoding="utf-8")
             paths.append(local)
 
         if not paths:

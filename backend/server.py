@@ -833,8 +833,9 @@ async def startup():
             logger.info(f"Admin user seeded: {ADMIN_EMAIL}")
             if _generated:
                 logger.warning(
-                    "ADMIN_PASSWORD was not set; generated one-time admin password: %s "
-                    "(change it after first login, or set ADMIN_PASSWORD).", _admin_pw
+                    "ADMIN_PASSWORD was not set; a one-time random admin password was generated "
+                    "but is intentionally not logged. Set ADMIN_PASSWORD explicitly to control "
+                    "the admin credential."
                 )
     init_storage()  # storage_provider abstraction — auto Emergent or local
     # Optional anonymous telemetry (opt-in, privacy-safe)
@@ -5628,8 +5629,11 @@ _LLM_BUSY_MSG = (
 def _generation_error(exc: BaseException) -> str:
     """Client text for a failed generation; the traceback goes to the server log."""
     if isinstance(exc, OllamaBusyError):
-        logger.warning("Generation LLM busy: %s", exc)
-        return str(exc)
+        logger.warning("Generation LLM busy")
+        return (
+            "ChipSutra-VLSI is currently busy serving another request — "
+            "please retry in a moment."
+        )
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         logger.warning("Generation timed out", exc_info=exc)
         return "Generation timed out: the model did not answer in time. Retry, or pick a smaller model."
