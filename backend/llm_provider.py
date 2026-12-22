@@ -8,6 +8,7 @@ Supports THREE modes (auto-detected, in priority order):
 """
 import os
 import logging
+import asyncio
 import json as _json
 from typing import AsyncIterator, List, Optional
 import httpx
@@ -17,6 +18,10 @@ from core.toolchain import MODEL_DEFAULT, MODEL_FAST
 from ollama_auth import ollama_headers, ollama_headers_or_empty
 
 logger = logging.getLogger("chipsutra.llm")
+
+
+class OllamaBusyError(RuntimeError):
+    """The Ollama service returned 429/503 even after short retry backoff."""
 
 # --- Feature detection ---
 EMERGENT_LLM_KEY = os.environ.get("EMERGENT_LLM_KEY", "")
@@ -295,36 +300,58 @@ async def stream_chat(
         }
         # Time-box 7B so Generate never hangs 10–15 min; skeleton is the floor.
         ollama_timeout = float(os.environ.get("OLLAMA_HTTP_TIMEOUT", "180"))
+        max_429_retries = max(0, int(os.environ.get("OLLAMA_429_RETRIES", "2")))
         async with httpx.AsyncClient(timeout=httpx.Timeout(ollama_timeout, connect=20.0)) as client:
-            async with client.stream(
-                "POST", f"{OLLAMA_URL}/api/chat", json=payload, headers=ollama_headers()
-            ) as resp:
-                if resp.status_code >= 400:
-                    body = (await resp.aread()).decode("utf-8", errors="ignore")[:500]
-                    hint = (
-                        f"Ollama returned {resp.status_code} for model '{payload['model']}'. "
-                        "Run: docker compose up (builds chipsutra-vlsi automatically) or "
-                        f"'ollama create {MODEL_FAST} -f modelfiles/Modelfile.3b' from ChipSutra-VLSI-LLM."
-                    )
-                    raise RuntimeError(f"{hint} Detail: {body or resp.reason_phrase}")
-                async for line in resp.aiter_lines():
-                    if await _cancelled():
-                        # Close the upstream stream so Ollama stops generating
-                        await resp.aclose()
-                        return
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = _json.loads(line)
-                    except Exception:
-                        continue
-                    if obj.get("done"):
-                        break
-                    msg = obj.get("message", {})
-                    content = msg.get("content", "")
-                    if content:
-                        yield content
-        return
+            for attempt in range(max_429_retries + 1):
+                async with client.stream(
+                    "POST", f"{OLLAMA_URL}/api/chat", json=payload, headers=ollama_headers()
+                ) as resp:
+                    if resp.status_code in (429, 503):
+                        retry_after_raw = (resp.headers.get("retry-after") or "").strip()
+                        try:
+                            delay = min(10.0, max(0.5, float(retry_after_raw)))
+                        except ValueError:
+                            delay = min(8.0, 1.5 * (2 ** attempt))
+                        if attempt < max_429_retries and not await _cancelled():
+                            logger.warning(
+                                "Ollama returned %s (attempt %d/%d); retrying in %.1fs",
+                                resp.status_code,
+                                attempt + 1,
+                                max_429_retries + 1,
+                                delay,
+                            )
+                            await asyncio.sleep(delay)
+                            continue
+                        raise OllamaBusyError(
+                            "ChipSutra-VLSI is currently busy serving another request — "
+                            "please retry in a moment."
+                        )
+                    if resp.status_code >= 400:
+                        body = (await resp.aread()).decode("utf-8", errors="ignore")[:500]
+                        hint = (
+                            f"Ollama returned {resp.status_code} for model '{payload['model']}'. "
+                            "Run: docker compose up (builds chipsutra-vlsi automatically) or "
+                            f"'ollama create {MODEL_FAST} -f modelfiles/Modelfile.3b' from ChipSutra-VLSI-LLM."
+                        )
+                        raise RuntimeError(f"{hint} Detail: {body or resp.reason_phrase}")
+                    async for line in resp.aiter_lines():
+                        if await _cancelled():
+                            # Close the upstream stream so Ollama stops generating
+                            await resp.aclose()
+                            return
+                        if not line.strip():
+                            continue
+                        try:
+                            obj = _json.loads(line)
+                        except Exception:
+                            continue
+                        if obj.get("done"):
+                            break
+                        msg = obj.get("message", {})
+                        content = msg.get("content", "")
+                        if content:
+                            yield content
+                    return
 
     # Cloud via Emergent universal key (only when user selected anthropic/openai/emergent)
     if _emergent_ok and prov in ("anthropic", "openai", "emergent"):

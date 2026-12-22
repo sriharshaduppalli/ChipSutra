@@ -54,7 +54,7 @@ steps:
           --concurrency=4 \
           --timeout=900 \
           --min-instances=0 \
-          --max-instances=1 \
+          --max-instances=2 \
           --execution-environment=gen2 \
           --cpu-boost \
           --labels="app=chipsutra,component=llm,model=${_MODEL_TAG}" \

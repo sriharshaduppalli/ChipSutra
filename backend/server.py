@@ -33,7 +33,12 @@ from core.toolchain import BACKEND_PORT, MODEL_DEFAULT, PYTHON_VERSION, find_too
 
 # ChipSutra provider abstractions (auto-fall-back Emergent → standalone)
 from eda_exec import sandboxed_exec
-from llm_provider import stream_chat as llm_stream_chat, available_providers as llm_available_providers, ollama_status as llm_ollama_status
+from llm_provider import (
+    OllamaBusyError,
+    available_providers as llm_available_providers,
+    ollama_status as llm_ollama_status,
+    stream_chat as llm_stream_chat,
+)
 from rag import augment_generation_context, rag_status as llm_rag_status
 from rtl_ports import extract_port_context_from_texts, rtl_ports_status, extract_modules
 from generation_rules import (
@@ -2353,6 +2358,8 @@ async def generate_stream(
         # final record is assembled. It used to be created at the end, which made every one
         # of those writes an UnboundLocalError.
         learning: dict = {}
+        _gen_t0 = time.perf_counter()
+        _timings: dict = {}
         accumulated = []
         try:
             raw_chunks: List[str] = []
@@ -2698,6 +2705,8 @@ async def generate_stream(
                     "model": resolved_model,
                 })
                 try:
+                    _llm_t0 = time.perf_counter()
+                    _llm_ttft_ms = None
                     async for delta in llm_stream_chat(
                         provider=resolved_provider,
                         model=resolved_model,
@@ -2715,6 +2724,8 @@ async def generate_stream(
                         if await _disconnected():
                             cancelled = True
                             break
+                        if _llm_ttft_ms is None:
+                            _llm_ttft_ms = round((time.perf_counter() - _llm_t0) * 1000)
                         raw_chunks.append(delta)
                         ntok += 1
                         accumulated.append(delta)
@@ -2741,6 +2752,10 @@ async def generate_stream(
                     else:
                         raise
                 else:
+                    _timings["llm_ms"] = round((time.perf_counter() - _llm_t0) * 1000)
+                    _timings["llm_tokens"] = ntok
+                    if _llm_ttft_ms is not None:
+                        _timings["llm_ttft_ms"] = _llm_ttft_ms
                     if cancelled or await _disconnected():
                         await db.generations.update_one(
                             {"id": gen_id},
@@ -3577,6 +3592,8 @@ async def generate_stream(
                     )
                 except Exception:
                     logger.exception("learning experience capture failed")
+            _timings["total_ms"] = round((time.perf_counter() - _gen_t0) * 1000)
+            learning["timings_ms"] = _timings
             await db.generations.update_one(
                 {"id": gen_id},
                 {
@@ -5606,6 +5623,9 @@ _LLM_BUSY_MSG = (
 
 def _generation_error(exc: BaseException) -> str:
     """Client text for a failed generation; the traceback goes to the server log."""
+    if isinstance(exc, OllamaBusyError):
+        logger.warning("Generation LLM busy: %s", exc)
+        return str(exc)
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         logger.warning("Generation timed out", exc_info=exc)
         return "Generation timed out: the model did not answer in time. Retry, or pick a smaller model."

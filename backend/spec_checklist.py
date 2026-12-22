@@ -33,6 +33,10 @@ _TIMING_RE = re.compile(
     r"\b(latency|throughput|frequency|mhz|ns\b|period|timing|cycle)\b",
     re.I,
 )
+_COMB_RE = re.compile(
+    r"\b(combinational|combinatorial|purely\s+comb(?:inational)?|no\s+clock|clockless|unclocked)\b",
+    re.I,
+)
 
 
 def analyze_spec(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
@@ -43,6 +47,7 @@ def analyze_spec(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
             "ready": False,
             "score": 0,
             "grade": "empty",
+            "combinational": False,
             "checklist": {
                 "clock": False,
                 "reset": False,
@@ -63,17 +68,18 @@ def analyze_spec(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
         "protocol": bool(_PROTOCOL_RE.search(blob)),
         "timing": bool(_TIMING_RE.search(blob)),
     }
-    # Core triad: clock + reset + I/O — required for ready
-    core = ("clock", "reset", "io_ports")
+    combinational = bool(_COMB_RE.search(blob)) and not checks["clock"]
+    # Combinational designs have no clock or reset — never invent them.
+    core = ("io_ports",) if combinational else ("clock", "reset", "io_ports")
     core_ok = all(checks[k] for k in core)
     bonus = sum(1 for k in ("widths", "protocol", "timing") if checks[k])
-    score = (sum(1 for k in core if checks[k]) * 25) + (bonus * 8)
-    score = min(100, score)
+    core_pts = 75 if combinational and core_ok else (sum(1 for k in core if checks[k]) * 25)
+    score = min(100, core_pts + (bonus * 8))
 
     gaps: List[str] = []
-    if not checks["clock"]:
+    if not combinational and not checks["clock"]:
         gaps.append("Missing clock / clock-domain description.")
-    if not checks["reset"]:
+    if not combinational and not checks["reset"]:
         gaps.append("Missing reset name/polarity (e.g. rst_n active-low).")
     if not checks["io_ports"]:
         gaps.append("Missing I/O / port table or signal list.")
@@ -81,14 +87,14 @@ def analyze_spec(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
         gaps.append("Widths not stated (recommend N-bit fields or [MSB:LSB]).")
     if not checks["protocol"]:
         gaps.append("No protocol/handshake named (optional but improves RTL).")
-    if not checks["timing"]:
+    if not checks["timing"] and not combinational:
         gaps.append("No latency/frequency/timing constraints (optional).")
 
     if core_ok and bonus >= 1:
         grade = "solid"
     elif core_ok:
         grade = "usable"
-    elif sum(1 for k in core if checks[k]) >= 2:
+    elif not combinational and sum(1 for k in core if checks[k]) >= 2:
         grade = "partial"
     else:
         grade = "weak"
@@ -96,6 +102,8 @@ def analyze_spec(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
     notes: List[str] = []
     if not core_ok:
         notes.append("Spec incomplete — treat generated RTL as 🧪 exploratory.")
+    elif combinational:
+        notes.append("Combinational checklist OK (I/O; no clock/reset required). Review widths before sign-off.")
     else:
         notes.append("Core checklist OK (clock/reset/I/O). Review widths and protocol before sign-off.")
 
@@ -103,6 +111,7 @@ def analyze_spec(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
         "ready": core_ok,
         "score": score,
         "grade": grade,
+        "combinational": combinational,
         "checklist": checks,
         "gaps": gaps,
         "notes": notes,
