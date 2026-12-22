@@ -2042,6 +2042,10 @@ async def generate_stream(
             _rag_chars = max(_rag_chars, 2400)
     elif inp.module in ("assertions", "covergroups", "checkers"):
         _rag_k, _rag_chars = 2, 2800
+    elif inp.module == "rtl":
+        # Measured on CPU: bloated RAG pushed spec2rtl prompt-eval (TTFT) to 115–122s
+        # vs 23–32s decode. Keep 1 concise chunk; ports/reset/lint gates enforce correctness.
+        _rag_k, _rag_chars = 1, 900
     else:
         _rag_k, _rag_chars = 3, 3200
     rag_block = augment_generation_context(
@@ -3478,6 +3482,7 @@ async def generate_stream(
                                     dut_name=dut_name,
                                 )
 
+                            _cl_t0 = time.perf_counter()
                             loop = await run_closed_loop(
                                 tb_sv=extract_sv(full) or full,
                                 rtl_sources=rtl_sources,
@@ -3513,6 +3518,7 @@ async def generate_stream(
                                     f"{(dut_name or 'dut')}_tb.sv",
                                 ],
                             )
+                            _timings["closed_loop_ms"] = round((time.perf_counter() - _cl_t0) * 1000)
                             for ev in loop.events:
                                 yield _sse(ev)
                             if loop.tb_sv and loop.tb_sv.strip():

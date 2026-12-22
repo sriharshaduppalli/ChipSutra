@@ -307,7 +307,12 @@ def _verify_sv_sources_once(
             cmd = [
                 tool, "--binary", "--timing", "--assert", "--x-initial", "unique",
                 "-Wno-fatal", "-j", str(verilator_build_jobs()), "--top-module", top,
-            ] + basenames
+            ]
+            # Short RTL sims & mutation runs are compile-bound (g++ -O3 dominates
+            # on 2-vCPU hosts); -O0 gives identical behavior with much faster builds.
+            if os.environ.get("CHIPSUTRA_VERILATOR_FAST_BUILD", "1").lower() not in ("0", "false", "no"):
+                cmd += ["-CFLAGS", "-O0"]
+            cmd += basenames
             # Coverage must be enabled at build time; the data is written when
             # the sim exits. Only meaningful for a run.
             if coverage and mode == "run":
