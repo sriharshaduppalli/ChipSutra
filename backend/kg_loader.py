@@ -17,7 +17,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-KG_DIR = Path(__file__).parent / "knowledge" / "kg"
+from core.layout import KNOWLEDGE_DIR
+
+KG_DIR = KNOWLEDGE_DIR / "kg"
 
 DESIGN_KG_FILES: Dict[str, str] = {
     "block": "kg_block.json",
