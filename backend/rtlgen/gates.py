@@ -33,6 +33,7 @@ _BLOCKING_WARNINGS = {
     "LATCH": "latch inferred",
     "MULTIDRIVEN": "signal driven from more than one block",
     "BLKANDNBLK": "blocking and non-blocking assignments to the same signal",
+    "WIDTHTRUNC": "width truncation (possible overflow/saturation bug)",
 }
 _DELAY = re.compile(r"#\s*\d")
 _MAX_ISSUES = 16
