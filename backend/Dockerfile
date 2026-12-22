@@ -5,7 +5,7 @@ ARG VERILATOR_VERSION=5.032
 FROM debian:bookworm-slim AS verilator-build
 ARG VERILATOR_VERSION
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    autoconf flex bison g++ make python3 perl libfl-dev curl ca-certificates tar gzip \
+    autoconf flex bison g++ make python3 perl libfl-dev help2man git curl ca-certificates tar gzip \
     && curl -fsSL "https://github.com/verilator/verilator/archive/refs/tags/v${VERILATOR_VERSION}.tar.gz" -o /tmp/verilator.tgz \
     && tar -xzf /tmp/verilator.tgz -C /tmp \
     && cd "/tmp/verilator-${VERILATOR_VERSION}" \
