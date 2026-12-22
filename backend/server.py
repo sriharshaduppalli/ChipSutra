@@ -2042,9 +2042,9 @@ async def generate_stream(
             _rag_chars = max(_rag_chars, 2400)
     elif inp.module in ("assertions", "covergroups", "checkers"):
         _rag_k, _rag_chars = 2, 2800
-    elif inp.module == "rtl":
-        # Measured on CPU: bloated RAG pushed spec2rtl prompt-eval (TTFT) to 115–122s
-        # vs 23–32s decode. Keep 1 concise chunk; ports/reset/lint gates enforce correctness.
+    elif inp.module in ("rtl", "spec2rtl"):
+        # Measured on CPU: bloated RAG pushed spec2rtl prompt-eval (TTFT) to 108–126s
+        # vs 23–32s decode. Keep 1 concise chunk; Spec-KG + ports/reset/lint gates enforce correctness.
         _rag_k, _rag_chars = 1, 900
         system_msg += (
             "\n\nRTL arithmetic & driver rules (avoid Verilator errors/warnings):\n"
@@ -2118,10 +2118,25 @@ async def generate_stream(
     spec2rtl_contract = None
     spec_blob = (inp.prompt or "") + "\n" + file_context[:8000]
     debug_analysis = None
+    _spec_kg_learning: dict = {}
     if inp.module == "spec2rtl":
         spec_blob = (inp.prompt or "") + "\n" + file_context[:8000]
         spec_analysis = analyze_spec(spec_blob, prompt=inp.prompt or "")
         spec_ir = extract_spec_ir(spec_blob, prompt=inp.prompt or "")
+        try:
+            from spec_kg import build_spec_kg, spec_kg_prompt_block, spec_kg_summary
+
+            _spec_kg = build_spec_kg(
+                spec_ir,
+                spec_blob,
+                module_name=(spec_ir.get("module_name") or "dut") if isinstance(spec_ir, dict) else "dut",
+            )
+            _spec_kg_block = spec_kg_prompt_block(_spec_kg)
+            _spec_kg_learning = spec_kg_summary(_spec_kg)
+        except Exception:
+            logger.exception("spec KG build failed for spec2rtl")
+            _spec_kg_block = ""
+            _spec_kg_learning = {}
         block = checklist_prompt_block(spec_analysis)
         ir_block = spec_ir_prompt_block(spec_ir)
         if block:
@@ -2133,6 +2148,8 @@ async def generate_stream(
                 )
         if ir_block:
             system_msg += "\n\n" + ir_block
+        if _spec_kg_block:
+            system_msg += "\n\n" + _spec_kg_block
         try:
             spec2rtl_contract = contract_from_spec(spec_blob)
         except Exception:
@@ -3188,6 +3205,8 @@ async def generate_stream(
                     "clocks": spec_ir.get("clocks"),
                     "resets": spec_ir.get("resets"),
                 }
+            if _spec_kg_learning:
+                learning["spec_kg"] = _spec_kg_learning
             if inp.module == "testbench":
                 _contract = _tb_contract(
                     spec_text=tb_spec_text,
