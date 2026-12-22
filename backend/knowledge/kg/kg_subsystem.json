@@ -1,0 +1,19 @@
+{
+  "name": "ChipSutra Subsystem-Level Design Knowledge Graph",
+  "level": "subsystem",
+  "version": "1.0.0",
+  "description": "Multi-IP subsystem interconnect, DMA, shared memory, and reset/power coordination.",
+  "nodes": [
+    {"id": "sub:interconnect", "kind": "concept", "label": "Interconnect / Crossbar", "gates": ["addr_map_decode", "arbitration_fairness", "outstanding_txns", "deadlock_free"]},
+    {"id": "sub:dma", "kind": "concept", "label": "DMA Datapath", "gates": ["descriptor_fetch", "burst_split", "end_to_end_crc", "error_abort"]},
+    {"id": "sub:shared_sram", "kind": "concept", "label": "Shared SRAM / Memory", "gates": ["bank_conflict", "byte_enable", "ecc_check"]},
+    {"id": "sub:reset_order", "kind": "concept", "label": "Subsystem Reset Ordering", "gates": ["peripheral_before_master", "deassert_sync", "no_x_prop"]},
+    {"id": "sub:power_island", "kind": "concept", "label": "Subsystem Power Island", "gates": ["isolation_before_off", "retain_state", "restore_after_on"]}
+  ],
+  "edges": [
+    {"src": "sub:dma", "dst": "sub:interconnect", "rel": "connects_to"},
+    {"src": "sub:shared_sram", "dst": "sub:interconnect", "rel": "connects_to"},
+    {"src": "sub:reset_order", "dst": "sub:interconnect", "rel": "gates"},
+    {"src": "sub:power_island", "dst": "sub:reset_order", "rel": "sequences_before"}
+  ]
+}

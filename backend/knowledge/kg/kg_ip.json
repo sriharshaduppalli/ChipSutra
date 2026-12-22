@@ -1,0 +1,19 @@
+{
+  "name": "ChipSutra IP-Level Design Knowledge Graph",
+  "level": "ip",
+  "version": "1.0.0",
+  "description": "IP-level protocol interfaces, CSR/RAL maps, interrupts, and clock/reset boundary checks.",
+  "nodes": [
+    {"id": "ip:bus_interface", "kind": "concept", "label": "Bus Interface (AXI/APB/AHB)", "gates": ["handshake_stable", "backpressure", "resp_check", "timeout_guard"]},
+    {"id": "ip:serial_interface", "kind": "concept", "label": "Serial Interface (UART/I2C/SPI)", "gates": ["frame_order", "baud_timing", "ack_nack_check", "idle_state"]},
+    {"id": "ip:csr_map", "kind": "concept", "label": "CSR / Register Map", "gates": ["reset_defaults", "rw_ro_w1c_access", "address_decode"]},
+    {"id": "ip:interrupt_ctrl", "kind": "concept", "label": "Interrupt Logic", "gates": ["mask_enable", "clear_on_write", "glitch_free"]},
+    {"id": "ip:cdc_boundary", "kind": "concept", "label": "IP Clock-Domain Crossing", "gates": ["two_ff_sync", "gray_code_fifo", "reset_sync"]}
+  ],
+  "edges": [
+    {"src": "ip:csr_map", "dst": "ip:bus_interface", "rel": "accessed_via"},
+    {"src": "ip:interrupt_ctrl", "dst": "ip:csr_map", "rel": "configured_by"},
+    {"src": "ip:serial_interface", "dst": "ip:cdc_boundary", "rel": "crosses"},
+    {"src": "ip:bus_interface", "dst": "ip:cdc_boundary", "rel": "crosses"}
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "ChipSutra Clock, Reset & Power Cross-Cutting Knowledge Graph",
+  "level": "cross_cutting",
+  "version": "1.0.0",
+  "description": "Cross-cutting clock, reset, and power/UPF sequence rules referenced across IP, subsystem, SoC, chiplet, and inter-chiplet levels.",
+  "nodes": [
+    {"id": "crp:clk_pll", "kind": "clock", "label": "PLL / Derived Clocks", "gates": ["lock_before_use", "divider_ratio", "refclk_loss"]},
+    {"id": "crp:clk_gating", "kind": "clock", "label": "ICG / Clock Gating & Muxing", "gates": ["glitch_free_enable", "glitch_free_mux", "scan_bypass"]},
+    {"id": "crp:clk_cdc", "kind": "clock", "label": "CDC Crossing", "gates": ["sync_2ff", "async_fifo_gray", "pulse_sync", "no_combo_before_sync"]},
+    {"id": "crp:rst_por_cold_warm", "kind": "reset", "label": "POR / Cold / Warm Reset", "gates": ["async_assert_sync_deassert", "pulse_min_width", "polarity_consistent"]},
+    {"id": "crp:rst_rdc", "kind": "reset", "label": "RDC (Reset-Domain Crossing)", "gates": ["isolation_on_partial_reset", "reset_sequence_order", "no_metastable_capture"]},
+    {"id": "crp:pwr_domains", "kind": "power", "label": "UPF Power Domains", "gates": ["domain_supply_map", "always_on_boundary", "switch_control"]},
+    {"id": "crp:pwr_iso_ret_ls", "kind": "power", "label": "Isolation, Retention & Level Shifters", "gates": ["iso_clamp_before_off", "ret_save_restore", "ls_voltage_crossing"]},
+    {"id": "crp:pwr_sequence", "kind": "power", "label": "Power-Up / Power-Down Sequence", "gates": ["supply_ramp_before_clk", "clk_stable_before_rst_release", "iso_deassert_after_rst"]}
+  ],
+  "edges": [
+    {"src": "crp:pwr_domains", "dst": "crp:pwr_iso_ret_ls", "rel": "requires"},
+    {"src": "crp:pwr_sequence", "dst": "crp:clk_pll", "rel": "enables_before"},
+    {"src": "crp:clk_pll", "dst": "crp:rst_por_cold_warm", "rel": "stabilizes_before_release"},
+    {"src": "crp:clk_gating", "dst": "crp:clk_cdc", "rel": "interacts_with"},
+    {"src": "crp:rst_por_cold_warm", "dst": "crp:rst_rdc", "rel": "sequences"},
+    {"src": "crp:pwr_iso_ret_ls", "dst": "crp:pwr_sequence", "rel": "enforced_during"}
+  ]
+}

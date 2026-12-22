@@ -1,0 +1,19 @@
+{
+  "name": "ChipSutra Chiplet-Level Design Knowledge Graph",
+  "level": "chiplet",
+  "version": "1.0.0",
+  "description": "Single-die chiplet boundary: local PMU/reset, PHY, lane redundancy, thermal/power envelope.",
+  "nodes": [
+    {"id": "ch:die_boundary", "kind": "concept", "label": "Die Boundary Interface", "gates": ["bump_mapping", "isolation_safe", "esd_clamp_state"]},
+    {"id": "ch:local_pmu", "kind": "concept", "label": "Local Die PMU", "gates": ["die_power_seq", "thermal_throttle", "remote_ack"]},
+    {"id": "ch:local_clk_rst", "kind": "concept", "label": "Local Clock & Reset", "gates": ["pll_relock", "local_reset_release", "refclk_detect"]},
+    {"id": "ch:phy", "kind": "concept", "label": "D2D PHY Layer", "gates": ["calibration_done", "eye_margin_stub", "rx_tx_ready"]},
+    {"id": "ch:lane_repair", "kind": "concept", "label": "Lane Redundancy / Repair", "gates": ["bad_lane_detect", "spare_lane_swap", "remap_verify"]}
+  ],
+  "edges": [
+    {"src": "ch:local_pmu", "dst": "ch:local_clk_rst", "rel": "sequences_before"},
+    {"src": "ch:local_clk_rst", "dst": "ch:phy", "rel": "enables"},
+    {"src": "ch:lane_repair", "dst": "ch:phy", "rel": "protects"},
+    {"src": "ch:phy", "dst": "ch:die_boundary", "rel": "exposed_on"}
+  ]
+}

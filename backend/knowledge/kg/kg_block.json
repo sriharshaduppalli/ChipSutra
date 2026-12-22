@@ -1,0 +1,20 @@
+{
+  "name": "ChipSutra Block-Level Design Knowledge Graph",
+  "level": "block",
+  "version": "1.0.0",
+  "description": "Block-level RTL/DV structural concepts (separate from sv_uvm_knowledge_graph.json language curriculum).",
+  "nodes": [
+    {"id": "block:comb_logic", "kind": "concept", "label": "Combinational Logic", "gates": ["no_latch", "single_driver", "width_safe", "no_invented_clock"]},
+    {"id": "block:seq_logic", "kind": "concept", "label": "Sequential Logic", "gates": ["reset_init", "nonblocking_assign", "single_clock_edge"]},
+    {"id": "block:arithmetic", "kind": "concept", "label": "Arithmetic / Saturating Ops", "gates": ["carry_extension", "overflow_check", "signedness_explicit"]},
+    {"id": "block:fsm", "kind": "concept", "label": "Finite State Machine", "gates": ["default_state", "illegal_state_recovery", "reset_state"]},
+    {"id": "block:fifo_mem", "kind": "concept", "label": "FIFO / Register Array", "gates": ["full_empty_clamp", "pointer_wrap", "reset_empty"]},
+    {"id": "block:arbiter", "kind": "concept", "label": "Arbiter / Mux", "gates": ["mutual_exclusion", "starvation_check", "select_coverage"]}
+  ],
+  "edges": [
+    {"src": "block:arithmetic", "dst": "block:comb_logic", "rel": "implemented_with"},
+    {"src": "block:fsm", "dst": "block:seq_logic", "rel": "implemented_with"},
+    {"src": "block:fifo_mem", "dst": "block:seq_logic", "rel": "implemented_with"},
+    {"src": "block:arbiter", "dst": "block:comb_logic", "rel": "implemented_with"}
+  ]
+}

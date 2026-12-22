@@ -1,0 +1,19 @@
+{
+  "name": "ChipSutra Inter-Chiplet (D2D) Knowledge Graph",
+  "level": "interchiplet",
+  "version": "1.0.0",
+  "description": "Multi-die inter-chiplet D2D verification: link training, sideband, framing/CRC, credit flow, reset/power sync.",
+  "nodes": [
+    {"id": "ic:link_training", "kind": "concept", "label": "D2D Link Training FSM", "gates": ["reset_to_active", "timeout_recovery", "trains_before_traffic"]},
+    {"id": "ic:sideband", "kind": "concept", "label": "Sideband Control Channel", "gates": ["message_crc", "handshake_ack", "power_state_sync"]},
+    {"id": "ic:framing_crc", "kind": "concept", "label": "Flit Framing & CRC/Retry", "gates": ["crc_error_inject", "replay_buffer", "in_order_delivery"]},
+    {"id": "ic:credit_flow", "kind": "concept", "label": "Credit-Based Flow Control", "gates": ["no_credit_underflow", "credit_return", "backpressure_safe"]},
+    {"id": "ic:cross_die_rst_pwr", "kind": "concept", "label": "Cross-Die Reset & Power Sync", "gates": ["symmetric_reset", "asym_fault_containment", "coordinated_wake"]}
+  ],
+  "edges": [
+    {"src": "ic:cross_die_rst_pwr", "dst": "ic:sideband", "rel": "coordinates_via"},
+    {"src": "ic:sideband", "dst": "ic:link_training", "rel": "triggers"},
+    {"src": "ic:link_training", "dst": "ic:framing_crc", "rel": "enables"},
+    {"src": "ic:credit_flow", "dst": "ic:framing_crc", "rel": "regulates"}
+  ]
+}

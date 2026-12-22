@@ -1,0 +1,21 @@
+{
+  "name": "ChipSutra SoC-Level Design Knowledge Graph",
+  "level": "soc",
+  "version": "1.0.0",
+  "description": "Full-chip SoC orchestration: boot, NoC/coherency, PLL/clock tree, PMU, interrupts, DFT/debug.",
+  "nodes": [
+    {"id": "soc:boot_rom", "kind": "concept", "label": "Boot ROM / Bring-up", "gates": ["reset_vector", "pll_lock_wait", "strap_sampling"]},
+    {"id": "soc:noc", "kind": "concept", "label": "NoC / Coherent Fabric", "gates": ["snoop_order", "credit_flow", "qos_priority", "error_logging"]},
+    {"id": "soc:pmu", "kind": "concept", "label": "Power Management Unit", "gates": ["power_up_seq", "power_down_seq", "dvfs_handshake", "wakeup_latency"]},
+    {"id": "soc:clk_reset_ctrl", "kind": "concept", "label": "Top Clock & Reset Controller", "gates": ["pll_lock", "glitch_free_mux", "por_cold_warm_seq"]},
+    {"id": "soc:debug_dft", "kind": "concept", "label": "Debug / JTAG / DFT", "gates": ["jtag_tap_fsm", "scan_mode_safe", "mbist_done"]},
+    {"id": "soc:io_pads", "kind": "concept", "label": "IO Pads / Pinmux", "gates": ["pad_direction", "safe_reset_state", "mux_select"]}
+  ],
+  "edges": [
+    {"src": "soc:pmu", "dst": "soc:clk_reset_ctrl", "rel": "sequences_before"},
+    {"src": "soc:clk_reset_ctrl", "dst": "soc:boot_rom", "rel": "releases"},
+    {"src": "soc:boot_rom", "dst": "soc:noc", "rel": "initializes"},
+    {"src": "soc:debug_dft", "dst": "soc:clk_reset_ctrl", "rel": "bypasses_in_test"},
+    {"src": "soc:io_pads", "dst": "soc:noc", "rel": "bridges_external"}
+  ]
+}
