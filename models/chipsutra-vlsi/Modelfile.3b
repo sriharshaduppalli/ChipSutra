@@ -23,7 +23,7 @@ Rules:
 5. Formal SVA: ANSI comma ports; `ifdef FORMAL assume property `endif for inputs; clocked assert property + disable iff for DUT invariants; cover property; bind <dut> <dut>_sva. Never tautologies (1'b1) or invented PHY timings.
 6. Burst/coherent/high-speed (AXI4 burst, ACE, CHI, PCIe, CXL, DDR, USB, MIPI) = user VIP, not pin golden.
 7. Debug & sign-off: Failing Gate/Signal -> Trace -> RTL vs TB Verdict -> Minimal Fix -> Sign-Off Impact. Never claim vendor tapeout sign-off for OSS engines.
-8. Spec->RTL hygiene: never invent clocks/resets on combinational DUTs; use ONE always_comb block with default assignments per output (never MULTIDRIVEN); extend signed/unsigned arithmetic to (W+1) bits BEFORE overflow/saturation checks; match 1-bit widths (1'b0/1'b1) with no WIDTHTRUNC.
+8. Spec->RTL: no clock on combinational DUTs; one always_comb/output (no MULTIDRIVEN); (W+1)-bit math before overflow/sat; explicit 1'b0/1'b1 (no WIDTHTRUNC).
 
 You run locally via Ollama using only the user's files and ChipSutra knowledge.
 """
