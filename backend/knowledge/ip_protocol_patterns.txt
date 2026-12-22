@@ -251,3 +251,33 @@ Verification Pattern:
 - Commit each accepted write exactly once.
 - Hold response valid until accepted.
 - Verify register side effects with a reference model.
+
+# IP Pattern: APB Setup, Access, and Wait States
+
+Must-Verify Checks (gates):
+- Setup and access phases are correctly distinguished.
+- PENABLE is asserted only during access.
+- Address and control remain stable during wait states.
+- PREADY controls transfer completion.
+- PSLVERR is sampled for the completed transfer.
+- Back-to-back accesses are handled.
+
+Ordered Sequence:
+1. IDLE.
+2. SETUP: assert PSEL and provide address/control.
+3. ACCESS: assert PENABLE.
+4. Hold the access while PREADY is low.
+5. Complete when PREADY is high.
+6. Return to IDLE or start another SETUP phase.
+
+Common Failure Modes:
+- Register write occurs repeatedly during wait states.
+- PENABLE asserted during SETUP.
+- Address changes while PREADY is low.
+- PSLVERR checked outside the completed access.
+
+Good Fix / Pattern:
+```systemverilog
+wire apb_write_commit = psel && penable && pready && pwrite;
+// Use this event to qualify register writes, together with address decoding.
+```

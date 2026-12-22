@@ -222,6 +222,34 @@
         "repeats_write_while_bready_low",
         "clears_status_on_unaccepted_read"
       ]
+    },
+    {
+      "id": "ip:apb_setup_access",
+      "kind": "pattern",
+      "label": "APB Setup, Access, and Wait States",
+      "dependencies": ["bus_phases", "wait_states", "error_response", "address_decode"],
+      "gates": [
+        "setup_and_access_distinct",
+        "penable_only_in_access",
+        "addr_ctrl_stable_in_wait",
+        "pready_controls_completion",
+        "pslverr_sampled_on_complete",
+        "back_to_back_accesses"
+      ],
+      "sequence": [
+        "idle",
+        "setup_psel_addr_ctrl",
+        "access_penable",
+        "hold_while_pready_low",
+        "complete_when_pready_high",
+        "return_idle_or_next_setup"
+      ],
+      "failure_modes": [
+        "write_repeats_during_wait",
+        "penable_asserted_in_setup",
+        "addr_changes_while_pready_low",
+        "pslverr_checked_outside_complete"
+      ]
     }
   ],
   "edges": [
@@ -229,6 +257,7 @@
     {"src": "ip:axi_valid_ready", "dst": "ip:bus_interface", "rel": "specializes"},
     {"src": "ip:axi4_burst_backpressure", "dst": "ip:axi_valid_ready", "rel": "specializes"},
     {"src": "ip:axi4_lite_reg_access", "dst": "ip:csr_map", "rel": "specializes"},
+    {"src": "ip:apb_setup_access", "dst": "ip:bus_interface", "rel": "specializes"},
     {"src": "ip:i2c_clock_stretching", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:spi_cpol_cpha", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:uart_tx_rx", "dst": "ip:serial_interface", "rel": "specializes"},
