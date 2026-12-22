@@ -8,10 +8,43 @@
     {"id": "sub:dma", "kind": "concept", "label": "DMA Datapath", "gates": ["descriptor_fetch", "burst_split", "end_to_end_crc", "error_abort"]},
     {"id": "sub:shared_sram", "kind": "concept", "label": "Shared SRAM / Memory", "gates": ["bank_conflict", "byte_enable", "ecc_check"]},
     {"id": "sub:reset_order", "kind": "concept", "label": "Subsystem Reset Ordering", "gates": ["peripheral_before_master", "deassert_sync", "no_x_prop"]},
-    {"id": "sub:power_island", "kind": "concept", "label": "Subsystem Power Island", "gates": ["isolation_before_off", "retain_state", "restore_after_on"]}
+    {"id": "sub:power_island", "kind": "concept", "label": "Subsystem Power Island", "gates": ["isolation_before_off", "retain_state", "restore_after_on"]},
+    {
+      "id": "sub:dma_ctrl_integration",
+      "kind": "pattern",
+      "label": "DMA Controller Integration",
+      "dependencies": ["configuration", "address_translation", "memory_access", "arbitration", "completion", "interrupt"],
+      "gates": [
+        "valid_src_dst_addresses",
+        "size_and_alignment",
+        "no_prohibited_boundary_cross",
+        "outstanding_txn_tracking",
+        "backpressure_no_drop_dup",
+        "deterministic_abort_and_reset",
+        "irq_matches_actual_completion",
+        "coherency_and_iommu_match"
+      ],
+      "sequence": [
+        "sw_programs_descriptors",
+        "dma_validates_config",
+        "dma_issues_reads",
+        "data_enters_internal_buffer",
+        "dma_issues_writes",
+        "dma_tracks_write_responses",
+        "dma_reports_completion_or_error"
+      ],
+      "failure_modes": [
+        "irq_before_all_writes_acked",
+        "fifo_overflow_on_downstream_stall",
+        "incorrect_burst_boundary_calc",
+        "dma_continues_after_reset_or_abort",
+        "tb_checks_count_not_data_integrity"
+      ]
+    }
   ],
   "edges": [
     {"src": "sub:dma", "dst": "sub:interconnect", "rel": "connects_to"},
+    {"src": "sub:dma_ctrl_integration", "dst": "sub:dma", "rel": "specializes"},
     {"src": "sub:shared_sram", "dst": "sub:interconnect", "rel": "connects_to"},
     {"src": "sub:reset_order", "dst": "sub:interconnect", "rel": "gates"},
     {"src": "sub:power_island", "dst": "sub:reset_order", "rel": "sequences_before"}
