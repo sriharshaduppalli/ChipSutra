@@ -11,10 +11,43 @@
     {"id": "crp:rst_rdc", "kind": "reset", "label": "RDC (Reset-Domain Crossing)", "gates": ["isolation_on_partial_reset", "reset_sequence_order", "no_metastable_capture"]},
     {"id": "crp:pwr_domains", "kind": "power", "label": "UPF Power Domains", "gates": ["domain_supply_map", "always_on_boundary", "switch_control"]},
     {"id": "crp:pwr_iso_ret_ls", "kind": "power", "label": "Isolation, Retention & Level Shifters", "gates": ["iso_clamp_before_off", "ret_save_restore", "ls_voltage_crossing"]},
-    {"id": "crp:pwr_sequence", "kind": "power", "label": "Power-Up / Power-Down Sequence", "gates": ["supply_ramp_before_clk", "clk_stable_before_rst_release", "iso_deassert_after_rst"]}
+    {"id": "crp:pwr_sequence", "kind": "power", "label": "Power-Up / Power-Down Sequence", "gates": ["supply_ramp_before_clk", "clk_stable_before_rst_release", "iso_deassert_after_rst"]},
+    {
+      "id": "crp:power_up_sequence",
+      "kind": "pattern",
+      "label": "Power-Up Sequence",
+      "dependencies": ["supply_validity", "isolation", "clock_availability", "reset", "state_restoration", "functional_enable"],
+      "gates": [
+        "supplies_valid_before_op",
+        "isolation_while_src_unavailable",
+        "reset_meets_domain_reqs",
+        "clocks_valid_before_sync_rst_release",
+        "retention_restore_under_valid_pwr",
+        "outputs_not_consumed_before_ready",
+        "pwr_down_and_up_both_verified"
+      ],
+      "sequence": [
+        "enable_domain_supply",
+        "wait_power_valid",
+        "enable_and_stabilize_clock",
+        "restore_retained_state_if_applicable",
+        "release_functional_reset_safely",
+        "confirm_domain_init",
+        "release_output_isolation",
+        "assert_domain_ready"
+      ],
+      "failure_modes": [
+        "isolation_removed_too_early",
+        "reset_released_while_clk_unstable",
+        "retained_state_overwritten_in_reset",
+        "pwr_good_used_sync_without_cdc",
+        "rtl_sim_ignores_power_off"
+      ]
+    }
   ],
   "edges": [
     {"src": "crp:pwr_domains", "dst": "crp:pwr_iso_ret_ls", "rel": "requires"},
+    {"src": "crp:power_up_sequence", "dst": "crp:pwr_sequence", "rel": "specializes"},
     {"src": "crp:pwr_sequence", "dst": "crp:clk_pll", "rel": "enables_before"},
     {"src": "crp:clk_pll", "dst": "crp:rst_por_cold_warm", "rel": "stabilizes_before_release"},
     {"src": "crp:clk_gating", "dst": "crp:clk_cdc", "rel": "interacts_with"},

@@ -1,0 +1,37 @@
+# Cross-Cutting Pattern: Clock, Reset & Power — Power-Up Sequence
+
+Dependencies: supply validity -> isolation -> clock availability -> reset -> state restoration -> functional enable.
+
+Must-Verify Checks (gates):
+- Required supplies are valid before functional operation.
+- Isolation remains effective while the source domain is unavailable.
+- Reset assertion and release satisfy domain requirements.
+- Clocks are valid before synchronous reset release.
+- Retention restore occurs only under valid power conditions.
+- Domain outputs are not consumed before readiness.
+- Both power-down and power-up sequences are verified.
+- Check power intent (UPF) alongside RTL: isolation, retention, level shifting, and legal power states.
+
+Ordered Sequence (illustrative power-gated domain):
+1. Enable domain supply.
+2. Wait for valid power indication.
+3. Enable and stabilize the required clock.
+4. Restore retained state, if applicable.
+5. Release functional reset safely.
+6. Confirm domain initialization.
+7. Release output isolation.
+8. Assert domain-ready.
+Note: exact order of restore, reset, and isolation depends on retention architecture and power intent.
+
+Common Failure Modes:
+- Isolation removed too early.
+- Reset released while the clock is unstable.
+- Retained state overwritten during reset.
+- Power-good treated as a synchronous signal without CDC analysis.
+- RTL simulation ignores power-off behavior.
+
+Verification Pattern:
+- Use an always-on power controller with explicit power-state transitions.
+- Synchronize asynchronous status signals where required.
+- Use power-aware verification with UPF.
+- Verify transitions between every supported power state.
