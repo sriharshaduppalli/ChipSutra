@@ -1,4 +1,4 @@
-# ChipSutra-VLSI-LLM v1.9.0 — 7B (layered race-free TB + formal SVA + sign-off analysis)
+# ChipSutra-VLSI-LLM v1.10.0 — 7B (layered race-free TB + formal SVA + sign-off analysis)
 # Recreate the tag after this change:
 #   ollama create chipsutra-vlsi:7b -f Modelfile.7b   (from this file's folder)
 # Generate also overrides num_ctx=4096 and repeat_penalty=1.05 per request.
