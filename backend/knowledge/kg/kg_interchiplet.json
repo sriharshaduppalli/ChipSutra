@@ -8,10 +8,43 @@
     {"id": "ic:sideband", "kind": "concept", "label": "Sideband Control Channel", "gates": ["message_crc", "handshake_ack", "power_state_sync"]},
     {"id": "ic:framing_crc", "kind": "concept", "label": "Flit Framing & CRC/Retry", "gates": ["crc_error_inject", "replay_buffer", "in_order_delivery"]},
     {"id": "ic:credit_flow", "kind": "concept", "label": "Credit-Based Flow Control", "gates": ["no_credit_underflow", "credit_return", "backpressure_safe"]},
-    {"id": "ic:cross_die_rst_pwr", "kind": "concept", "label": "Cross-Die Reset & Power Sync", "gates": ["symmetric_reset", "asym_fault_containment", "coordinated_wake"]}
+    {"id": "ic:cross_die_rst_pwr", "kind": "concept", "label": "Cross-Die Reset & Power Sync", "gates": ["symmetric_reset", "asym_fault_containment", "coordinated_wake"]},
+    {
+      "id": "ic:txn_integrity",
+      "kind": "pattern",
+      "label": "Inter-Chiplet Transaction Integrity",
+      "dependencies": ["link_state", "packet_format", "flow_control", "ordering", "error_handling", "recovery"],
+      "gates": [
+        "packet_format_and_txn_ids_ok",
+        "flow_ctrl_credits_conserved",
+        "no_drop_or_duplicate_packets",
+        "ordering_preserved",
+        "error_detect_and_recovery_match",
+        "link_reset_handles_inflight",
+        "cdc_boundaries_verified"
+      ],
+      "sequence": [
+        "establish_link_readiness",
+        "init_credit_state",
+        "accept_transaction",
+        "allocate_tx_resources",
+        "transmit_packet",
+        "receive_and_validate_packet",
+        "return_credits_on_release",
+        "complete_or_recover_txn"
+      ],
+      "failure_modes": [
+        "credit_underflow_or_overflow",
+        "credit_returned_before_release",
+        "txn_id_reused_while_outstanding",
+        "packet_loss_during_retraining",
+        "duplicate_completion_after_recovery"
+      ]
+    }
   ],
   "edges": [
     {"src": "ic:cross_die_rst_pwr", "dst": "ic:sideband", "rel": "coordinates_via"},
+    {"src": "ic:txn_integrity", "dst": "ic:credit_flow", "rel": "specializes"},
     {"src": "ic:sideband", "dst": "ic:link_training", "rel": "triggers"},
     {"src": "ic:link_training", "dst": "ic:framing_crc", "rel": "enables"},
     {"src": "ic:credit_flow", "dst": "ic:framing_crc", "rel": "regulates"}

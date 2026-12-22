@@ -1,0 +1,35 @@
+# Inter-Chiplet Pattern: Transaction Integrity
+
+Dependencies: link state -> packet formatting -> flow control -> ordering -> error handling -> recovery.
+
+Must-Verify Checks (gates):
+- Packet format and transaction identifiers are correct.
+- Flow-control credits are conserved.
+- No packets are dropped or duplicated.
+- Ordering requirements are preserved.
+- Error detection and recovery match the link protocol.
+- Link reset handles in-flight transactions cleanly.
+- Clock-domain boundaries are verified.
+
+Ordered Sequence (generic credit-based link):
+1. Establish link readiness.
+2. Initialize credit state.
+3. Accept a transaction.
+4. Allocate required transmission resources.
+5. Transmit the packet.
+6. Receive and validate the packet.
+7. Return credits when resources are released.
+8. Complete or recover the transaction.
+
+Common Failure Modes:
+- Credit underflow or overflow.
+- Credit returned before buffer release.
+- Transaction ID reused while still outstanding.
+- Packet loss during retraining.
+- Duplicate completion after recovery.
+
+Verification Pattern:
+- Use explicit credit counters and assert credit bounds.
+- Track outstanding transaction identifiers.
+- Maintain an end-to-end packet scoreboard.
+- Define reset and recovery rules for every in-flight transaction state.
