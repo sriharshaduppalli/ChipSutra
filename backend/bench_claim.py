@@ -107,11 +107,15 @@ def spec_width(raw: str) -> tuple[str, int]:
         return "", 1
     if w.startswith("["):
         return resolve_width_expr(w, {})
-    w_norm = " ".join(w.split())
-    m = re.match(r"(\d+)(?: ?- ?| )?bits?", w_norm, re.I)
-    if m:
-        n = max(int(m.group(1)), 1)
-        return ("" if n == 1 else f"[{n - 1}:0]"), n
+    w_low = " ".join(w.lower().split())
+    num_end = 0
+    while num_end < len(w_low) and w_low[num_end].isdigit():
+        num_end += 1
+    if num_end > 0:
+        rest = w_low[num_end:].lstrip(" -")
+        if rest.startswith("bit"):
+            n = max(int(w_low[:num_end]), 1)
+            return ("" if n == 1 else f"[{n - 1}:0]"), n
     return "", 1
 
 
