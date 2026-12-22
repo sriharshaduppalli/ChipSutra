@@ -1,8 +1,9 @@
 """Optional second-pass LLM repair when class-SV competitive score is low."""
 from __future__ import annotations
 
+import asyncio
 import os
-from typing import List, Optional, Tuple
+from typing import Awaitable, Callable, List, Optional, Tuple
 
 
 REPAIR_SYSTEM = """You are ChipSutra-VLSI repairing a Pure SV testbench (NO UVM).
@@ -120,24 +121,42 @@ async def llm_repair_class_sv(
     dut_hint: str = "",
     session_id: str = "",
     compiler_errors: Optional[List[str]] = None,
+    cancel_check: Optional[Callable[[], Awaitable[bool]]] = None,
+    timeout_s: Optional[float] = None,
 ) -> Tuple[str, bool]:
-    """Run one repair generate. Returns (text, ok_streamed)."""
+    """Run one bounded repair generate. Returns (text, ok_streamed)."""
     from llm_provider import stream_chat
 
     chunks: List[str] = []
     user = build_repair_user_prompt(
         broken_sv, issues, dut_hint=dut_hint, compiler_errors=compiler_errors
     )
-    try:
+    eff_timeout = (
+        float(timeout_s)
+        if timeout_s is not None
+        else float(os.environ.get("OLLAMA_REPAIR_TIMEOUT_S", "90"))
+    )
+    eff_num_predict = int(os.environ.get("OLLAMA_NUM_PREDICT_REPAIR", "1200"))
+
+    async def _run() -> None:
         async for delta in stream_chat(
             provider=provider,
             model=model,
             system=REPAIR_SYSTEM,
             user_text=user,
             session_id=session_id or None,
-            num_predict=int(os.environ.get("OLLAMA_NUM_PREDICT_REPAIR", "2000")),
+            num_predict=eff_num_predict,
+            cancel_check=cancel_check,
         ):
+            if cancel_check is not None and await cancel_check():
+                break
             chunks.append(delta)
+
+    try:
+        if eff_timeout > 0:
+            await asyncio.wait_for(_run(), timeout=eff_timeout)
+        else:
+            await _run()
     except Exception:
         return broken_sv, False
     text = "".join(chunks).strip()

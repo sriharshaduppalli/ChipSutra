@@ -2863,6 +2863,7 @@ async def generate_stream(
                             issues=issues or comp0.get("issues") or [],
                             dut_hint=dut_hint,
                             session_id=session_id,
+                            cancel_check=_client_gone,
                         )
                         if ok_stream and repaired_raw:
                             final2, _, issues2 = choose_testbench_output(
@@ -3362,6 +3363,7 @@ async def generate_stream(
                                     dut_hint=(dut_name or ""),
                                     session_id=session_id,
                                     compiler_errors=vres.get("errors") or [],
+                                    cancel_check=_client_gone,
                                 )
                                 if _oks and cand_raw:
                                     cand = extract_sv(cand_raw) or cand_raw
@@ -3432,6 +3434,7 @@ async def generate_stream(
                                     dut_hint=(dut_name or ""),
                                     session_id=session_id,
                                     compiler_errors=errs + templates,
+                                    cancel_check=_client_gone,
                                 )
 
                             def _mech(code: str) -> str:

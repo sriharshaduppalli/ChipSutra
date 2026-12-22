@@ -1,14 +1,34 @@
+ARG OSS_CAD_SUITE_URL=https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2024-12-20/oss-cad-suite-linux-x64-241220.tgz
+ARG USE_OSS_CAD_SUITE=1
+ARG VERILATOR_VERSION=5.032
+
+FROM debian:bookworm-slim AS verilator-build
+ARG VERILATOR_VERSION
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    autoconf flex bison g++ make python3 perl libfl-dev curl ca-certificates tar gzip \
+    && curl -fsSL "https://github.com/verilator/verilator/archive/refs/tags/v${VERILATOR_VERSION}.tar.gz" -o /tmp/verilator.tgz \
+    && tar -xzf /tmp/verilator.tgz -C /tmp \
+    && cd "/tmp/verilator-${VERILATOR_VERSION}" \
+    && autoconf \
+    && ./configure --prefix=/usr/local \
+    && make -j"$(nproc)" \
+    && make install \
+    && rm -rf /tmp/verilator.tgz "/tmp/verilator-${VERILATOR_VERSION}" /var/lib/apt/lists/*
+
 FROM debian:bookworm-slim AS system
 
 # Prefer OSS CAD Suite (Yosys ≥ 0.35 + SBY + Z3) when available; fall back to apt packages.
-ARG OSS_CAD_SUITE_URL=https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2024-12-20/oss-cad-suite-linux-x64-241220.tgz
-ARG USE_OSS_CAD_SUITE=1
+ARG OSS_CAD_SUITE_URL
+ARG USE_OSS_CAD_SUITE
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    python3 python3-pip python3-venv python3-click \
+    python3 python3-pip python3-venv python3-click perl \
     build-essential git curl ca-certificates \
-    verilator \
     && rm -rf /var/lib/apt/lists/*
+
+# Verilator 5.032 (matches CI/local; Debian bookworm apt ships 5.006 which rejects modern SV).
+COPY --from=verilator-build /usr/local/bin/verilator* /usr/local/bin/
+COPY --from=verilator-build /usr/local/share/verilator /usr/local/share/verilator
 
 RUN if [ "$USE_OSS_CAD_SUITE" = "1" ]; then \
       mkdir -p /opt && \
