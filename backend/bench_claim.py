@@ -282,7 +282,14 @@ def public_claim(claim: Dict[str, Any], *, sim_pass: Optional[bool] = None) -> D
     out = _public(claim)
     if sim_pass is not None:
         out["sim_pass"] = sim_pass
-        if out.get("label") == "unproven" and sim_pass:
+        if sim_pass is False and out.get("label") == "golden":
+            out["downgraded_from"] = "golden"
+            out["label"] = "unproven"
+            out["note"] = (
+                "Downgraded from golden: simulation did not pass on this RTL. "
+                + LABEL_NOTES["unproven"]
+            )
+        elif out.get("label") == "unproven" and sim_pass:
             out["note"] = (
                 "Sim PASS with an unproven bench means the DUT ran without the bench "
                 "flagging anything; expected values were not independently derived. "
