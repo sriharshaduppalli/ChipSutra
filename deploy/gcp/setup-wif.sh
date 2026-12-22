@@ -45,9 +45,16 @@ gc projects add-iam-policy-binding "$PROJECT_ID" \
   --member="serviceAccount:${DEPLOYER_SA}" \
   --role="roles/cloudbuild.builds.editor" \
   --condition=None >/dev/null
+gc projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${DEPLOYER_SA}" \
+  --role="roles/serviceusage.serviceUsageConsumer" \
+  --condition=None >/dev/null
 gc storage buckets add-iam-policy-binding "$SOURCE_BUCKET" \
   --member="serviceAccount:${DEPLOYER_SA}" \
   --role="roles/storage.objectAdmin" >/dev/null
+gc storage buckets add-iam-policy-binding "$SOURCE_BUCKET" \
+  --member="serviceAccount:${DEPLOYER_SA}" \
+  --role="roles/storage.legacyBucketReader" >/dev/null
 gc iam service-accounts add-iam-policy-binding "$DEPLOYER_SA" \
   --member="serviceAccount:${DEPLOYER_SA}" \
   --role="roles/iam.serviceAccountUser" >/dev/null
