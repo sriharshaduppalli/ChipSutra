@@ -1,19 +1,21 @@
-# IP-Level SVA Checker Template Library (19 VLSI IP Topics)
+# IP-Level SVA Checker Template Library (19 VLSI IP Topics — Review-Hardened)
 
 Assumptions & Caveats:
-- Reusable assertion templates, not drop-in sign-off checkers.
+- Reusable assertion templates, not drop-in sign-off checkers; validate Verilator/formal tool compatibility against the installed version.
 - Signals are illustrative, synchronous to clk, active-low rst_n unless noted.
-- Events (transfer_done, write_commit, error_detected) must derive from actual RTL events; reference/eligibility signals (cmd_timing_eligible, reference_crc) must be independent of the DUT.
-- Check $past first-cycle validity, handle reset/abort interruptions, add cover properties, and inject representative failures to prove checkers fire.
+- `|->` checks in the same cycle; `|=>` checks on the next cycle (choose based on when RTL updates become observable).
+- Events (transfer_done, write_commit, error_detected) must derive from actual RTL events; reference/eligibility signals (cmd_timing_eligible, reference_crc, expected_count) must be independent of the DUT to avoid circular verification.
+- Check `$past` first-cycle validity, handle reset/abort/flush interruptions, add cover properties, and inject representative failures to prove checkers fire.
 - Organize per IP into 5 groups: interface, microarchitecture, data integrity, reset/power, liveness.
 
 ## 1. I2C Clock Stretching (`IP_I2C_001_CLOCK_STRETCH`)
 ```systemverilog
-property p_i2c_no_advance_during_stretch;
+// Clock-sampled control check (not a complete analog/I2C timing checker).
+property p_i2c_stretch;
     @(posedge clk) disable iff (!rst_n)
-    scl_stretched |-> !bit_advance;
+    scl_release && !scl_sync |-> !bit_advance;
 endproperty
-a_i2c_no_advance: assert property (p_i2c_no_advance_during_stretch);
+a_i2c_stretch: assert property (p_i2c_stretch);
 a_i2c_open_drain: assert property (@(posedge clk) disable iff (!rst_n) scl_oe |-> !scl_out);
 ```
 
@@ -25,8 +27,10 @@ endproperty
 property p_spi_transfer_selected;
     @(posedge clk) disable iff (!rst_n) shift_event |-> !cs_n;
 endproperty
-property p_spi_done_count;
-    @(posedge clk) disable iff (!rst_n) spi_done |-> (bit_count == frame_bits);
+// Zero-based bit counter with one-cycle completion latency:
+property p_spi_done;
+    @(posedge clk) disable iff (!rst_n)
+    shift_event && (bit_count == frame_bits - 1) |=> spi_done;
 endproperty
 ```
 
@@ -38,8 +42,9 @@ endproperty
 property p_uart_no_commit_on_frame_error;
     @(posedge clk) disable iff (!rst_n) framing_error |-> !rx_commit;
 endproperty
+// Default (no full-state simultaneous R/W bypass); relax with || rx_fifo_read only if FIFO contract permits:
 property p_uart_no_overflow;
-    @(posedge clk) disable iff (!rst_n) rx_fifo_write |-> (!rx_fifo_full || rx_fifo_read);
+    @(posedge clk) disable iff (!rst_n) rx_fifo_write |-> !rx_fifo_full;
 endproperty
 ```
 
@@ -48,8 +53,12 @@ endproperty
 property p_gpio_rising_edge;
     @(posedge clk) disable iff (!rst_n) gpio_rise_detect && irq_enable |=> irq_pending;
 endproperty
-property p_gpio_pending_sticky;
-    @(posedge clk) disable iff (!rst_n) irq_pending && !irq_clear |=> irq_pending;
+property p_gpio_pending_hold;
+    @(posedge clk) disable iff (!rst_n) irq_pending && !irq_clear && !irq_ack |=> irq_pending;
+endproperty
+// Event-dominant clear-vs-event race check (adapt for clear-dominant designs):
+property p_gpio_event_priority;
+    @(posedge clk) disable iff (!rst_n) gpio_rise_detect && irq_clear |=> irq_pending;
 endproperty
 property p_gpio_irq_output;
     @(posedge clk) disable iff (!rst_n) irq_out == (|(irq_pending_vec & irq_enable_vec));
@@ -66,6 +75,7 @@ property p_axi_w_stable;
     @(posedge aclk) disable iff (!aresetn)
     wvalid && !wready |=> wvalid && $stable({wdata, wstrb, wlast});
 endproperty
+// Requires a transaction-aware monitor associating AWLEN with the active write-data burst:
 property p_axi_wlast;
     @(posedge aclk) disable iff (!aresetn)
     wvalid && wready |-> (wlast == (write_beat_index == awlen_q));
@@ -74,8 +84,9 @@ endproperty
 
 ## 6. AXI4-Lite Independent AW/W (`IP_AXIL_001_REGISTER_ACCESS`)
 ```systemverilog
-property p_axil_write_commit;
-    @(posedge clk) disable iff (!rst_n) write_commit |-> (aw_captured && w_captured);
+// NOTE: Do NOT assert `write_commit |=> !write_commit` — consecutive writes are legal.
+property p_axil_commit_has_request;
+    @(posedge clk) disable iff (!rst_n) write_commit |-> write_request_available;
 endproperty
 property p_axil_bvalid_hold;
     @(posedge clk) disable iff (!rst_n) bvalid && !bready |=> bvalid && $stable(bresp);
@@ -86,6 +97,9 @@ endproperty
 ```systemverilog
 property p_apb_penable;
     @(posedge pclk) disable iff (!presetn) penable |-> psel;
+endproperty
+property p_apb_setup_to_access;
+    @(posedge pclk) disable iff (!presetn) psel && !penable |=> psel && penable;
 endproperty
 property p_apb_stable_wait;
     @(posedge pclk) disable iff (!presetn)
@@ -101,6 +115,10 @@ endproperty
 property p_ahb_hold_on_wait;
     @(posedge hclk) disable iff (!hresetn) !hready |=> $stable({haddr, hwrite, hsize, hburst, htrans});
 endproperty
+// Separate internal data-phase metadata check:
+property p_ahb_metadata_hold;
+    @(posedge hclk) disable iff (!hresetn) !hready |=> $stable({data_phase_addr, data_phase_write, data_phase_size});
+endproperty
 property p_ahb_valid_commit;
     @(posedge hclk) disable iff (!hresetn) transfer_commit |-> data_phase_valid;
 endproperty
@@ -111,8 +129,10 @@ endproperty
 property p_dma_no_over_retire;
     @(posedge clk) disable iff (!rst_n) completed_count <= issued_count;
 endproperty
-property p_dma_done;
-    @(posedge clk) disable iff (!rst_n) dma_done |-> (completed_count == expected_count) && (outstanding_count == 0);
+// Successful-completion check (use independent counters; error/abort need separate properties):
+property p_dma_completion;
+    @(posedge clk) disable iff (!rst_n)
+    dma_done |-> (outstanding_count == 0) && (bytes_completed == programmed_bytes) && !dma_error;
 endproperty
 property p_dma_abort;
     @(posedge clk) disable iff (!rst_n) abort_active |-> !new_request_issue;
@@ -130,8 +150,12 @@ endproperty
 property p_fifo_no_overflow;
     @(posedge clk) disable iff (!rst_n) write_accept |-> !full;
 endproperty
-property p_fifo_write_ptr;
-    @(posedge clk) disable iff (!rst_n) !write_accept |=> $stable(wr_ptr);
+property p_fifo_write_ptr_hold;
+    @(posedge clk) disable iff (!rst_n) (!write_accept && !fifo_flush) |=> $stable(wr_ptr);
+endproperty
+// For non-power-of-two depths, replace + 1'b1 with the wrap function:
+property p_fifo_write_ptr_advance;
+    @(posedge clk) disable iff (!rst_n) write_accept && !fifo_flush |=> wr_ptr == $past(wr_ptr) + 1'b1;
 endproperty
 ```
 
@@ -139,6 +163,10 @@ endproperty
 ```systemverilog
 property p_irq_pending_sticky;
     @(posedge clk) disable iff (!rst_n) pending && !clear_pending |=> pending;
+endproperty
+// Event-dominant pending register (adapt for clear-dominant designs):
+property p_irq_event_priority;
+    @(posedge clk) disable iff (!rst_n) irq_event && irq_clear |=> irq_pending;
 endproperty
 property p_irq_valid_selection;
     @(posedge clk) disable iff (!rst_n) irq_valid |-> eligible_irq[irq_id];
@@ -159,6 +187,7 @@ endproperty
 property p_pcie_completion_match;
     @(posedge clk) disable iff (!rst_n) cpl_accept |-> completion_matches_request;
 endproperty
+// NOTE: Pair with an independent credit model (advertised, consumed, returned):
 property p_pcie_credit;
     @(posedge clk) disable iff (!rst_n) tx_credit_used <= tx_credit_limit;
 endproperty
@@ -169,6 +198,7 @@ endproperty
 property p_ddr_initialized;
     @(posedge clk) disable iff (!rst_n) normal_cmd_issue |-> init_done && phy_ready;
 endproperty
+// cmd_timing_eligible and refresh_legal MUST be computed independently of the DUT scheduler:
 property p_ddr_timing;
     @(posedge clk) disable iff (!rst_n) cmd_issue |-> cmd_timing_eligible;
 endproperty
@@ -182,6 +212,7 @@ endproperty
 property p_eth_frame_end;
     @(posedge clk) disable iff (!rst_n) frame_end |-> frame_active;
 endproperty
+// Ensure crc_reference is cycle-aligned with frame_check_done:
 property p_eth_crc;
     @(posedge clk) disable iff (!rst_n) frame_check_done |-> (crc_result == crc_reference);
 endproperty
@@ -196,7 +227,9 @@ property p_timer_hold;
     @(posedge clk) disable iff (!rst_n) !timer_enable |=> $stable(timer_count);
 endproperty
 property p_timer_increment;
-    @(posedge clk) disable iff (!rst_n) timer_enable && !timer_reload |=> timer_count == $past(timer_count) + 1'b1;
+    @(posedge clk) disable iff (!rst_n)
+    timer_enable && prescaler_tick && !timer_reload && !timer_clear
+      |=> timer_count == $past(timer_count) + 1'b1;
 endproperty
 property p_watchdog_timeout;
     @(posedge clk) disable iff (!rst_n) watchdog_expired |=> watchdog_reset_req;
@@ -205,8 +238,10 @@ endproperty
 
 ## 16. Reset Controller (`IP_RESET_001_RELEASE`)
 ```systemverilog
-property p_reset_release_safe;
-    @(posedge clk) $rose(domain_rst_n) |-> power_good && clock_ready;
+// Checks sampled release event (does not prove analog pulse width or metastability safety):
+property p_reset_release;
+    @(posedge clk) disable iff (!aon_rst_n)
+    $rose(domain_rst_n) |-> power_good && clock_ready && release_allowed;
 endproperty
 property p_reset_hold;
     @(posedge clk) !release_allowed && !domain_rst_n |=> !domain_rst_n;
@@ -221,8 +256,8 @@ endproperty
 property p_aes_start;
     @(posedge clk) disable iff (!rst_n) aes_start_accept |-> !aes_busy;
 endproperty
-property p_aes_key_stable;
-    @(posedge clk) disable iff (!rst_n) aes_busy && !key_update_allowed |=> $stable(active_key);
+property p_aes_key_hold;
+    @(posedge clk) disable iff (!rst_n) aes_busy && !zeroize_request |=> $stable(active_key);
 endproperty
 property p_aes_done;
     @(posedge clk) disable iff (!rst_n) aes_done |-> result_valid;
@@ -243,10 +278,14 @@ endproperty
 property p_ecc_uncorrectable;
     @(posedge clk) disable iff (!rst_n) decode_valid && uncorrectable_error |-> error_report;
 endproperty
+property p_ecc_error_exclusive;
+    @(posedge clk) disable iff (!rst_n) decode_valid |-> !(correctable_error && uncorrectable_error);
+endproperty
 ```
 
 ## 19. CRC Controller (`IP_CRC_001_GENERATION`)
 ```systemverilog
+// Add any other state-changing controls to the antecedent exclusions:
 property p_crc_hold;
     @(posedge clk) disable iff (!rst_n) !data_accept && !crc_init |=> $stable(crc_state);
 endproperty
