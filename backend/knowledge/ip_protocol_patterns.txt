@@ -1,0 +1,36 @@
+# IP Pattern: AXI VALID/READY Handshake (Source-Side Rules)
+
+Dependencies: transaction -> channel -> handshake -> backpressure -> buffering -> ordering.
+
+Must-Verify Checks (gates):
+- Transfer occurs only when both VALID and READY are sampled high at the rising clock edge.
+- VALID remains asserted until acceptance (handshake completes).
+- Payload remains stable while stalled (VALID=1, READY=0).
+- Source VALID generation must not depend on READY (prevents deadlock).
+- Verify backpressure stalls and back-to-back consecutive transfers.
+- Check reset behavior and outstanding transactions.
+
+Ordered Sequence:
+1. Source prepares transaction.
+2. Source asserts VALID.
+3. Destination asserts READY when capable.
+4. Transfer completes at the sampling clock edge when VALID && READY.
+5. Source advances to the next transaction.
+
+Common Failure Modes:
+- VALID depends on READY (deadlock).
+- Payload changes during backpressure.
+- Transaction counter advances without a completed handshake.
+- Testbench assumes READY is always high.
+
+Source-Side SVA Checker (apply equivalent checks per AXI channel):
+```systemverilog
+wire transfer = valid && ready;
+
+property p_stable_when_stalled;
+    @(posedge clk) disable iff (!rst_n)
+    valid && !ready |=> valid && $stable(payload);
+endproperty
+
+assert property (p_stable_when_stalled);
+```

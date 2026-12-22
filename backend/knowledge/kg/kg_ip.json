@@ -8,10 +8,38 @@
     {"id": "ip:serial_interface", "kind": "concept", "label": "Serial Interface (UART/I2C/SPI)", "gates": ["frame_order", "baud_timing", "ack_nack_check", "idle_state"]},
     {"id": "ip:csr_map", "kind": "concept", "label": "CSR / Register Map", "gates": ["reset_defaults", "rw_ro_w1c_access", "address_decode"]},
     {"id": "ip:interrupt_ctrl", "kind": "concept", "label": "Interrupt Logic", "gates": ["mask_enable", "clear_on_write", "glitch_free"]},
-    {"id": "ip:cdc_boundary", "kind": "concept", "label": "IP Clock-Domain Crossing", "gates": ["two_ff_sync", "gray_code_fifo", "reset_sync"]}
+    {"id": "ip:cdc_boundary", "kind": "concept", "label": "IP Clock-Domain Crossing", "gates": ["two_ff_sync", "gray_code_fifo", "reset_sync"]},
+    {
+      "id": "ip:axi_valid_ready",
+      "kind": "pattern",
+      "label": "AXI VALID/READY Handshake",
+      "dependencies": ["transaction", "channel", "handshake", "backpressure", "buffering", "ordering"],
+      "gates": [
+        "transfer_on_valid_and_ready",
+        "valid_held_until_accepted",
+        "payload_stable_while_stalled",
+        "valid_independent_of_ready",
+        "verify_backpressure_and_b2b",
+        "check_reset_and_outstanding"
+      ],
+      "sequence": [
+        "source_prepares_transaction",
+        "source_asserts_valid",
+        "dest_asserts_ready_when_capable",
+        "transfer_completes_on_sampling_edge",
+        "source_advances_to_next_txn"
+      ],
+      "failure_modes": [
+        "valid_depends_on_ready_deadlock",
+        "payload_changes_during_backpressure",
+        "counter_advances_without_handshake",
+        "tb_assumes_ready_always_high"
+      ]
+    }
   ],
   "edges": [
     {"src": "ip:csr_map", "dst": "ip:bus_interface", "rel": "accessed_via"},
+    {"src": "ip:axi_valid_ready", "dst": "ip:bus_interface", "rel": "specializes"},
     {"src": "ip:interrupt_ctrl", "dst": "ip:csr_map", "rel": "configured_by"},
     {"src": "ip:serial_interface", "dst": "ip:cdc_boundary", "rel": "crosses"},
     {"src": "ip:bus_interface", "dst": "ip:cdc_boundary", "rel": "crosses"}
