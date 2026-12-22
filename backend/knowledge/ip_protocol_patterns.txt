@@ -108,3 +108,39 @@ Verification Pattern:
 - Derive shift and sample actions from CPOL/CPHA.
 - Verify all four modes with a protocol-aware scoreboard.
 - Assert expected chip-select timing.
+
+# IP Pattern: UART Transmit and Receive
+
+Dependencies: baud-rate generation -> start bit -> data bits -> optional parity -> stop bits -> oversampling -> receive synchronization.
+
+Must-Verify Checks (gates):
+- Baud-rate divider produces the required timing.
+- RX input is synchronized before receiver logic uses it.
+- Start-bit qualification rejects short glitches.
+- Data sampling occurs near the intended bit center.
+- Parity errors are detected.
+- Framing errors are detected.
+- RX overrun is reported.
+- TX and RX FIFOs handle full/empty conditions.
+
+Ordered Sequence:
+1. Detect falling edge of RX.
+2. Validate start bit.
+3. Sample data bits.
+4. Sample optional parity bit.
+5. Validate stop bit.
+6. Store received data.
+7. Update status and interrupt.
+
+Common Failure Modes:
+- Sampling the asynchronous RX pin directly.
+- Incorrect baud-divider rounding.
+- Missing false-start detection.
+- Receiver loses synchronization after a framing error.
+- FIFO overwrite on receive overrun.
+
+Verification Pattern:
+- Synchronize RX into the receiver clock domain.
+- Use oversampling and start-bit qualification.
+- Define explicit framing-error recovery.
+- Verify back-to-back frames with baud-rate mismatch.

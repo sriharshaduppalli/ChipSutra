@@ -98,6 +98,38 @@
         "clk_divider_off_by_one",
         "tb_checks_only_mode_0"
       ]
+    },
+    {
+      "id": "ip:uart_tx_rx",
+      "kind": "pattern",
+      "label": "UART Transmit and Receive",
+      "dependencies": ["baud_rate_gen", "start_bit", "data_bits", "optional_parity", "stop_bits", "oversampling", "rx_synchronization"],
+      "gates": [
+        "baud_divider_timing_ok",
+        "rx_input_synchronized",
+        "start_bit_glitch_reject",
+        "data_sample_near_bit_center",
+        "parity_error_detected",
+        "framing_error_detected",
+        "rx_overrun_reported",
+        "tx_rx_fifo_full_empty"
+      ],
+      "sequence": [
+        "detect_rx_falling_edge",
+        "validate_start_bit",
+        "sample_data_bits",
+        "sample_optional_parity_bit",
+        "validate_stop_bit",
+        "store_received_data",
+        "update_status_and_irq"
+      ],
+      "failure_modes": [
+        "sampling_async_rx_directly",
+        "incorrect_baud_divider_rounding",
+        "missing_false_start_detect",
+        "rx_loses_sync_after_framing_err",
+        "fifo_overwrite_on_rx_overrun"
+      ]
     }
   ],
   "edges": [
@@ -105,6 +137,7 @@
     {"src": "ip:axi_valid_ready", "dst": "ip:bus_interface", "rel": "specializes"},
     {"src": "ip:i2c_clock_stretching", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:spi_cpol_cpha", "dst": "ip:serial_interface", "rel": "specializes"},
+    {"src": "ip:uart_tx_rx", "dst": "ip:serial_interface", "rel": "specializes"},
     {"src": "ip:interrupt_ctrl", "dst": "ip:csr_map", "rel": "configured_by"},
     {"src": "ip:serial_interface", "dst": "ip:cdc_boundary", "rel": "crosses"},
     {"src": "ip:bus_interface", "dst": "ip:cdc_boundary", "rel": "crosses"}
