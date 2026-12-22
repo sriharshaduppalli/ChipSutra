@@ -30,6 +30,7 @@ DESIGN_KG_FILES: Dict[str, str] = {
     "interchiplet": "kg_interchiplet.json",
 }
 CROSS_CUTTING_KG_FILE = "kg_clock_reset_power.json"
+CROSS_LEVEL_KG_FILE = "kg_cross_level.json"
 LANGUAGE_KG_FILE = "sv_uvm_knowledge_graph.json"
 
 
@@ -79,6 +80,44 @@ def validate_kg(kg: Dict[str, Any]) -> Tuple[bool, List[str]]:
             errors.append(f"edge dst not found: {dst!r}")
         if not rel or not isinstance(rel, str):
             errors.append(f"edge missing rel: {e!r}")
+    return len(errors) == 0, errors
+
+
+def load_cross_level_links() -> List[Dict[str, Any]]:
+    """Return cross-level dependency links between design KGs and CRP overlay."""
+    data = load_kg_file(CROSS_LEVEL_KG_FILE)
+    return list(data.get("links") or [])
+
+
+def validate_cross_level_links(data: Dict[str, Any]) -> Tuple[bool, List[str]]:
+    """Validate cross-level dependency index entries and optional node refs."""
+    errors: List[str] = []
+    valid_src_levels = set(DESIGN_KG_FILES) | {"clock_reset_power"}
+    valid_dst_levels = valid_src_levels | {"all_functional", "power_gated_ip_subsystem"}
+    node_ids_by_level: Dict[str, set] = {}
+    for lvl, fname in DESIGN_KG_FILES.items():
+        node_ids_by_level[lvl] = {n["id"] for n in (load_kg_file(fname).get("nodes") or [])}
+    node_ids_by_level["clock_reset_power"] = {
+        n["id"] for n in (load_kg_file(CROSS_CUTTING_KG_FILE).get("nodes") or [])
+    }
+
+    for i, link in enumerate(data.get("links") or []):
+        sl = link.get("src_level")
+        dl = link.get("dst_level")
+        if sl not in valid_src_levels:
+            errors.append(f"link[{i}] invalid src_level: {sl!r}")
+        if dl not in valid_dst_levels:
+            errors.append(f"link[{i}] invalid dst_level: {dl!r}")
+        if not link.get("dependency"):
+            errors.append(f"link[{i}] missing dependency")
+        if not link.get("dst_scope"):
+            errors.append(f"link[{i}] missing dst_scope")
+        sn = link.get("src_node")
+        if sn and sl in node_ids_by_level and sn not in node_ids_by_level[sl]:
+            errors.append(f"link[{i}] src_node not found in {sl}: {sn!r}")
+        dn = link.get("dst_node")
+        if dn and dl in node_ids_by_level and dn not in node_ids_by_level[dl]:
+            errors.append(f"link[{i}] dst_node not found in {dl}: {dn!r}")
     return len(errors) == 0, errors
 
 

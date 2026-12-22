@@ -3,12 +3,15 @@ from pathlib import Path
 
 from kg_loader import (
     CROSS_CUTTING_KG_FILE,
+    CROSS_LEVEL_KG_FILE,
     DESIGN_KG_FILES,
     KG_DIR,
     LANGUAGE_KG_FILE,
     kg_gates_for_level,
+    load_cross_level_links,
     load_kg_file,
     load_level_kg,
+    validate_cross_level_links,
     validate_kg,
 )
 
@@ -51,3 +54,14 @@ def test_unknown_level_falls_back_to_block():
     bundle = load_level_kg("unknown_level")
     assert bundle["level"] == "block"
     assert bundle["primary"]["level"] == "block"
+
+
+def test_cross_level_links_valid_and_complete():
+    raw = load_kg_file(CROSS_LEVEL_KG_FILE)
+    ok, errs = validate_cross_level_links(raw)
+    assert ok, f"{CROSS_LEVEL_KG_FILE} invalid: {errs}"
+    links = load_cross_level_links()
+    assert len(links) == 10
+    assert {l["src_level"] for l in links} == set(DESIGN_KG_FILES) | {"clock_reset_power"}
+    assert LANGUAGE_KG_FILE not in {CROSS_LEVEL_KG_FILE}
+
