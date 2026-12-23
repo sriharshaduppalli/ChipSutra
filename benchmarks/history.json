@@ -34,7 +34,7 @@
       "id": "v5032_o0",
       "label": "5.032 + -O0 (PR #89)",
       "date": "2026-12-22",
-      "note": "Post-PR #89 fast compile (-O0); RAG-trim spec2rtl fix merged in PR #91 (not yet re-benchmarked live)",
+      "note": "Post-PR #89 fast compile (-O0); RAG-trim spec2rtl fix merged in PR #91",
       "secs": {
         "spec2tb_fifo": 1.8,
         "spec2tb_ctr": 1.4,
@@ -42,6 +42,20 @@
         "rtl2tb_sat": 123.2,
         "spec2rtl_ctr": 202.8,
         "spec2rtl_sat": 437.4
+      }
+    },
+    {
+      "id": "v5032_pr92",
+      "label": "v1.10 / PR #92-94",
+      "date": "2026-12-23",
+      "note": "Live Cloud Run after PR #91/#92/#94 (1,075 RAG chunks, Spec-KG, blocking WIDTHTRUNC, honest downgrade). Uncontended spec2rtl_ctr=159.3s (0 repairs), spec2rtl_sat=284.1s.",
+      "secs": {
+        "spec2tb_fifo": 2.0,
+        "spec2tb_ctr": 1.5,
+        "rtl2tb_fifo": 71.0,
+        "rtl2tb_sat": 170.0,
+        "spec2rtl_ctr": 159.3,
+        "spec2rtl_sat": 284.1
       }
     }
   ],
@@ -55,6 +69,6 @@
     {"name": "spec2rtl_counter", "score": 75, "status": "partial", "detail": "draft, parse+contract+lint+rules pass (Yosys N/A)"},
     {"name": "rtl2tb_custom_sat_add", "score": 50, "status": "partial", "detail": "unproven, sim pass, X-check only, no mutation"},
     {"name": "spec2rtl_sat_add", "score": 50, "status": "fail", "detail": "failing (MULTIDRIVEN), parse+contract pass (2 rounds)"},
-    {"name": "rtl2tb_i2c_slave", "score": 25, "status": "fail", "detail": "sim fail on Cloud Run (PR #90 fixed false golden claim)"}
+    {"name": "rtl2tb_i2c_slave", "score": 25, "status": "fail", "detail": "sim fail on Cloud Run, honestly downgraded golden->unproven (PR #90 verified live)"}
   ]
 }

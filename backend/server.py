@@ -2043,15 +2043,12 @@ async def generate_stream(
     elif inp.module in ("assertions", "covergroups", "checkers"):
         _rag_k, _rag_chars = 2, 2800
     elif inp.module in ("rtl", "spec2rtl"):
-        # Measured on CPU: bloated RAG pushed spec2rtl prompt-eval (TTFT) to 108–126s
-        # vs 23–32s decode. Keep 1 concise chunk; Spec-KG + ports/reset/lint gates enforce correctness.
-        _rag_k, _rag_chars = 1, 900
+        # Rule 8 (no clock on comb, single driver, (W+1)-bit math, 1'b0/1'b1) is now
+        # baked into Modelfile.3b v1.10.0; keep RAG to 1 compact chunk to cut CPU TTFT.
+        _rag_k, _rag_chars = 1, 450
         system_msg += (
-            "\n\nRTL arithmetic & driver rules (avoid Verilator errors/warnings):\n"
-            "- For overflow/saturation on N-bit unsigned inputs, compute in (N+1) bits "
-            "(e.g. logic [8:0] sum = {1'b0, a} + {1'b0, b}; assign sat = sum[8]; assign y = sum[8] ? 8'hFF : sum[7:0];).\n"
-            "- Drive each output/variable from exactly one always_comb, always_ff, or assign (never multiple blocks).\n"
-            "- Match 1-bit outputs with 1'b0/1'b1 (never 8'hFF)."
+            "\n\nRTL rules: (W+1)-bit math before overflow/sat; one always_comb/always_ff/assign per output; "
+            "1-bit outputs use 1'b0/1'b1."
         )
     else:
         _rag_k, _rag_chars = 3, 3200

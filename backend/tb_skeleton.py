@@ -2111,27 +2111,34 @@ def render_class_sv_tb(
         ]
         predict_call = "      predict();"
         if o0:
-            ot = sv_type(outs[0].get("width", ""), outs[0])
+            check_args = ", ".join(f"{sv_type(p.get('width', ''), p)} {p['name']}" for p in outs)
+            non_x_expr = " && ".join(f"!$isunknown({p['name']})" for p in outs)
+            call_args = ", ".join(f"p.{p['name']}" for p in outs)
+            out_names = "/".join(p["name"] for p in outs)
             check_fn = [
-                f"  function bit check({ot} {o0});",
-                f"    return (!$isunknown({o0}));",
+                f"  function bit check({check_args});",
+                f"    return ({non_x_expr});",
                 "  endfunction",
             ]
             check_call = (
-                f"      if (!check(p.{o0})) begin\n"
-                f'        $error("[%0t] X on {o0}", $time);\n'
+                f"      if (!check({call_args})) begin\n"
+                f'        $error("[%0t] X on {out_names}", $time);\n'
                 "        errors++;\n"
                 "      end"
             )
             # unproven: no model says what the reset value is, so observe it;
             # only an X after reset is a finding.
-            post_reset_check = (
-                f'    $display("[%0t] post-reset {o0} = %0h (unproven bench: observed, not asserted)", $time, vif.{o0});\n'
-                f"    if ($isunknown(vif.{o0})) begin\n"
-                f'      $error("post-reset {o0} is X");\n'
-                "      env.sb.errors++;\n"
-                "    end"
-            )
+            post_reset_lines = []
+            for p in outs:
+                pn = p["name"]
+                post_reset_lines.append(
+                    f'    $display("[%0t] post-reset {pn} = %0h (unproven bench: observed, not asserted)", $time, vif.{pn});\n'
+                    f"    if ($isunknown(vif.{pn})) begin\n"
+                    f'      $error("post-reset {pn} is X");\n'
+                    "      env.sb.errors++;\n"
+                    "    end"
+                )
+            post_reset_check = "\n".join(post_reset_lines)
         else:
             check_fn = [
                 "  function bit check();",

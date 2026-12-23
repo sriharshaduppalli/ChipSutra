@@ -54,6 +54,6 @@
 <rect x="210" y="336" width="273.0" height="18" rx="3" fill="#f85149"><title>spec2rtl_sat_add: 50% — failing (MULTIDRIVEN), parse+contract pass (2 rounds)</title></rect>
 <text class="val" x="491.0" y="349">50%</text>
 <text class="label" x="198" y="380" text-anchor="end">rtl2tb_i2c_slave</text>
-<rect x="210" y="368" width="136.5" height="18" rx="3" fill="#f85149"><title>rtl2tb_i2c_slave: 25% — sim fail on Cloud Run (PR #90 fixed false golden claim)</title></rect>
+<rect x="210" y="368" width="136.5" height="18" rx="3" fill="#f85149"><title>rtl2tb_i2c_slave: 25% — sim fail on Cloud Run, honestly downgraded golden-&gt;unproven (PR #90 verified live)</title></rect>
 <text class="val" x="354.5" y="381">25%</text>
 </svg>
