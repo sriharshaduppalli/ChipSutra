@@ -23,7 +23,7 @@ ARG USE_OSS_CAD_SUITE
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3 python3-pip python3-venv python3-click perl \
-    build-essential git curl ca-certificates \
+    build-essential git curl ca-certificates z3 \
     && rm -rf /var/lib/apt/lists/*
 
 # Verilator 5.032 (matches CI/local; Debian bookworm apt ships 5.006 which rejects modern SV).
