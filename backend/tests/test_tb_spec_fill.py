@@ -8,7 +8,9 @@ import pytest
 
 from tb_spec_fill import (
     build_spec_fill_prompt,
+    detect_spec_invariants,
     parse_spec_fill,
+    render_spec_invariant_sva,
     spec_checker_claim,
 )
 from tb_model_fill import ScoreboardFillError
@@ -226,3 +228,70 @@ def test_comment_only_predict_is_refused():
     # both mean the reply cannot check anything. Assert refusal, not wording.
     msg = str(exc.value)
     assert "expected" in msg
+
+
+# ---------------- deterministic invariant templates ----------------
+def test_detect_onehot_fsm_traffic_light_and_sva():
+    fsm = {
+        "name": "traffic_light_fsm",
+        "ports": [
+            {"name": "clk", "direction": "input", "width": ""},
+            {"name": "rst_n", "direction": "input", "width": ""},
+            {"name": "red", "direction": "output", "width": ""},
+            {"name": "yellow", "direction": "output", "width": ""},
+            {"name": "green", "direction": "output", "width": ""},
+        ],
+    }
+    reqs = [{"id": "REQ-1", "kind": "safety", "text": "Only one light may be active at a time."}]
+    invs = detect_spec_invariants(fsm, reqs)
+    assert len(invs) == 1
+    assert invs[0]["kind"] == "onehot"
+    assert invs[0]["expr"] == "$onehot({red, yellow, green})"
+
+    sva = render_spec_invariant_sva(fsm, reqs)
+    assert len(sva) == 1
+    assert "disable iff (!rst_n)" in sva[0]
+    assert "$onehot({red, yellow, green})" in sva[0]
+
+    prompt = build_spec_fill_prompt(module=fsm, requirements=reqs)
+    assert "$onehot({red, yellow, green})" in prompt
+
+
+def test_detect_crc8_stream_and_sva():
+    crc = {
+        "name": "crc8_stream",
+        "ports": [
+            {"name": "clk", "direction": "input", "width": ""},
+            {"name": "rst_n", "direction": "input", "width": ""},
+            {"name": "data_in", "direction": "input", "width": "[7:0]"},
+            {"name": "data_valid", "direction": "input", "width": ""},
+            {"name": "crc_out", "direction": "output", "width": "[7:0]"},
+            {"name": "crc_valid", "direction": "output", "width": ""},
+        ],
+    }
+    reqs = [{"id": "REQ-1", "kind": "functional", "text": "Compute CRC-8 with poly 0x07."}]
+    invs = detect_spec_invariants(crc, reqs)
+    assert len(invs) == 1
+    assert invs[0]["kind"] == "crc8"
+    assert invs[0]["poly"] == "0x07"
+    assert invs[0]["data_signal"] == "crc_out"
+    assert invs[0]["valid_signal"] == "crc_valid"
+
+    sva = render_spec_invariant_sva(crc, reqs)
+    assert len(sva) == 1
+    assert "crc_valid |-> !$isunknown(crc_out)" in sva[0]
+
+    prompt = build_spec_fill_prompt(module=crc, requirements=reqs)
+    assert "CRC8 (poly 0x07)" in prompt
+
+
+def test_combinational_module_emits_no_clocked_sva():
+    comb = {
+        "name": "crc8_comb",
+        "ports": [
+            {"name": "data_in", "direction": "input", "width": "[7:0]"},
+            {"name": "crc_out", "direction": "output", "width": "[7:0]"},
+        ],
+    }
+    reqs = [{"id": "REQ-1", "kind": "functional", "text": "Combinational CRC-8."}]
+    assert render_spec_invariant_sva(comb, reqs) == []

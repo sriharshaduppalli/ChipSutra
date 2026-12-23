@@ -95,6 +95,19 @@ from tb_model_fill import (
 SPEC_FILL_NUM_PREDICT = 420
 
 
+def _invariant_hint_block(invariants: List[Dict[str, Any]]) -> str:
+    if not invariants:
+        return ""
+    notes: List[str] = []
+    for inv in invariants:
+        if inv["kind"] == "onehot":
+            notes.append(f"- Output mutual exclusion: check `{inv['expr']}`.")
+        elif inv["kind"].startswith("crc"):
+            poly = f" (poly {inv['poly']})" if inv.get("poly") else ""
+            notes.append(f"- {inv['kind'].upper()}{poly}: compute exact shift/XOR CRC; do not leave output unchecked.")
+    return ("\n\nDetected spec invariants:\n" + "\n".join(notes)) if notes else ""
+
+
 def build_spec_fill_prompt(
     *,
     module: dict,
@@ -138,6 +151,7 @@ def build_spec_fill_prompt(
         f"Ports:\n{_ports_brief(ports)}\n\n"
         "REQUIREMENTS (the only source of truth — implement the checker from these):\n"
         + ("\n".join(req_lines) if req_lines else "  (no numbered requirements found)")
+        + _invariant_hint_block(detect_spec_invariants(module, requirements))
         + "\n\nWrite ONLY two SystemVerilog functions for a scoreboard class.\n"
         "The checker must encode what the REQUIREMENTS say, not a guess at the DUT.\n"
         "Reference each requirement you check as `// REQ-n` inside the body.\n\n"
@@ -318,3 +332,92 @@ def spec_checker_claim(result: Dict[str, Any]) -> Dict[str, Any]:
     if (result.get("requirements_unmapped") or []):
         note += f" Unmapped (not verified): {', '.join(result['requirements_unmapped'])}."
     return {"label": label, "checker_source": "spec_derived", "note": note}
+
+
+# ---------------- deterministic spec invariant templates ----------------
+_ONEHOT_RE = re.compile(r"\b(?:one[- ]?hot|mutually\s+exclusive|exactly\s+one\s+(?:of|output|light|state))\b", re.I)
+_TRAFFIC_LIGHTS = ("red", "yellow", "green")
+_CRC_RE = re.compile(r"\bcrc[-_ ]?(8|16|32)\b", re.I)
+_CRC_POLY_RE = re.compile(r"\b(?:poly(?:nomial)?\s*(?:=|:|is)?\s*)?(0x[0-9a-fA-F]+|\d+'h[0-9a-fA-F]+)\b", re.I)
+
+
+def detect_spec_invariants(module: Dict[str, Any], requirements: List[dict]) -> List[Dict[str, Any]]:
+    """Detect deterministic, checkable invariants from module ports & requirements.
+
+    Never invents signals: every referenced port must exist in ``module["ports"]``.
+    """
+    ports = [p for p in (module.get("ports") or []) if p.get("name")]
+    outs_1b = [
+        p["name"]
+        for p in ports
+        if (p.get("direction") or "").lower() == "output"
+        and (p.get("width") or "").strip() in ("", "1", "[0:0]")
+    ]
+    out_names_lc = {p["name"].lower(): p["name"] for p in ports if (p.get("direction") or "").lower() == "output"}
+    req_blob = "\n".join(str(r.get("text") or "") for r in (requirements or []))
+    invariants: List[Dict[str, Any]] = []
+
+    # 1) One-hot FSM / mutually exclusive 1-bit outputs
+    if _ONEHOT_RE.search(req_blob):
+        if len(outs_1b) >= 2:
+            invariants.append({"kind": "onehot", "signals": outs_1b, "expr": f"$onehot({{{', '.join(outs_1b)}}})"})
+    elif all(k in out_names_lc for k in _TRAFFIC_LIGHTS):
+        sigs = [out_names_lc[k] for k in _TRAFFIC_LIGHTS]
+        invariants.append({"kind": "onehot", "signals": sigs, "expr": f"$onehot({{{', '.join(sigs)}}})"})
+
+    # 2) CRC-8 / CRC-16 / CRC-32 stream invariants
+    crc_m = _CRC_RE.search(f"{module.get('name') or ''}\n{req_blob}")
+    if crc_m:
+        bits = int(crc_m.group(1))
+        crc_out = next((n for lc, n in out_names_lc.items() if "crc" in lc), None)
+        valid_out = next((n for lc, n in out_names_lc.items() if "valid" in lc), None)
+        poly_m = _CRC_POLY_RE.search(req_blob)
+        entry: Dict[str, Any] = {
+            "kind": f"crc{bits}",
+            "bits": bits,
+            "poly": poly_m.group(1) if poly_m else None,
+        }
+        if crc_out:
+            entry["data_signal"] = crc_out
+        if valid_out:
+            entry["valid_signal"] = valid_out
+        invariants.append(entry)
+
+    return invariants
+
+
+def render_spec_invariant_sva(module: Dict[str, Any], requirements: List[dict]) -> List[str]:
+    """Render concise Verilator-lintable SVA lines for detected spec invariants."""
+    ports = [p for p in (module.get("ports") or []) if p.get("name")]
+    clk = next(
+        (p["name"] for p in ports if (p.get("direction") or "").lower() == "input" and p["name"].lower() in {"clk", "clock", "aclk", "pclk", "hclk", "sclk"}),
+        None,
+    )
+    rst = next(
+        (p["name"] for p in ports if (p.get("direction") or "").lower() == "input" and p["name"].lower() in {"rst", "reset", "rst_n", "rstn", "reset_n"}),
+        None,
+    )
+    if not clk:
+        return []
+    dis = ""
+    if rst:
+        dis = f" disable iff (!{rst})" if rst.lower().endswith("n") else f" disable iff ({rst})"
+
+    lines: List[str] = []
+    for idx, inv in enumerate(detect_spec_invariants(module, requirements), 1):
+        if inv["kind"] == "onehot":
+            lines.append(
+                f"a_spec_onehot_{idx}: assert property (@(posedge {clk}){dis} {inv['expr']});"
+            )
+        elif inv["kind"].startswith("crc") and inv.get("data_signal"):
+            sig = inv["data_signal"]
+            if inv.get("valid_signal"):
+                vsig = inv["valid_signal"]
+                lines.append(
+                    f"a_spec_crc_known_{idx}: assert property (@(posedge {clk}){dis} {vsig} |-> !$isunknown({sig}));"
+                )
+            else:
+                lines.append(
+                    f"a_spec_crc_known_{idx}: assert property (@(posedge {clk}){dis} !$isunknown({sig}));"
+                )
+    return lines
