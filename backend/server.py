@@ -2326,6 +2326,11 @@ async def generate_stream(
         gen_doc["claim"] = claim_public
     await db.generations.insert_one(gen_doc)
 
+    async def _llm_stream(*args, **kwargs):
+        async with acquire_compute_slot("llm", user_id=user["id"]):
+            async for _d in llm_stream_chat(*args, **kwargs):
+                yield _d
+
     async def event_gen():
         _plan_learn = plan_to_learning(dv_plan)
         if design_analysis is not None:
@@ -2575,7 +2580,7 @@ async def generate_stream(
                         "model": resolved_model,
                     })
                     try:
-                        async for delta in llm_stream_chat(
+                        async for delta in _llm_stream(
                             provider=resolved_provider,
                             model=resolved_model,
                             system=(
@@ -2690,7 +2695,7 @@ async def generate_stream(
                 )
                 fill_chunks: List[str] = []
                 try:
-                    async for delta in llm_stream_chat(
+                    async for delta in _llm_stream(
                         provider=resolved_provider,
                         model=resolved_model,
                         system=(
@@ -2761,7 +2766,7 @@ async def generate_stream(
                 try:
                     _llm_t0 = time.perf_counter()
                     _llm_ttft_ms = None
-                    async for delta in llm_stream_chat(
+                    async for delta in _llm_stream(
                         provider=resolved_provider,
                         model=resolved_model,
                         system=system_msg,
@@ -3056,7 +3061,7 @@ async def generate_stream(
                 elif has_mod:
                     async def _rtl_repair(prompt_txt: str) -> str:
                         chunks: List[str] = []
-                        async for d in llm_stream_chat(
+                        async for d in _llm_stream(
                             provider=resolved_provider,
                             model=resolved_model,
                             system=system_msg,
@@ -3711,9 +3716,8 @@ async def generate_stream(
 
     async def _guarded_event_gen():
         try:
-            async with acquire_compute_slot("llm", user_id=user["id"]):
-                async for frame in event_gen():
-                    yield frame
+            async for frame in event_gen():
+                yield frame
         except ComputeBusyError as busy:
             await db.generations.update_one(
                 {"id": gen_id}, {"$set": {"status": "error", "error": _LLM_BUSY_MSG}}

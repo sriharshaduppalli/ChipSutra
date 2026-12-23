@@ -479,6 +479,13 @@ def verify_status_for_learning(result: Dict) -> Dict:
     }
     if "sim_pass" in result:
         out["sim_pass"] = result.get("sim_pass")
+        if result.get("sim_pass") is False:
+            sim_log = (result.get("sim_log") or "").strip()
+            if sim_log:
+                tail = "\n".join(line for line in sim_log.splitlines() if line.strip())[-1200:]
+                tail_lines = tail.splitlines()[-12:]
+                if tail_lines:
+                    out["sim_log_tail"] = "\n".join(tail_lines)
     if result.get("coverage_perturbed"):
         out["coverage_perturbed"] = True
         out["coverage_note"] = result.get("coverage_note")
