@@ -58,7 +58,7 @@ ChipSutra is designed to deliver **accurate, fast, low-cost** end-to-end verific
 
 ### Phase 2 — Speed, Accuracy & Low-Cost `spec2rtl` Repairs
 - [x] Surgical `BLKANDNBLK` / `MULTIDRIVEN` / `WIDTHTRUNC` / `LATCH` hints in `repair_prompt()` (`backend/rtlgen/loop.py`, PR #101) — 0 extra prefill tokens on attempt 1.
-- [ ] Early-exit in `refine_rtl()` when a repair round repeats the exact same blocking error signature with no score improvement (saves ~100–140 s per stuck CPU run).
+- [x] Early-exit in `refine_rtl()` when a repair round repeats the exact same blocking error signature with no score improvement (PR #103; saves ~100–140 s per stuck CPU run).
 - [ ] Retrieve top-1 verified fix snippet from `failfix_log.py` / `exemplar_memory.py` (~80 tokens max) only during repair rounds.
 - [ ] Add deterministic verified block RTL templates (`counter`, `sat_add`, `mux`, `shift_reg`, `sync_fifo`) behind strict `Contract` matching, verified through the same Verilator lint + sim + mutation gates.
 
