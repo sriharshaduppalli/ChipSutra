@@ -296,3 +296,72 @@ async def run_agentic_pipeline(
     res.verdict = _compute_verdict(res)
     await emit("verdict", "ok", f"Verdict={res.verdict} (tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})")
     return res
+
+
+def build_default_adapters() -> Dict[str, Any]:
+    """Return real OSS-EDA adapters for `run_agentic_pipeline(...)`.
+
+    - `spec2tb_fn`: strictly spec-only (renders from `Contract`, never sees RTL).
+    - `sim_fn`: Verilator `run` via `dv_verify.verify_testbench`.
+    - `debug_fn`: backward cone slice + deterministic single-line repair via `debug_agent.repair_design`.
+    - `mutate_fn`: parallel Verilator mutation testing via `dv_mutation.mutation_test`.
+    """
+    from dv_mutation import mutation_test
+    from dv_verify import verify_testbench
+    from tb_skeleton import render_class_sv_tb
+
+    async def _spec2tb(spec_txt: str, spec: Contract, invariants: List[Dict[str, Any]]) -> str:
+        mod = _contract_to_module(spec)
+        return render_class_sv_tb(mod, cycles=16, seed=1)
+
+    async def _sim(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:
+        v = await asyncio.to_thread(
+            verify_testbench,
+            [(f"{top}.sv", rtl)],
+            tb_sv,
+            tb_name=f"{top}_tb.sv",
+            mode="run",
+        )
+        return {
+            "ok": bool(v.get("ok")),
+            "sim_pass": bool(v.get("ok")) if not v.get("skipped") else None,
+            "skipped": bool(v.get("skipped")),
+            "reason": v.get("reason"),
+            "errors": (v.get("errors") or [])[:8],
+            "sim_log": (v.get("sim_log") or "")[-1200:],
+        }
+
+    async def _debug(rtl: str, tb_sv: str, top: str, sim_res: Dict[str, Any]) -> Dict[str, Any]:
+        from debug_agent import repair_design
+
+        dbg = await repair_design(
+            [(f"{top}.sv", rtl)],
+            tb_sv,
+            top=top,
+            tb_name=f"{top}_tb.sv",
+        )
+        patched_rtl = ""
+        if dbg.get("patched") and dbg.get("rtl_sources"):
+            patched_rtl = dbg["rtl_sources"][0][1]
+        return {
+            "patched": bool(dbg.get("patched")),
+            "rtl": patched_rtl,
+            "strategy": dbg.get("strategy"),
+            "reason": dbg.get("reason"),
+        }
+
+    async def _mutate(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:
+        return await asyncio.to_thread(
+            mutation_test,
+            rtl,
+            tb_sv,
+            rtl_name=f"{top}.sv",
+            tb_name=f"{top}_tb.sv",
+        )
+
+    return {
+        "spec2tb_fn": _spec2tb,
+        "sim_fn": _sim,
+        "debug_fn": _debug,
+        "mutate_fn": _mutate,
+    }

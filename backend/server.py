@@ -9023,11 +9023,15 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
 
         async def _run():
             try:
+                from agent_orchestrator import build_default_adapters
+
+                adapters = build_default_adapters()
                 async with acquire_compute_slot("eda", user_id=user["id"]):
                     res = await run_agentic_pipeline(
                         inp.spec_text,
                         budget=budget,
                         on_event=_on_event,
+                        **adapters,
                     )
                 await q.put(_sse({
                     "type": "done",
