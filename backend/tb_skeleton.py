@@ -2503,6 +2503,8 @@ def render_class_sv_tb(
                 "    repeat (4) @(posedge vif.clk);\n"
             )
         after_run = "".join(parts)
+    if not after_run and rst and (counter or serial_shifter):
+        after_run = f"    env.drv.reset();\n{post_reset_check}\n"
 
     # Model-filled scoreboard: the LLM's only irreplaceable contribution is the
     # checking logic. Everything structural stays emitted. Applied only for the
@@ -2671,7 +2673,7 @@ class {test_cls};
     env.drv.reset();
 {post_reset_check}
     env.run(n);
-{after_run}{f'    env.drv.reset();\n{post_reset_check}\n' if (rst and (counter or serial_shifter)) else ''}    env.report();
+{after_run}    env.report();
   endtask
 endclass
 
