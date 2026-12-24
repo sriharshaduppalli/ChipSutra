@@ -101,3 +101,27 @@ def test_parallel_mutation_preserves_order_and_counts(monkeypatch):
     names = [m["mutant"] for m in r["mutants"]]
     assert names == [nm for nm, _ in generate_mutants(rtl)[:6]]
     assert all(m["status"] == "killed" for m in r["mutants"])
+
+
+def test_mutation_kills_uart_baud_period_shift(monkeypatch):
+    rtl = "module u(input clk); always @(posedge clk) if (a == b) c <= c + 1; endmodule"
+    tb = "module tb; endmodule"
+    logs = [
+        {"ok": True, "sim_log": "[10] mon: bit period measured from the start bit: 4 clocks\n"},
+        {"ok": True, "sim_log": "[10] mon: bit period measured from the start bit: 1 clocks\n"},
+        {"ok": True, "sim_log": "[10] mon: bit period measured from the start bit: 4 clocks\n"},
+    ]
+    idx = {"i": 0}
+
+    def fake_verify(sources, tb_sv, **kwargs):
+        out = logs[min(idx["i"], len(logs) - 1)]
+        idx["i"] += 1
+        return out
+
+    monkeypatch.setattr("dv_mutation.verify_testbench", fake_verify)
+    monkeypatch.setattr("dv_mutation.verilator_bin", lambda: "verilator")
+    r = mutation_test(rtl, tb, max_mutants=2, workers=1)
+    assert r["baseline_pass"] is True
+    assert r["mutants"][0]["status"] == "killed"
+    assert r["mutants"][0]["detail"] == "bit_period_changed: 4 -> 1"
+    assert r["mutants"][1]["status"] == "survived"

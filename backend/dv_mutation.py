@@ -183,22 +183,42 @@ def mutation_worker_count(n_jobs: int, requested: Optional[int] = None) -> int:
     return max(1, min(cap, n_jobs))
 
 
-def _classify_mutant_run(mname: str, r: Dict) -> Dict:
+_BIT_PERIOD_RE = re.compile(r"bit period measured from the start bit:\s*(\d+)\s*clocks", re.I)
+
+
+def _measured_bit_period(sim_log: str) -> Optional[int]:
+    m = _BIT_PERIOD_RE.search(sim_log or "")
+    return int(m.group(1)) if m else None
+
+
+def _classify_mutant_run(mname: str, r: Dict, *, base_period: Optional[int] = None) -> Dict:
     """Killed = TB failed the buggy DUT. Build errors are invalid mutants.
 
     A toolchain outage says nothing about the mutant, so it is neither a kill
-    nor a survivor and is left out of the denominator.
+    nor a survivor and is left out of the denominator. For self-calibrating
+    UART benches whose monitor measures the bit period from the first frame,
+    a changed bit period vs. baseline is also caught as a kill so baud-divider
+    mutants (e.g. ``eq_to_neq``) cannot hide behind recalibration.
     """
     if is_toolchain_failure(r):
         return {"mutant": mname, "status": "tool_error"}
     if r.get("reason") == "verilator_failed":
         return {"mutant": mname, "status": "invalid_mutant"}
     is_killed = not r.get("ok")
-    return {
+    detail = ""
+    if not is_killed and base_period is not None:
+        mut_period = _measured_bit_period(r.get("sim_log") or "")
+        if mut_period is not None and mut_period != base_period:
+            is_killed = True
+            detail = f"bit_period_changed: {base_period} -> {mut_period}"
+    out = {
         "mutant": mname,
         "status": "killed" if is_killed else "survived",
         "sim_log_tail": ("" if is_killed else (r.get("sim_log") or "")[-200:]),
     }
+    if detail:
+        out["detail"] = detail
+    return out
 
 
 def first_killing_mutant(rtl: str, tb_sv: str, rtl_name: str, tb_name: str, timeout_s: float = 90.0) -> Dict:
@@ -224,9 +244,10 @@ def _run_one_mutant(
     rtl_name: str,
     tb_sv: str,
     tb_name: str,
+    base_period: Optional[int] = None,
 ) -> Dict:
     r = verify_testbench([(rtl_name, mutated)], tb_sv, tb_name=tb_name, mode="run")
-    return _classify_mutant_run(mname, r)
+    return _classify_mutant_run(mname, r, base_period=base_period)
 
 
 def mutation_test(
@@ -274,17 +295,18 @@ def mutation_test(
             "workers": 1,
         }
 
+    base_period = _measured_bit_period(base.get("sim_log") or "")
     jobs = generate_mutants(rtl)[:max_mutants]
     n_workers = mutation_worker_count(len(jobs), workers)
     if n_workers <= 1:
         results = [
-            _run_one_mutant(mname, mutated, rtl_name, tb_sv, tb_name)
+            _run_one_mutant(mname, mutated, rtl_name, tb_sv, tb_name, base_period=base_period)
             for mname, mutated in jobs
         ]
     else:
         with ThreadPoolExecutor(max_workers=n_workers) as pool:
             futs = [
-                pool.submit(_run_one_mutant, mname, mutated, rtl_name, tb_sv, tb_name)
+                pool.submit(_run_one_mutant, mname, mutated, rtl_name, tb_sv, tb_name, base_period)
                 for mname, mutated in jobs
             ]
             results = [f.result() for f in futs]
