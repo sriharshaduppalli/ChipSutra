@@ -270,3 +270,42 @@ def test_refine_stops_on_model_error_cancel_and_missing_tools():
 def test_repair_rounds_env(monkeypatch, raw, want):
     monkeypatch.setenv("CHIPSUTRA_SPEC2RTL_REPAIRS", raw)
     assert spec2rtl_repair_rounds() == want
+
+
+def test_repair_prompt_emits_targeted_hints():
+    p_seq = repair_prompt("module c; endmodule", {
+        "top": "c",
+        "issues": ["%Error-BLKANDNBLK: counter_en.sv:5:22: 'count'"],
+    })
+    assert "ONE always_ff block only using <=" in p_seq
+
+    p_w = repair_prompt("module s; endmodule", {
+        "top": "s",
+        "issues": ["%Warning-WIDTHTRUNC: sat_add.sv:14:12: expects 1 bits"],
+    })
+    assert "1'b0/1'b1" in p_w
+
+    p_clean = repair_prompt("module x; endmodule", {"top": "x", "issues": ["syntax error"]})
+    assert "Fix strategy:" not in p_clean
+
+
+def test_refine_early_exits_on_repeated_blocking_error_signature():
+    calls = {"n": 0}
+
+    def stagnant_check(rtl, spec):
+        return {
+            "ok": False,
+            "label": "failing",
+            "top": "c",
+            "gates": [{"id": "lint", "blocking": True, "status": "fail", "detail": "blk"}],
+            "issues": ["%Error-BLKANDNBLK: c.sv:5:22: 'count'"],
+        }
+
+    async def complete(prompt):
+        calls["n"] += 1
+        return "module c; endmodule"
+
+    evs = _run(refine_rtl("module c; endmodule", spec=None, complete=complete, max_rounds=4, check=stagnant_check))
+    assert calls["n"] == 1
+    assert evs[-1]["rounds"] == 1
+    assert any(e.get("early_exit") is True for e in evs)
