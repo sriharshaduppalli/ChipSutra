@@ -182,3 +182,32 @@ def test_closure_status_reports_delta_and_closed_holes():
 
     flat = closure_status(before, before)
     assert flat["delta"] == 0.0 and flat["improved"] is False
+
+
+def test_compact_regression_preserves_full_coverage_and_prunes_redundant():
+    from coverage_loop import compact_regression
+
+    hits = {
+        "seed_1": ["bin_a", "bin_b"],
+        "seed_2": ["bin_b", "bin_c"],
+        "seed_3": ["bin_a", "bin_b", "bin_c"],
+        "seed_4": ["bin_a"],
+    }
+    res = compact_regression(hits)
+    assert res["selected"] == ["seed_3"]
+    assert res["kept_tests"] == 1
+    assert res["total_tests"] == 4
+    assert res["covered_targets"] == 3
+    assert res["total_targets"] == 3
+    assert res["reduction_pct"] == 75.0
+    assert res["dropped"] == ["seed_1", "seed_2", "seed_4"]
+
+    costed = compact_regression(
+        {"slow_all": ["a", "b"], "fast_a": ["a"], "fast_b": ["b"]},
+        test_costs={"slow_all": 10.0, "fast_a": 1.0, "fast_b": 1.0},
+    )
+    assert set(costed["selected"]) == {"fast_a", "fast_b"}
+    assert costed["covered_targets"] == 2
+
+    empty = compact_regression({})
+    assert empty["selected"] == [] and empty["reduction_pct"] == 0.0

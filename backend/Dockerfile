@@ -35,7 +35,9 @@ RUN if [ "$USE_OSS_CAD_SUITE" = "1" ]; then \
       curl -L --fail -o /tmp/oss-cad-suite.tgz "$OSS_CAD_SUITE_URL" && \
       tar -xzf /tmp/oss-cad-suite.tgz -C /opt && \
       rm /tmp/oss-cad-suite.tgz && \
-      ln -sf /opt/oss-cad-suite/bin/* /usr/local/bin/ || true; \
+      for tool in yosys yosys-abc yosys-smtbmc sby eqy z3 bitwuzla; do \
+        [ -x "/opt/oss-cad-suite/bin/$tool" ] && ln -sf "/opt/oss-cad-suite/bin/$tool" "/usr/local/bin/$tool" || true; \
+      done; \
     else \
       apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends yosys z3 && \
       git clone --depth 1 https://github.com/YosysHQ/sby.git /tmp/sby && \

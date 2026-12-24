@@ -1,0 +1,380 @@
+"""Bounded, end-to-end Agentic AI orchestrator for ChipSutra.
+
+Chains the full verification lifecycle in one deterministic Python state machine:
+  parse_spec -> spec2rtl -> independent spec2tb -> simulate -> [debug] -> mutate -> formal -> verdict
+
+Core invariants (non-negotiable):
+- The LLM proposes; real EDA tools decide; honesty gates enforce the verdict.
+- Zero multi-agent LLM chatter: deterministic Python routes every transition.
+- Strict oracle isolation: `spec2tb_fn` NEVER receives the generated RTL source.
+- Hard budgets (`max_steps`, `max_llm_calls`, `max_wall_s`) bound cost and latency.
+- `is_tool_of_record` is always ``False`` for OSS EDA runs.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+
+from dv.contract import contract_from_spec
+from dv.contract.schema import Contract
+from rtlgen import check_rtl, match_block_rtl_template, refine_rtl, rtl_summary
+from spec_kg import build_spec_kg, spec_kg_summary
+from tb_spec_fill import detect_spec_invariants, render_spec_invariant_sva
+
+Spec2RtlFn = Callable[[str, Contract], Awaitable[str]]
+Spec2TbFn = Callable[[str, Contract, List[Dict[str, Any]]], Awaitable[str]]
+SimFn = Callable[[str, str, str], Awaitable[Dict[str, Any]]]
+DebugFn = Callable[[str, str, str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
+MutateFn = Callable[[str, str, str], Awaitable[Dict[str, Any]]]
+FormalFn = Callable[[str, List[str], str], Awaitable[Dict[str, Any]]]
+
+
+@dataclass
+class AgentBudget:
+    max_steps: int = 8
+    max_llm_calls: int = 3
+    max_repair_rounds: int = 2
+    max_wall_s: float = 300.0
+
+
+@dataclass
+class AgentResult:
+    verdict: str
+    is_tool_of_record: bool = False
+    oracle_isolated: bool = True
+    rtl: str = ""
+    tb_sv: str = ""
+    rtl_engine: str = ""
+    rtl_template: Optional[str] = None
+    rtl_summary: Dict[str, Any] = field(default_factory=dict)
+    spec_kg: Dict[str, Any] = field(default_factory=dict)
+    invariants: List[Dict[str, Any]] = field(default_factory=list)
+    invariant_sva: List[str] = field(default_factory=list)
+    sim: Dict[str, Any] = field(default_factory=dict)
+    debug: Optional[Dict[str, Any]] = None
+    mutation: Optional[Dict[str, Any]] = None
+    formal: Optional[Dict[str, Any]] = None
+    llm_calls: int = 0
+    steps: int = 0
+    timings_ms: Dict[str, float] = field(default_factory=dict)
+    events: List[Dict[str, Any]] = field(default_factory=list)
+    stopped_reason: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "is_tool_of_record": self.is_tool_of_record,
+            "oracle_isolated": self.oracle_isolated,
+            "rtl_engine": self.rtl_engine,
+            "rtl_template": self.rtl_template,
+            "rtl_summary": self.rtl_summary,
+            "spec_kg": self.spec_kg,
+            "invariants": self.invariants,
+            "invariant_sva": self.invariant_sva,
+            "sim": self.sim,
+            "debug": self.debug,
+            "mutation": self.mutation,
+            "formal": self.formal,
+            "llm_calls": self.llm_calls,
+            "steps": self.steps,
+            "timings_ms": self.timings_ms,
+            "stopped_reason": self.stopped_reason,
+            "events": self.events,
+        }
+
+
+def _contract_to_module(c: Contract) -> Dict[str, Any]:
+    return {
+        "name": c.design.name or "dut",
+        "ports": [
+            {
+                "name": p.name,
+                "direction": p.direction,
+                "width": p.width or (f"[{p.bits - 1}:0]" if isinstance(p.bits, int) and p.bits > 1 else ""),
+            }
+            for p in c.ports
+        ],
+    }
+
+
+def _contract_to_reqs(c: Contract) -> List[Dict[str, Any]]:
+    return [{"id": r.id, "kind": r.kind, "text": r.text} for r in c.requirements]
+
+
+def _default_check(rtl: str, spec: Optional[Contract]) -> Dict[str, Any]:
+    return check_rtl(rtl, spec)
+
+
+def _over_budget(t0: float, steps: int, budget: AgentBudget) -> Optional[str]:
+    if steps >= budget.max_steps:
+        return "max_steps"
+    if (time.perf_counter() - t0) >= budget.max_wall_s:
+        return "max_wall_s"
+    return None
+
+
+def _compute_verdict(res: AgentResult) -> str:
+    """Honest, tool-earned verdict — never upgraded by an LLM."""
+    rtl_ok = res.rtl_summary.get("label") == "draft"
+    sim_pass = res.sim.get("sim_pass")
+    if not rtl_ok and res.rtl_summary.get("label") == "failing":
+        return "failing"
+    if sim_pass is False:
+        return "failing"
+    if sim_pass is True:
+        mut = res.mutation or {}
+        if mut.get("killed", 0) and mut.get("kill_rate", 0) > 0:
+            return "verified_oss"
+        return "sim_pass_unproven"
+    if rtl_ok:
+        return "draft"
+    return "unproven"
+
+
+async def run_agentic_pipeline(
+    spec_text: str,
+    *,
+    budget: Optional[AgentBudget] = None,
+    contract: Optional[Contract] = None,
+    rtl_llm_fn: Optional[Spec2RtlFn] = None,
+    rtl_check_fn: Optional[Callable[[str, Optional[Contract]], Dict[str, Any]]] = None,
+    spec2tb_fn: Optional[Spec2TbFn] = None,
+    sim_fn: Optional[SimFn] = None,
+    debug_fn: Optional[DebugFn] = None,
+    mutate_fn: Optional[MutateFn] = None,
+    formal_fn: Optional[FormalFn] = None,
+    on_event: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
+) -> AgentResult:
+    """Execute the chained, bounded, tool-verified ChipSutra agentic flow."""
+    cfg = budget or AgentBudget()
+    res = AgentResult(verdict="unproven")
+    t0 = time.perf_counter()
+    check_fn = rtl_check_fn or _default_check
+
+    async def emit(stage: str, status: str, message: str, **extra: Any) -> None:
+        ev = {"stage": stage, "status": status, "message": message, **extra}
+        res.events.append(ev)
+        if on_event is not None:
+            await on_event(ev)
+
+    def mark(stage: str, start: float) -> None:
+        res.timings_ms[stage] = round((time.perf_counter() - start) * 1000, 2)
+
+    # 1) parse_spec -> Contract + Spec-KG
+    s_t0 = time.perf_counter()
+    res.steps += 1
+    spec = contract or contract_from_spec(spec_text)
+    top = spec.design.name or "dut"
+    mod_dict = _contract_to_module(spec)
+    reqs = _contract_to_reqs(spec)
+    spec_ir_dict = {
+        "ports": mod_dict["ports"],
+        "requirements": reqs,
+        "clocks": [cl.name for cl in spec.clocks],
+        "resets": [r.name for r in spec.resets],
+    }
+    kg = build_spec_kg(spec_ir_dict, spec_text, module_name=top)
+    res.spec_kg = spec_kg_summary(kg)
+    res.invariants = detect_spec_invariants(mod_dict, reqs)
+    res.invariant_sva = render_spec_invariant_sva(mod_dict, reqs)
+    mark("parse_spec", s_t0)
+    await emit("parse_spec", "ok", f"Parsed `{top}` ({len(spec.ports)} ports, {len(res.invariants)} invariant(s))")
+
+    # 2) spec2rtl -> deterministic template (0 tokens) or bounded LLM + refine_rtl
+    stop = _over_budget(t0, res.steps, cfg)
+    if stop:
+        res.stopped_reason = stop
+        res.verdict = _compute_verdict(res)
+        return res
+
+    s_t0 = time.perf_counter()
+    res.steps += 1
+    tpl = match_block_rtl_template(spec)
+    if tpl is not None:
+        res.rtl = tpl["rtl"]
+        res.rtl_engine = "template"
+        res.rtl_template = tpl["template"]
+        rtl_check = await asyncio.to_thread(check_fn, res.rtl, spec)
+        res.rtl_summary = rtl_summary(rtl_check, rounds=0, header_restored=False)
+        await emit("spec2rtl", "ok", f"Deterministic block template `{tpl['template']}` (0 LLM tokens)", label=res.rtl_summary.get("label"))
+    elif rtl_llm_fn is not None and res.llm_calls < cfg.max_llm_calls:
+        res.llm_calls += 1
+        draft = await rtl_llm_fn(spec_text, spec)
+
+        async def _complete_repair(prompt_txt: str) -> str:
+            if res.llm_calls >= cfg.max_llm_calls:
+                raise RuntimeError("max_llm_calls")
+            res.llm_calls += 1
+            return await rtl_llm_fn(prompt_txt, spec)
+
+        refined = None
+        async for ev in refine_rtl(
+            draft,
+            spec=spec,
+            complete=_complete_repair,
+            max_rounds=cfg.max_repair_rounds,
+            check=check_fn,
+        ):
+            if ev["type"] == "round":
+                await emit(
+                    "spec2rtl",
+                    "round",
+                    f"RTL attempt {ev['round'] + 1}: {ev['label']}",
+                    round=ev["round"],
+                    early_exit=bool(ev.get("early_exit")),
+                )
+            elif ev["type"] == "result":
+                refined = ev
+        if refined is not None:
+            res.rtl = refined["rtl"]
+            res.rtl_engine = "llm_repaired" if refined["rounds"] else "llm"
+            res.rtl_summary = rtl_summary(
+                refined["result"],
+                rounds=refined["rounds"],
+                header_restored=refined["header_restored"],
+            )
+    else:
+        res.stopped_reason = "no_rtl_provider"
+        await emit("spec2rtl", "skipped", "No deterministic template matched and no LLM provider configured")
+    mark("spec2rtl", s_t0)
+
+    # 3) Independent spec2tb (NEVER passes res.rtl -> preserves oracle independence)
+    if spec2tb_fn is not None and not _over_budget(t0, res.steps, cfg):
+        s_t0 = time.perf_counter()
+        res.steps += 1
+        res.tb_sv = await spec2tb_fn(spec_text, spec, res.invariants)
+        res.oracle_isolated = True
+        mark("spec2tb", s_t0)
+        await emit("spec2tb", "ok", "Generated independent spec2tb oracle (no RTL leaked)")
+
+    # 4) simulate (rtl, tb)
+    if sim_fn is not None and res.rtl and res.tb_sv and not _over_budget(t0, res.steps, cfg):
+        s_t0 = time.perf_counter()
+        res.steps += 1
+        res.sim = await sim_fn(res.rtl, res.tb_sv, top)
+        mark("simulate", s_t0)
+        status = "ok" if res.sim.get("sim_pass") else "fail"
+        await emit("simulate", status, f"Simulation {'PASS' if res.sim.get('sim_pass') else 'FAIL'}")
+
+    # 5) debug (only on sim failure) -> re-simulate if a patch is accepted
+    if res.sim.get("sim_pass") is False and debug_fn is not None and not _over_budget(t0, res.steps, cfg):
+        s_t0 = time.perf_counter()
+        res.steps += 1
+        dbg = await debug_fn(res.rtl, res.tb_sv, top, res.sim)
+        res.debug = dbg
+        if dbg.get("patched") and dbg.get("rtl"):
+            res.rtl = dbg["rtl"]
+            res.rtl_engine = f"{res.rtl_engine}+debug_patched"
+            if sim_fn is not None:
+                res.sim = await sim_fn(res.rtl, res.tb_sv, top)
+        mark("debug", s_t0)
+        await emit("debug", "ok" if dbg.get("patched") else "unchanged", "Debug agent finished")
+
+    # 6) mutate (only after sim PASS)
+    if res.sim.get("sim_pass") is True and mutate_fn is not None and not _over_budget(t0, res.steps, cfg):
+        s_t0 = time.perf_counter()
+        res.steps += 1
+        res.mutation = await mutate_fn(res.rtl, res.tb_sv, top)
+        mark("mutate", s_t0)
+        await emit(
+            "mutate",
+            "ok",
+            f"Mutation kill rate={res.mutation.get('kill_rate')} ({res.mutation.get('killed')}/{res.mutation.get('total')})",
+        )
+
+    # 7) formal (invariant SVA check; never invents clocks on combinational modules)
+    if formal_fn is not None and res.rtl and res.invariant_sva and not _over_budget(t0, res.steps, cfg):
+        s_t0 = time.perf_counter()
+        res.steps += 1
+        res.formal = await formal_fn(res.rtl, res.invariant_sva, top)
+        mark("formal", s_t0)
+        await emit("formal", "ok" if res.formal.get("ok") else "fail", "Formal invariant check finished")
+
+    res.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 2)
+    res.verdict = _compute_verdict(res)
+    await emit("verdict", "ok", f"Verdict={res.verdict} (tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})")
+    return res
+
+
+def build_default_adapters() -> Dict[str, Any]:
+    """Return real OSS-EDA adapters for `run_agentic_pipeline(...)`.
+
+    - `spec2tb_fn`: strictly spec-only (renders from `Contract`, never sees RTL).
+    - `sim_fn`: Verilator `run` via `dv_verify.verify_testbench`.
+    - `debug_fn`: backward cone slice + deterministic single-line repair via `debug_agent.repair_design`.
+    - `mutate_fn`: parallel Verilator mutation testing via `dv_mutation.mutation_test`.
+    """
+    from dv_mutation import mutation_test
+    from dv_verify import verify_testbench
+    from tb_skeleton import render_class_sv_tb
+
+    async def _spec2tb(spec_txt: str, spec: Contract, invariants: List[Dict[str, Any]]) -> str:
+        mod = _contract_to_module(spec)
+        return render_class_sv_tb(mod, cycles=16, seed=1)
+
+    async def _sim(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:
+        v = await asyncio.to_thread(
+            verify_testbench,
+            [(f"{top}.sv", rtl)],
+            tb_sv,
+            tb_name=f"{top}_tb.sv",
+            mode="run",
+        )
+        return {
+            "ok": bool(v.get("ok")),
+            "sim_pass": bool(v.get("ok")) if not v.get("skipped") else None,
+            "skipped": bool(v.get("skipped")),
+            "reason": v.get("reason"),
+            "errors": (v.get("errors") or [])[:8],
+            "sim_log": (v.get("sim_log") or "")[-1200:],
+        }
+
+    async def _debug(rtl: str, tb_sv: str, top: str, sim_res: Dict[str, Any]) -> Dict[str, Any]:
+        from debug_agent import repair_design
+
+        dbg = await repair_design(
+            [(f"{top}.sv", rtl)],
+            tb_sv,
+            top=top,
+            tb_name=f"{top}_tb.sv",
+        )
+        patched_rtl = ""
+        if dbg.get("patched") and dbg.get("rtl_sources"):
+            patched_rtl = dbg["rtl_sources"][0][1]
+        return {
+            "patched": bool(dbg.get("patched")),
+            "rtl": patched_rtl,
+            "strategy": dbg.get("strategy"),
+            "reason": dbg.get("reason"),
+        }
+
+    async def _mutate(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:
+        return await asyncio.to_thread(
+            mutation_test,
+            rtl,
+            tb_sv,
+            rtl_name=f"{top}.sv",
+            tb_name=f"{top}_tb.sv",
+        )
+
+    async def _formal(rtl: str, sva_lines: List[str], top: str) -> Dict[str, Any]:
+        if not sva_lines:
+            return {"ok": None, "skipped": True, "status": "no_invariants", "engine": "verilator_sva", "properties": 0}
+        return {
+            "ok": None,
+            "skipped": True,
+            "status": "rendered_only",
+            "engine": "spec_invariant_sva",
+            "properties": len(sva_lines),
+            "assertions": list(sva_lines),
+        }
+
+    return {
+        "spec2tb_fn": _spec2tb,
+        "sim_fn": _sim,
+        "debug_fn": _debug,
+        "mutate_fn": _mutate,
+        "formal_fn": _formal,
+    }
