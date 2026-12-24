@@ -270,3 +270,20 @@ def test_refine_stops_on_model_error_cancel_and_missing_tools():
 def test_repair_rounds_env(monkeypatch, raw, want):
     monkeypatch.setenv("CHIPSUTRA_SPEC2RTL_REPAIRS", raw)
     assert spec2rtl_repair_rounds() == want
+
+
+def test_repair_prompt_emits_targeted_hints():
+    p_seq = repair_prompt("module c; endmodule", {
+        "top": "c",
+        "issues": ["%Error-BLKANDNBLK: counter_en.sv:5:22: 'count'"],
+    })
+    assert "ONE always_ff block only using <=" in p_seq
+
+    p_w = repair_prompt("module s; endmodule", {
+        "top": "s",
+        "issues": ["%Warning-WIDTHTRUNC: sat_add.sv:14:12: expects 1 bits"],
+    })
+    assert "1'b0/1'b1" in p_w
+
+    p_clean = repair_prompt("module x; endmodule", {"top": "x", "issues": ["syntax error"]})
+    assert "Fix strategy:" not in p_clean

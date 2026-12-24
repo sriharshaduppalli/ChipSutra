@@ -37,12 +37,39 @@ def _score(result: Dict[str, Any]) -> Tuple[int, int, int]:
     return _RANK.get(result.get("label") or "", 0), -blocking, -len(result.get("issues") or [])
 
 
+def _targeted_repair_hints(issues: list) -> list:
+    """Concise, surgical repair guidance for recurring Verilator failures.
+
+    Only emitted during a repair round (0 extra prefill tokens on the first attempt).
+    """
+    blob = "\n".join(str(i) for i in (issues or []))
+    hints = []
+    if "BLKANDNBLK" in blob or "MULTIDRIVEN" in blob:
+        hints.append(
+            "Drive each register in ONE always_ff block only using <= (never mix =, assign, or always_comb with always_ff on the same signal)."
+        )
+    if "WIDTHTRUNC" in blob:
+        hints.append(
+            "Match RHS bit widths explicitly (use (W+1)-bit temp for overflow/saturation and emit 1'b0/1'b1 for 1-bit flags)."
+        )
+    if "LATCH" in blob:
+        hints.append(
+            "Assign a default value to every signal at the top of always_comb so all branches are covered."
+        )
+    return hints
+
+
 def repair_prompt(rtl: str, result: Dict[str, Any], spec: Optional[Contract] = None) -> str:
     lines = ["The SystemVerilog module below fails ChipSutra's checks. Fix every problem listed."]
     if spec is not None and spec.ports:
         lines += ["", "The module header is fixed by the specification; keep it exactly:", rtl_header(spec, name=result.get("top") or "")]
+    issues = result.get("issues") or []
     lines += ["", "Problems:"]
-    lines += [f"- {i}" for i in (result.get("issues") or [])]
+    lines += [f"- {i}" for i in issues]
+    hints = _targeted_repair_hints(issues)
+    if hints:
+        lines += ["", "Fix strategy:"]
+        lines += [f"- {h}" for h in hints]
     body = (rtl or "")[:_MAX_RTL_IN_PROMPT]
     lines += [
         "",
