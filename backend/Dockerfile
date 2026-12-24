@@ -1,4 +1,4 @@
-ARG OSS_CAD_SUITE_URL=https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2024-12-20/oss-cad-suite-linux-x64-241220.tgz
+ARG OSS_CAD_SUITE_URL=https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-24/oss-cad-suite-linux-x64-20261224.tgz
 ARG USE_OSS_CAD_SUITE=1
 ARG VERILATOR_VERSION=5.032
 
@@ -46,7 +46,7 @@ RUN if [ "$USE_OSS_CAD_SUITE" = "1" ]; then \
       rm -rf /var/lib/apt/lists/*; \
     fi
 
-ENV PATH="/opt/oss-cad-suite/bin:${PATH}"
+ENV PATH="${PATH}:/opt/oss-cad-suite/bin"
 
 FROM system AS app
 WORKDIR /app
