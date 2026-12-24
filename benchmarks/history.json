@@ -57,18 +57,32 @@
         "spec2rtl_ctr": 159.3,
         "spec2rtl_sat": 284.1
       }
+    },
+    {
+      "id": "v5032_pr98",
+      "label": "PR #95-98 + Z3",
+      "date": "2026-12-24",
+      "note": "Live Cloud Run with trimmed spec2rtl prefill, lazy LLM slot, sim_log_tail, and Z3 4.8.12: spec2rtl_sat draft in 164.1s (-42%), counter prefill 120.9s->105.5s (-12.7%), rtl2tb_i2c_slave golden 4/4 mutants killed.",
+      "secs": {
+        "spec2tb_fifo": 2.0,
+        "spec2tb_ctr": 1.5,
+        "rtl2tb_fifo": 71.0,
+        "rtl2tb_sat": 170.0,
+        "spec2rtl_ctr": 159.3,
+        "spec2rtl_sat": 164.1
+      }
     }
   ],
   "scenario_accuracy": [
-    {"name": "spec2tb_golden_fifo", "score": 100, "status": "pass", "detail": "golden, lint+verify pass, 1.8 s"},
-    {"name": "spec2tb_custom_counter", "score": 100, "status": "pass", "detail": "golden, lint+verify pass, 1.4 s"},
-    {"name": "spec2tb_uart_tx", "score": 100, "status": "pass", "detail": "golden, lint+verify pass, 1.8 s"},
+    {"name": "spec2tb_golden_fifo", "score": 100, "status": "pass", "detail": "golden, lint+verify pass, 2.0 s"},
+    {"name": "spec2tb_custom_counter", "score": 100, "status": "pass", "detail": "golden, lint+verify pass, 1.5 s"},
+    {"name": "spec2tb_uart_tx", "score": 100, "status": "pass", "detail": "golden, lint+verify pass, 1.6 s"},
     {"name": "rtl2tb_golden_fifo", "score": 100, "status": "pass", "detail": "golden, sim pass, 4/4 mutants killed"},
+    {"name": "rtl2tb_i2c_slave", "score": 100, "status": "pass", "detail": "golden, sim pass, 4/4 mutants killed, auto-formal PASS (Z3 4.8.12)"},
     {"name": "rtl2tb_uart_tx", "score": 75, "status": "pass", "detail": "golden, sim pass, 3/4 mutants killed (eq_to_neq survived)"},
-    {"name": "spec2tb_i2c_slave", "score": 67, "status": "partial", "detail": "skeleton fallback, lint+verify pass, 1.5 s"},
-    {"name": "spec2rtl_counter", "score": 75, "status": "partial", "detail": "draft, parse+contract+lint+rules pass (Yosys N/A)"},
-    {"name": "rtl2tb_custom_sat_add", "score": 50, "status": "partial", "detail": "unproven, sim pass, X-check only, no mutation"},
-    {"name": "spec2rtl_sat_add", "score": 50, "status": "fail", "detail": "failing (MULTIDRIVEN), parse+contract pass (2 rounds)"},
-    {"name": "rtl2tb_i2c_slave", "score": 25, "status": "fail", "detail": "sim fail on Cloud Run, honestly downgraded golden->unproven (PR #90 verified live)"}
+    {"name": "spec2rtl_sat_add", "score": 75, "status": "partial", "detail": "draft, parse+contract+lint+rules pass, 0 repairs, 164.1 s (Yosys N/A)"},
+    {"name": "spec2rtl_counter", "score": 75, "status": "partial", "detail": "draft, parse+contract+lint+rules pass (Yosys N/A); 3B BLKANDNBLK variance"},
+    {"name": "spec2tb_i2c_slave", "score": 67, "status": "partial", "detail": "skeleton fallback, lint+verify pass, 1.4 s"},
+    {"name": "rtl2tb_custom_sat_add", "score": 50, "status": "partial", "detail": "unproven, sim pass, X-check only, no mutation"}
   ]
 }

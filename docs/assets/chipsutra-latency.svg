@@ -10,14 +10,16 @@
 </style>
 <text class="title" x="64" y="32">Core latency progression across live Cloud Run upgrades</text>
 <text class="muted" x="64" y="52">Wall-clock seconds (lower is faster; measured runs from benchmarks/history.json)</text>
-<rect x="656.4" y="22" width="10" height="10" rx="2" fill="#3fb950"/>
-<text class="muted" x="670.4" y="31">v1.10 / PR #92-94</text>
-<rect x="488.4" y="22" width="10" height="10" rx="2" fill="#f0883e"/>
-<text class="muted" x="502.4" y="31">5.032 + -O0 (PR #89)</text>
-<rect x="368.0" y="22" width="10" height="10" rx="2" fill="#58a6ff"/>
-<text class="muted" x="382.0" y="31">5.032 upgrade</text>
-<rect x="240.8" y="22" width="10" height="10" rx="2" fill="#8b949e"/>
-<text class="muted" x="254.8" y="31">5.006 baseline</text>
+<rect x="676.8" y="22" width="10" height="10" rx="2" fill="#a371f7"/>
+<text class="muted" x="690.8" y="31">PR #95-98 + Z3</text>
+<rect x="529.2" y="22" width="10" height="10" rx="2" fill="#3fb950"/>
+<text class="muted" x="543.2" y="31">v1.10 / PR #92-94</text>
+<rect x="361.2" y="22" width="10" height="10" rx="2" fill="#f0883e"/>
+<text class="muted" x="375.2" y="31">5.032 + -O0 (PR #89)</text>
+<rect x="240.8" y="22" width="10" height="10" rx="2" fill="#58a6ff"/>
+<text class="muted" x="254.8" y="31">5.032 upgrade</text>
+<rect x="113.6" y="22" width="10" height="10" rx="2" fill="#8b949e"/>
+<text class="muted" x="127.6" y="31">5.006 baseline</text>
 <line x1="64" y1="304.0" x2="792" y2="304.0" stroke="#21262d" stroke-width="1"/>
 <text class="muted" x="56" y="308.0" text-anchor="end">0</text>
 <line x1="64" y1="258.4" x2="792" y2="258.4" stroke="#21262d" stroke-width="1"/>
@@ -30,35 +32,41 @@
 <text class="muted" x="56" y="125.6" text-anchor="end">360</text>
 <line x1="64" y1="76.0" x2="792" y2="76.0" stroke="#21262d" stroke-width="1"/>
 <text class="muted" x="56" y="80.0" text-anchor="end">450</text>
-<rect x="91.7" y="302.9" width="13.5" height="2.0" rx="2" fill="#8b949e"><title>spec2tb_fifo | 5.006 baseline: 2.1 s</title></rect>
-<rect x="109.2" y="303.2" width="13.5" height="2.0" rx="2" fill="#58a6ff"><title>spec2tb_fifo | 5.032 upgrade: 1.5 s</title></rect>
-<rect x="126.7" y="303.1" width="13.5" height="2.0" rx="2" fill="#f0883e"><title>spec2tb_fifo | 5.032 + -O0 (PR #89): 1.8 s</title></rect>
-<rect x="144.2" y="303.0" width="13.5" height="2.0" rx="2" fill="#3fb950"><title>spec2tb_fifo | v1.10 / PR #92-94: 2.0 s</title></rect>
+<rect x="91.7" y="302.9" width="10.0" height="2.0" rx="2" fill="#8b949e"><title>spec2tb_fifo | 5.006 baseline: 2.1 s</title></rect>
+<rect x="105.7" y="303.2" width="10.0" height="2.0" rx="2" fill="#58a6ff"><title>spec2tb_fifo | 5.032 upgrade: 1.5 s</title></rect>
+<rect x="119.7" y="303.1" width="10.0" height="2.0" rx="2" fill="#f0883e"><title>spec2tb_fifo | 5.032 + -O0 (PR #89): 1.8 s</title></rect>
+<rect x="133.7" y="303.0" width="10.0" height="2.0" rx="2" fill="#3fb950"><title>spec2tb_fifo | v1.10 / PR #92-94: 2.0 s</title></rect>
+<rect x="147.7" y="303.0" width="10.0" height="2.0" rx="2" fill="#a371f7"><title>spec2tb_fifo | PR #95-98 + Z3: 2.0 s</title></rect>
 <text class="label" x="124.7" y="326" text-anchor="middle">spec2tb_fifo</text>
-<rect x="213.0" y="301.0" width="13.5" height="3.0" rx="2" fill="#8b949e"><title>spec2tb_ctr | 5.006 baseline: 6.0 s</title></rect>
-<rect x="230.5" y="303.1" width="13.5" height="2.0" rx="2" fill="#58a6ff"><title>spec2tb_ctr | 5.032 upgrade: 1.8 s</title></rect>
-<rect x="248.0" y="303.3" width="13.5" height="2.0" rx="2" fill="#f0883e"><title>spec2tb_ctr | 5.032 + -O0 (PR #89): 1.4 s</title></rect>
-<rect x="265.5" y="303.2" width="13.5" height="2.0" rx="2" fill="#3fb950"><title>spec2tb_ctr | v1.10 / PR #92-94: 1.5 s</title></rect>
+<rect x="213.0" y="301.0" width="10.0" height="3.0" rx="2" fill="#8b949e"><title>spec2tb_ctr | 5.006 baseline: 6.0 s</title></rect>
+<rect x="227.0" y="303.1" width="10.0" height="2.0" rx="2" fill="#58a6ff"><title>spec2tb_ctr | 5.032 upgrade: 1.8 s</title></rect>
+<rect x="241.0" y="303.3" width="10.0" height="2.0" rx="2" fill="#f0883e"><title>spec2tb_ctr | 5.032 + -O0 (PR #89): 1.4 s</title></rect>
+<rect x="255.0" y="303.2" width="10.0" height="2.0" rx="2" fill="#3fb950"><title>spec2tb_ctr | v1.10 / PR #92-94: 1.5 s</title></rect>
+<rect x="269.0" y="303.2" width="10.0" height="2.0" rx="2" fill="#a371f7"><title>spec2tb_ctr | PR #95-98 + Z3: 1.5 s</title></rect>
 <text class="label" x="246.0" y="326" text-anchor="middle">spec2tb_ctr</text>
-<rect x="334.3" y="273.0" width="13.5" height="31.0" rx="2" fill="#8b949e"><title>rtl2tb_fifo | 5.006 baseline: 61.1 s</title></rect>
-<rect x="351.8" y="260.6" width="13.5" height="43.4" rx="2" fill="#58a6ff"><title>rtl2tb_fifo | 5.032 upgrade: 85.7 s</title></rect>
-<rect x="369.3" y="269.7" width="13.5" height="34.3" rx="2" fill="#f0883e"><title>rtl2tb_fifo | 5.032 + -O0 (PR #89): 67.6 s</title></rect>
-<rect x="386.8" y="268.0" width="13.5" height="36.0" rx="2" fill="#3fb950"><title>rtl2tb_fifo | v1.10 / PR #92-94: 71.0 s</title></rect>
+<rect x="334.3" y="273.0" width="10.0" height="31.0" rx="2" fill="#8b949e"><title>rtl2tb_fifo | 5.006 baseline: 61.1 s</title></rect>
+<rect x="348.3" y="260.6" width="10.0" height="43.4" rx="2" fill="#58a6ff"><title>rtl2tb_fifo | 5.032 upgrade: 85.7 s</title></rect>
+<rect x="362.3" y="269.7" width="10.0" height="34.3" rx="2" fill="#f0883e"><title>rtl2tb_fifo | 5.032 + -O0 (PR #89): 67.6 s</title></rect>
+<rect x="376.3" y="268.0" width="10.0" height="36.0" rx="2" fill="#3fb950"><title>rtl2tb_fifo | v1.10 / PR #92-94: 71.0 s</title></rect>
+<rect x="390.3" y="268.0" width="10.0" height="36.0" rx="2" fill="#a371f7"><title>rtl2tb_fifo | PR #95-98 + Z3: 71.0 s</title></rect>
 <text class="label" x="367.3" y="326" text-anchor="middle">rtl2tb_fifo</text>
-<rect x="455.7" y="261.6" width="13.5" height="42.4" rx="2" fill="#8b949e"><title>rtl2tb_sat | 5.006 baseline: 83.6 s</title></rect>
-<rect x="473.2" y="233.0" width="13.5" height="71.0" rx="2" fill="#58a6ff"><title>rtl2tb_sat | 5.032 upgrade: 140.1 s</title></rect>
-<rect x="490.7" y="241.6" width="13.5" height="62.4" rx="2" fill="#f0883e"><title>rtl2tb_sat | 5.032 + -O0 (PR #89): 123.2 s</title></rect>
-<rect x="508.2" y="217.9" width="13.5" height="86.1" rx="2" fill="#3fb950"><title>rtl2tb_sat | v1.10 / PR #92-94: 170.0 s</title></rect>
+<rect x="455.7" y="261.6" width="10.0" height="42.4" rx="2" fill="#8b949e"><title>rtl2tb_sat | 5.006 baseline: 83.6 s</title></rect>
+<rect x="469.7" y="233.0" width="10.0" height="71.0" rx="2" fill="#58a6ff"><title>rtl2tb_sat | 5.032 upgrade: 140.1 s</title></rect>
+<rect x="483.7" y="241.6" width="10.0" height="62.4" rx="2" fill="#f0883e"><title>rtl2tb_sat | 5.032 + -O0 (PR #89): 123.2 s</title></rect>
+<rect x="497.7" y="217.9" width="10.0" height="86.1" rx="2" fill="#3fb950"><title>rtl2tb_sat | v1.10 / PR #92-94: 170.0 s</title></rect>
+<rect x="511.7" y="217.9" width="10.0" height="86.1" rx="2" fill="#a371f7"><title>rtl2tb_sat | PR #95-98 + Z3: 170.0 s</title></rect>
 <text class="label" x="488.7" y="326" text-anchor="middle">rtl2tb_sat</text>
-<rect x="577.0" y="293.4" width="13.5" height="10.6" rx="2" fill="#8b949e"><title>spec2rtl_ctr | 5.006 baseline: 21.0 s</title></rect>
-<rect x="594.5" y="165.8" width="13.5" height="138.2" rx="2" fill="#58a6ff"><title>spec2rtl_ctr | 5.032 upgrade: 272.7 s</title></rect>
-<rect x="612.0" y="201.2" width="13.5" height="102.8" rx="2" fill="#f0883e"><title>spec2rtl_ctr | 5.032 + -O0 (PR #89): 202.8 s</title></rect>
-<rect x="629.5" y="223.3" width="13.5" height="80.7" rx="2" fill="#3fb950"><title>spec2rtl_ctr | v1.10 / PR #92-94: 159.3 s</title></rect>
+<rect x="577.0" y="293.4" width="10.0" height="10.6" rx="2" fill="#8b949e"><title>spec2rtl_ctr | 5.006 baseline: 21.0 s</title></rect>
+<rect x="591.0" y="165.8" width="10.0" height="138.2" rx="2" fill="#58a6ff"><title>spec2rtl_ctr | 5.032 upgrade: 272.7 s</title></rect>
+<rect x="605.0" y="201.2" width="10.0" height="102.8" rx="2" fill="#f0883e"><title>spec2rtl_ctr | 5.032 + -O0 (PR #89): 202.8 s</title></rect>
+<rect x="619.0" y="223.3" width="10.0" height="80.7" rx="2" fill="#3fb950"><title>spec2rtl_ctr | v1.10 / PR #92-94: 159.3 s</title></rect>
+<rect x="633.0" y="223.3" width="10.0" height="80.7" rx="2" fill="#a371f7"><title>spec2rtl_ctr | PR #95-98 + Z3: 159.3 s</title></rect>
 <text class="label" x="610.0" y="326" text-anchor="middle">spec2rtl_ctr</text>
-<rect x="698.3" y="301.3" width="13.5" height="2.7" rx="2" fill="#8b949e"><title>spec2rtl_sat | 5.006 baseline: 5.3 s</title></rect>
-<rect x="715.8" y="233.2" width="13.5" height="70.8" rx="2" fill="#58a6ff"><title>spec2rtl_sat | 5.032 upgrade: 139.7 s</title></rect>
-<rect x="733.3" y="82.4" width="13.5" height="221.6" rx="2" fill="#f0883e"><title>spec2rtl_sat | 5.032 + -O0 (PR #89): 437.4 s</title></rect>
-<rect x="750.8" y="160.1" width="13.5" height="143.9" rx="2" fill="#3fb950"><title>spec2rtl_sat | v1.10 / PR #92-94: 284.1 s</title></rect>
+<rect x="698.3" y="301.3" width="10.0" height="2.7" rx="2" fill="#8b949e"><title>spec2rtl_sat | 5.006 baseline: 5.3 s</title></rect>
+<rect x="712.3" y="233.2" width="10.0" height="70.8" rx="2" fill="#58a6ff"><title>spec2rtl_sat | 5.032 upgrade: 139.7 s</title></rect>
+<rect x="726.3" y="82.4" width="10.0" height="221.6" rx="2" fill="#f0883e"><title>spec2rtl_sat | 5.032 + -O0 (PR #89): 437.4 s</title></rect>
+<rect x="740.3" y="160.1" width="10.0" height="143.9" rx="2" fill="#3fb950"><title>spec2rtl_sat | v1.10 / PR #92-94: 284.1 s</title></rect>
+<rect x="754.3" y="220.9" width="10.0" height="83.1" rx="2" fill="#a371f7"><title>spec2rtl_sat | PR #95-98 + Z3: 164.1 s</title></rect>
 <text class="label" x="731.3" y="326" text-anchor="middle">spec2rtl_sat</text>
 <text class="muted" x="410.0" y="346" text-anchor="middle">Scenario (core suite)</text>
 </svg>

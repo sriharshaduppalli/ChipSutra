@@ -68,9 +68,9 @@ def reset_guidance(c: Contract) -> str:
     edge = "negedge" if r.active == "low" else "posedge"
     test = f"!{r.name}" if r.active == "low" else r.name
     if r.style == "async":
-        return f"Reset `{r.name}` is asynchronous, active-{r.active}: always_ff @(posedge {clk} or {edge} {r.name}) if ({test}) ..."
+        return f"Reset `{r.name}` is asynchronous, active-{r.active}: always_ff @(posedge {clk} or {edge} {r.name}) if ({test}) ... (use <= only; never mix = and <=)"
     if r.style == "sync":
-        return f"Reset `{r.name}` is synchronous, active-{r.active}: always_ff @(posedge {clk}) if ({test}) ... (never put the reset in the sensitivity list)"
+        return f"Reset `{r.name}` is synchronous, active-{r.active}: always_ff @(posedge {clk}) if ({test}) ... (never put the reset in the sensitivity list; use <= only; never mix = and <=)"
     return ""
 
 

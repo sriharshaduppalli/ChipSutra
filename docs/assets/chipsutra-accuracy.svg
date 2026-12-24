@@ -27,33 +27,33 @@
 <line x1="756.0" y1="70" x2="756.0" y2="396" stroke="#21262d" stroke-width="1"/>
 <text class="muted" x="756.0" y="414" text-anchor="middle">100%</text>
 <text class="label" x="198" y="92" text-anchor="end">spec2tb_golden_fifo</text>
-<rect x="210" y="80" width="546.0" height="18" rx="3" fill="#3fb950"><title>spec2tb_golden_fifo: 100% — golden, lint+verify pass, 1.8 s</title></rect>
+<rect x="210" y="80" width="546.0" height="18" rx="3" fill="#3fb950"><title>spec2tb_golden_fifo: 100% — golden, lint+verify pass, 2.0 s</title></rect>
 <text class="val" x="764.0" y="93">100%</text>
 <text class="label" x="198" y="124" text-anchor="end">spec2tb_custom_counter</text>
-<rect x="210" y="112" width="546.0" height="18" rx="3" fill="#3fb950"><title>spec2tb_custom_counter: 100% — golden, lint+verify pass, 1.4 s</title></rect>
+<rect x="210" y="112" width="546.0" height="18" rx="3" fill="#3fb950"><title>spec2tb_custom_counter: 100% — golden, lint+verify pass, 1.5 s</title></rect>
 <text class="val" x="764.0" y="125">100%</text>
 <text class="label" x="198" y="156" text-anchor="end">spec2tb_uart_tx</text>
-<rect x="210" y="144" width="546.0" height="18" rx="3" fill="#3fb950"><title>spec2tb_uart_tx: 100% — golden, lint+verify pass, 1.8 s</title></rect>
+<rect x="210" y="144" width="546.0" height="18" rx="3" fill="#3fb950"><title>spec2tb_uart_tx: 100% — golden, lint+verify pass, 1.6 s</title></rect>
 <text class="val" x="764.0" y="157">100%</text>
 <text class="label" x="198" y="188" text-anchor="end">rtl2tb_golden_fifo</text>
 <rect x="210" y="176" width="546.0" height="18" rx="3" fill="#3fb950"><title>rtl2tb_golden_fifo: 100% — golden, sim pass, 4/4 mutants killed</title></rect>
 <text class="val" x="764.0" y="189">100%</text>
-<text class="label" x="198" y="220" text-anchor="end">rtl2tb_uart_tx</text>
-<rect x="210" y="208" width="409.5" height="18" rx="3" fill="#3fb950"><title>rtl2tb_uart_tx: 75% — golden, sim pass, 3/4 mutants killed (eq_to_neq survived)</title></rect>
-<text class="val" x="627.5" y="221">75%</text>
-<text class="label" x="198" y="252" text-anchor="end">spec2tb_i2c_slave</text>
-<rect x="210" y="240" width="365.8" height="18" rx="3" fill="#d29922"><title>spec2tb_i2c_slave: 67% — skeleton fallback, lint+verify pass, 1.5 s</title></rect>
-<text class="val" x="583.8" y="253">67%</text>
-<text class="label" x="198" y="284" text-anchor="end">spec2rtl_counter</text>
-<rect x="210" y="272" width="409.5" height="18" rx="3" fill="#d29922"><title>spec2rtl_counter: 75% — draft, parse+contract+lint+rules pass (Yosys N/A)</title></rect>
+<text class="label" x="198" y="220" text-anchor="end">rtl2tb_i2c_slave</text>
+<rect x="210" y="208" width="546.0" height="18" rx="3" fill="#3fb950"><title>rtl2tb_i2c_slave: 100% — golden, sim pass, 4/4 mutants killed, auto-formal PASS (Z3 4.8.12)</title></rect>
+<text class="val" x="764.0" y="221">100%</text>
+<text class="label" x="198" y="252" text-anchor="end">rtl2tb_uart_tx</text>
+<rect x="210" y="240" width="409.5" height="18" rx="3" fill="#3fb950"><title>rtl2tb_uart_tx: 75% — golden, sim pass, 3/4 mutants killed (eq_to_neq survived)</title></rect>
+<text class="val" x="627.5" y="253">75%</text>
+<text class="label" x="198" y="284" text-anchor="end">spec2rtl_sat_add</text>
+<rect x="210" y="272" width="409.5" height="18" rx="3" fill="#d29922"><title>spec2rtl_sat_add: 75% — draft, parse+contract+lint+rules pass, 0 repairs, 164.1 s (Yosys N/A)</title></rect>
 <text class="val" x="627.5" y="285">75%</text>
-<text class="label" x="198" y="316" text-anchor="end">rtl2tb_custom_sat_add</text>
-<rect x="210" y="304" width="273.0" height="18" rx="3" fill="#d29922"><title>rtl2tb_custom_sat_add: 50% — unproven, sim pass, X-check only, no mutation</title></rect>
-<text class="val" x="491.0" y="317">50%</text>
-<text class="label" x="198" y="348" text-anchor="end">spec2rtl_sat_add</text>
-<rect x="210" y="336" width="273.0" height="18" rx="3" fill="#f85149"><title>spec2rtl_sat_add: 50% — failing (MULTIDRIVEN), parse+contract pass (2 rounds)</title></rect>
-<text class="val" x="491.0" y="349">50%</text>
-<text class="label" x="198" y="380" text-anchor="end">rtl2tb_i2c_slave</text>
-<rect x="210" y="368" width="136.5" height="18" rx="3" fill="#f85149"><title>rtl2tb_i2c_slave: 25% — sim fail on Cloud Run, honestly downgraded golden-&gt;unproven (PR #90 verified live)</title></rect>
-<text class="val" x="354.5" y="381">25%</text>
+<text class="label" x="198" y="316" text-anchor="end">spec2rtl_counter</text>
+<rect x="210" y="304" width="409.5" height="18" rx="3" fill="#d29922"><title>spec2rtl_counter: 75% — draft, parse+contract+lint+rules pass (Yosys N/A); 3B BLKANDNBLK variance</title></rect>
+<text class="val" x="627.5" y="317">75%</text>
+<text class="label" x="198" y="348" text-anchor="end">spec2tb_i2c_slave</text>
+<rect x="210" y="336" width="365.8" height="18" rx="3" fill="#d29922"><title>spec2tb_i2c_slave: 67% — skeleton fallback, lint+verify pass, 1.4 s</title></rect>
+<text class="val" x="583.8" y="349">67%</text>
+<text class="label" x="198" y="380" text-anchor="end">rtl2tb_custom_sat_add</text>
+<rect x="210" y="368" width="273.0" height="18" rx="3" fill="#d29922"><title>rtl2tb_custom_sat_add: 50% — unproven, sim pass, X-check only, no mutation</title></rect>
+<text class="val" x="491.0" y="381">50%</text>
 </svg>
