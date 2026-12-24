@@ -32,7 +32,7 @@ TEXT = "#e6edf3"
 MUTED = "#8b949e"
 GRID = "#21262d"
 
-STAGE_COLORS = ["#8b949e", "#58a6ff", "#f0883e", "#3fb950"]
+STAGE_COLORS = ["#8b949e", "#58a6ff", "#f0883e", "#3fb950", "#a371f7"]
 STATUS_COLORS = {
     "pass": "#3fb950",
     "partial": "#d29922",
