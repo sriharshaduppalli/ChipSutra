@@ -254,6 +254,149 @@ def detect_stream_model(roles: Dict[str, Any]) -> Optional[dict]:
     return None
 
 
+def detect_comb_arith_model(roles: Dict[str, Any]) -> Optional[dict]:
+    """Detect combinational adder / adder+cout / saturating adder: a[W], b[W] -> sum[W], [flag[1]]."""
+    if roles.get("clk") or roles.get("rst"):
+        return None
+    ins = list(roles.get("inputs") or [])
+    outs = list(roles.get("outputs") or [])
+    if len(ins) != 2 or len(outs) not in (1, 2):
+        return None
+    w0 = width_bits(ins[0].get("width", ""), ins[0])
+    w1 = width_bits(ins[1].get("width", ""), ins[1])
+    if w0 < 2 or w0 != w1:
+        return None
+    data_outs = [p for p in outs if width_bits(p.get("width", ""), p) == w0]
+    flag_outs = [p for p in outs if width_bits(p.get("width", ""), p) == 1]
+    if len(data_outs) != 1:
+        return None
+    if len(outs) == 2 and len(flag_outs) != 1:
+        return None
+    sum_p = data_outs[0]
+    if sum_p["name"].lower() not in {"sum", "y", "result", "dout", "out"}:
+        return None
+    kind = "adder"
+    flag_p = flag_outs[0] if flag_outs else None
+    if flag_p is not None:
+        fn = flag_p["name"].lower()
+        if fn in {"sat", "ovf", "overflow", "saturated"}:
+            kind = "sat_add"
+        elif fn in {"cout", "carry", "c_out", "carry_out"}:
+            kind = "adder_cout"
+        else:
+            return None
+    return {"kind": kind, "a": ins[0], "b": ins[1], "sum": sum_p, "flag": flag_p, "width": w0}
+
+
+def render_comb_arith_tb(
+    module: Dict[str, Any],
+    arith: dict,
+    *,
+    cycles: int = 32,
+    seed: int = 1,
+) -> str:
+    """Self-checking, Verilator-safe TB for combinational adder / sat_add."""
+    name = module.get("name") or "dut"
+    tb_name = f"{name}_tb"
+    a_n, b_n = arith["a"]["name"], arith["b"]["name"]
+    s_n = arith["sum"]["name"]
+    w = int(arith["width"])
+    flag_p = arith.get("flag")
+    f_n = flag_p["name"] if flag_p else None
+    kind = arith["kind"]
+    max_lit = f"{w}'h{(1 << w) - 1:X}"
+    port_decls = [
+        f"  logic [{w - 1}:0] {a_n};",
+        f"  logic [{w - 1}:0] {b_n};",
+        f"  logic [{w - 1}:0] {s_n};",
+    ]
+    conn = [
+        f"    .{a_n}({a_n}),",
+        f"    .{b_n}({b_n}),",
+        f"    .{s_n}({s_n})" + ("," if f_n else ""),
+    ]
+    if f_n:
+        port_decls.append(f"  logic {f_n};")
+        conn.append(f"    .{f_n}({f_n})")
+    if kind == "sat_add":
+        check_lines = [
+            f"      exp_ext = {{1'b0, {a_n}}} + {{1'b0, {b_n}}};",
+            f"      exp_f   = exp_ext[{w}];",
+            f"      exp_s   = exp_f ? {max_lit} : exp_ext[{w - 1}:0];",
+            f"      if ({s_n} !== exp_s || {f_n} !== exp_f) begin",
+            f'        $error("[%0t] sat_add mismatch a=%0h b=%0h s=%0h(exp %0h) sat=%0b(exp %0b)", $time, {a_n}, {b_n}, {s_n}, exp_s, {f_n}, exp_f);',
+            "        errors++;",
+            "      end",
+        ]
+    elif kind == "adder_cout":
+        check_lines = [
+            f"      exp_ext = {{1'b0, {a_n}}} + {{1'b0, {b_n}}};",
+            f"      exp_f   = exp_ext[{w}];",
+            f"      exp_s   = exp_ext[{w - 1}:0];",
+            f"      if ({s_n} !== exp_s || {f_n} !== exp_f) begin",
+            f'        $error("[%0t] adder mismatch a=%0h b=%0h sum=%0h(exp %0h) cout=%0b(exp %0b)", $time, {a_n}, {b_n}, {s_n}, exp_s, {f_n}, exp_f);',
+            "        errors++;",
+            "      end",
+        ]
+    else:
+        check_lines = [
+            f"      exp_ext = {{1'b0, {a_n}}} + {{1'b0, {b_n}}};",
+            f"      exp_s   = exp_ext[{w - 1}:0];",
+            f"      if ({s_n} !== exp_s) begin",
+            f'        $error("[%0t] adder mismatch a=%0h b=%0h sum=%0h(exp %0h)", $time, {a_n}, {b_n}, {s_n}, exp_s);',
+            "        errors++;",
+            "      end",
+        ]
+    corner_pairs = [
+        ("0", "0"),
+        (max_lit, "1"),
+        (max_lit, max_lit),
+        (f"{w}'h{1 << (w - 1):X}", f"{w}'h{1 << (w - 1):X}"),
+    ]
+    vec_lines = []
+    for av, bv in corner_pairs:
+        vec_lines += [
+            f"      {a_n} = {av}; {b_n} = {bv}; #1;",
+            *check_lines,
+        ]
+    n_rand = max(8, cycles)
+    return "\n".join([
+        f"// ChipSutra self-checking combinational TB ({kind})",
+        f"// DUT: {name} | cycles={n_rand} | seed={seed}",
+        "`timescale 1ns / 1ps",
+        "",
+        f"module {tb_name};",
+        *port_decls,
+        f"  logic [{w}:0] exp_ext;",
+        f"  logic [{w - 1}:0] exp_s;",
+        "  logic exp_f;",
+        "  int errors;",
+        "",
+        f"  {name} dut (",
+        *conn,
+        "  );",
+        "",
+        "  initial begin",
+        f"    void'($urandom({seed}));",
+        "    errors = 0;",
+        *vec_lines,
+        f"    for (int i = 0; i < {n_rand}; i++) begin",
+        f"      {a_n} = {w}'($urandom());",
+        f"      {b_n} = {w}'($urandom());",
+        "      #1;",
+        *check_lines,
+        "    end",
+        "    if (errors == 0)",
+        f'      $display("PASS: {tb_name} {kind} golden SV OK");',
+        "    else",
+        f'      $display("FAIL: {tb_name} - %0d error(s)", errors);',
+        "    $finish;",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
 def detect_serial_shift_reg(roles: Dict[str, Any]) -> Optional[dict]:
     """Detect synchronous serial shift register (1-bit serial_in, optional enable, multi-bit q)."""
     if not roles.get("clk") or len(roles.get("outputs") or []) != 1:
@@ -1562,6 +1705,9 @@ def render_class_sv_tb(
             return apply_scale_emit(sv, module)
         except Exception:
             return sv
+    arith = detect_comb_arith_model(roles)
+    if arith and not scoreboard_fill:
+        return render_comb_arith_tb(module, arith, cycles=cycles, seed=seed)
     try:
         from tb_dut_goldens import try_render_special_class_tb
 
@@ -2513,7 +2659,7 @@ class {test_cls};
     env.drv.reset();
 {post_reset_check}
     env.run(n);
-{after_run}    env.report();
+{after_run}{f'    env.drv.reset();\n{post_reset_check}\n' if (rst and (counter or serial_shifter)) else ''}    env.report();
   endtask
 endclass
 
