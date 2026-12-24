@@ -2391,7 +2391,14 @@ def render_class_sv_tb(
     rst_deassert = "1'b1" if (rst_name and active_low) else "1'b0"
     rst_block = ""
     if rst_name and clk:
-        rst_block = f"""    vif.{rst_name} = {rst_assert};
+        if counter and counter[0] is None:
+            rst_block = f"""    vif.{rst_name} = {rst_assert};
+    {zero_drives}
+    repeat (4) @(posedge vif.clk);
+    #1;
+    vif.{rst_name} = {rst_deassert};"""
+        else:
+            rst_block = f"""    vif.{rst_name} = {rst_assert};
     {zero_drives}
     repeat (4) @(posedge vif.clk);
     vif.{rst_name} = {rst_deassert};
