@@ -362,14 +362,51 @@ def build_default_adapters() -> Dict[str, Any]:
     async def _formal(rtl: str, sva_lines: List[str], top: str) -> Dict[str, Any]:
         if not sva_lines:
             return {"ok": None, "skipped": True, "status": "no_invariants", "engine": "verilator_sva", "properties": 0}
-        return {
-            "ok": None,
-            "skipped": True,
-            "status": "rendered_only",
-            "engine": "spec_invariant_sva",
-            "properties": len(sva_lines),
-            "assertions": list(sva_lines),
-        }
+        try:
+            from formal_verify import run_formal_verification
+
+            sva_blob = "\n".join(sva_lines)
+            fv = await asyncio.to_thread(
+                run_formal_verification,
+                [(f"{top}.sv", rtl)],
+                top_module=top,
+                sva_override=sva_blob,
+                auto_props=False,
+                timeout_s=45.0,
+            )
+            status = str(fv.get("status") or "rendered_only")
+            if status in ("skipped", "unavailable", "no_tool"):
+                return {
+                    "ok": None,
+                    "skipped": True,
+                    "status": "rendered_only",
+                    "engine": fv.get("engine") or "spec_invariant_sva",
+                    "is_unbounded_proof": False,
+                    "properties": len(sva_lines),
+                    "assertions": list(sva_lines),
+                }
+            return {
+                "ok": bool(fv.get("ok")),
+                "skipped": False,
+                "status": status,
+                "engine": fv.get("engine") or "verilator_sva",
+                "proof_kind": fv.get("proof_kind") or "none",
+                "is_unbounded_proof": bool(fv.get("is_unbounded_proof")),
+                "properties": len(sva_lines),
+                "assertions": list(sva_lines),
+                "log": (fv.get("log") or "")[-800:],
+            }
+        except Exception as exc:
+            return {
+                "ok": None,
+                "skipped": True,
+                "status": "rendered_only",
+                "engine": "spec_invariant_sva",
+                "is_unbounded_proof": False,
+                "properties": len(sva_lines),
+                "assertions": list(sva_lines),
+                "note": str(exc)[:200],
+            }
 
     return {
         "spec2tb_fn": _spec2tb,
