@@ -287,3 +287,25 @@ def test_repair_prompt_emits_targeted_hints():
 
     p_clean = repair_prompt("module x; endmodule", {"top": "x", "issues": ["syntax error"]})
     assert "Fix strategy:" not in p_clean
+
+
+def test_refine_early_exits_on_repeated_blocking_error_signature():
+    calls = {"n": 0}
+
+    def stagnant_check(rtl, spec):
+        return {
+            "ok": False,
+            "label": "failing",
+            "top": "c",
+            "gates": [{"id": "lint", "blocking": True, "status": "fail", "detail": "blk"}],
+            "issues": ["%Error-BLKANDNBLK: c.sv:5:22: 'count'"],
+        }
+
+    async def complete(prompt):
+        calls["n"] += 1
+        return "module c; endmodule"
+
+    evs = _run(refine_rtl("module c; endmodule", spec=None, complete=complete, max_rounds=4, check=stagnant_check))
+    assert calls["n"] == 1
+    assert evs[-1]["rounds"] == 1
+    assert any(e.get("early_exit") is True for e in evs)

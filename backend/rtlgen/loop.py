@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Tuple
 
 from dv.contract.schema import Contract
@@ -84,6 +85,18 @@ def repair_prompt(rtl: str, result: Dict[str, Any], spec: Optional[Contract] = N
     return "\n".join(lines)
 
 
+_VERILATOR_CODE_RE = re.compile(r"%(?:Error|Warning)-[A-Z0-9_]+")
+
+
+def _blocking_sig(result: Dict[str, Any]) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """Normalized signature of failing blocking gates + Verilator codes for early-exit."""
+    gates = tuple(
+        sorted(g["id"] for g in (result.get("gates") or []) if g.get("blocking") and g.get("status") == "fail")
+    )
+    codes = tuple(sorted(set(_VERILATOR_CODE_RE.findall("\n".join(str(i) for i in (result.get("issues") or []))))))
+    return gates, codes
+
+
 async def refine_rtl(
     rtl: str,
     *,
@@ -110,6 +123,7 @@ async def refine_rtl(
             break
         if cancelled is not None and await cancelled():
             break
+        prev_sig = _blocking_sig(best_res)
         rounds = n
         try:
             reply = await complete(repair_prompt(best, best_res, spec))
@@ -122,8 +136,21 @@ async def refine_rtl(
             continue
         res = await asyncio.to_thread(run_check, cand, spec)
         better = _score(res) > _score(best_res)
-        yield {"type": "round", "round": n, "label": res["label"], "header_restored": restored, "kept_previous": not better, "result": res}
+        stagnant = (not better) and prev_sig != ((), ()) and _blocking_sig(res) == prev_sig
+        ev = {
+            "type": "round",
+            "round": n,
+            "label": res["label"],
+            "header_restored": restored,
+            "kept_previous": not better,
+            "result": res,
+        }
+        if stagnant:
+            ev["early_exit"] = True
+        yield ev
         if better:
             best, best_res, best_restored = cand, res, restored
+        elif stagnant:
+            break
 
     yield {"type": "result", "rtl": best, "result": best_res, "rounds": rounds, "header_restored": best_restored}
