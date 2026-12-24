@@ -20,6 +20,8 @@ from rtlgen.shell import module_name, rtl_header
 _COUNTER_RE = re.compile(r"\bcounter\b|\bincrement(?:s|ing)?\b|\bwraps?\s+from\b", re.I)
 _SAT_ADD_RE = re.compile(r"\bsaturat(?:ing|e|ion)\s+add(?:er)?\b|\bsat_add\b|\bclamp(?:s|ed)?\b", re.I)
 _MUX2_RE = re.compile(r"\b2\s*[:to]+\s*1\s*mux\b|\bmux\s*2\b|\bmultiplexer\b", re.I)
+_SHIFT_REG_RE = re.compile(r"\bshift\s*(?:_|\s)?reg(?:ister)?\b|\bshifts?\s+in\b", re.I)
+_ADDER_RE = re.compile(r"\b(?:n-?bit\s+)?adder\b|\bsum\s+(?:of|is|equals)\b", re.I)
 
 
 def _bits(p: Port) -> int:
@@ -174,11 +176,115 @@ def _match_counter_en(c: Contract) -> Optional[Tuple[str, str]]:
     return "counter_en", "\n".join(lines)
 
 
+def _match_shift_reg(c: Contract) -> Optional[Tuple[str, str]]:
+    """Synchronous N-bit shift register: clk, rst, [en], serial_in[1] -> q[W]."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    ins, outs = _by_dir(c)
+    if len(outs) != 1 or len(ins) not in (3, 4):
+        return None
+    if not _SHIFT_REG_RE.search(_req_blob(c)):
+        return None
+
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    out = outs[0]
+    w = _bits(out)
+    if w < 2:
+        return None
+
+    other_ins = [p for p in ins if p.name not in {clk, rst.name}]
+    en_p = next((p for p in other_ins if p.name.lower() in {"en", "enable", "shift_en", "ce"} and _bits(p) == 1), None)
+    data_ins = [p for p in other_ins if en_p is None or p.name != en_p.name]
+    if len(data_ins) != 1 or _bits(data_ins[0]) != 1:
+        return None
+    din = data_ins[0].name
+
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+    zero_lit = f"{w}'d0"
+
+    head = rtl_header(c, name=module_name(c, "shift_reg"))
+    lines = [
+        head,
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        f"      {out.name} <= {zero_lit};",
+    ]
+    shift_expr = f"{{{out.name}[{w - 2}:0], {din}}}"
+    if en_p is not None:
+        lines += [
+            f"    end else if ({en_p.name}) begin",
+            f"      {out.name} <= {shift_expr};",
+            "    end",
+        ]
+    else:
+        lines += [
+            "    end else begin",
+            f"      {out.name} <= {shift_expr};",
+            "    end",
+        ]
+    lines += [
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "shift_reg", "\n".join(lines)
+
+
+def _match_adder(c: Contract) -> Optional[Tuple[str, str]]:
+    """Combinational N-bit adder: a[W], b[W] -> sum[W], [cout[1]]."""
+    if c.clocks or c.resets:
+        return None
+    if _SAT_ADD_RE.search(_req_blob(c)):
+        return None
+    ins, outs = _by_dir(c)
+    if len(ins) != 2 or len(outs) not in (1, 2):
+        return None
+    if not _ADDER_RE.search(_req_blob(c)):
+        return None
+    w = _bits(ins[0])
+    if w < 1 or _bits(ins[1]) != w:
+        return None
+    a, b = ins[0].name, ins[1].name
+    head = rtl_header(c, name=module_name(c, "adder"))
+    if len(outs) == 1 and _bits(outs[0]) == w:
+        y = outs[0].name
+        body = [
+            head,
+            "  always_comb begin",
+            f"    {y} = {a} + {b};",
+            "  end",
+            "endmodule",
+            "",
+        ]
+        return "adder", "\n".join(body)
+    if len(outs) == 2 and w > 1:
+        sum_cands = [p for p in outs if _bits(p) == w]
+        cout_cands = [p for p in outs if _bits(p) == 1]
+        if len(sum_cands) == 1 and len(cout_cands) == 1:
+            y, co = sum_cands[0].name, cout_cands[0].name
+            body = [
+                head,
+                "  always_comb begin",
+                f"    {{{co}, {y}}} = {{1'b0, {a}}} + {{1'b0, {b}}};",
+                "  end",
+                "endmodule",
+                "",
+            ]
+            return "adder", "\n".join(body)
+    return None
+
+
 def match_block_rtl_template(c: Optional[Contract]) -> Optional[Dict[str, str]]:
     """Return ``{"template": id, "rtl": sv}`` on an exact deterministic match, else ``None``."""
     if c is None or not c.ports:
         return None
-    for matcher in (_match_sat_add, _match_mux2, _match_counter_en):
+    for matcher in (_match_sat_add, _match_mux2, _match_adder, _match_counter_en, _match_shift_reg):
         hit = matcher(c)
         if hit is not None:
             tpl_id, sv = hit

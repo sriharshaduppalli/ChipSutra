@@ -46,25 +46,25 @@ ChipSutra is designed to deliver **accurate, fast, low-cost** end-to-end verific
 ## 3. Phased Execution Roadmap
 
 ### Phase 1 — End-to-End Autonomous Supervisor (0 Infra Cost)
-- [ ] Add `backend/agent_orchestrator.py` — bounded state machine (`max_steps`, `max_llm_calls`, `max_wall_s`):
+- [x] Add `backend/agent_orchestrator.py` — bounded state machine (`max_steps`, `max_llm_calls`, `max_wall_s`):
   1. `parse_spec` -> `Contract` + `Spec-KG`
   2. `spec2rtl` (bounded repair, header locked)
   3. **Independent** `spec2tb` (no RTL leaked to `tb_spec_fill`)
   4. `simulate(rtl, tb)` -> on fail, invoke `debug_agent` (cone slice -> deterministic patch -> 3B patch)
   5. `dv_mutation` + `formal_props` (`verilator_sva`)
   6. `signoff_evidence` (honest verdict + artifact bundle + reproducible command)
-- [ ] Stream every transition via `backend/job_events.py` SSE.
-- [ ] Add offline unit tests mocking each stage (verify independence, budgets, and honesty downgrades).
+- [x] Stream every transition via SSE (`POST /api/agent/run` in `backend/server.py`).
+- [x] Add offline unit tests mocking each stage (verify independence, budgets, and honesty downgrades).
 
 ### Phase 2 — Speed, Accuracy & Low-Cost `spec2rtl` Repairs
 - [x] Surgical `BLKANDNBLK` / `MULTIDRIVEN` / `WIDTHTRUNC` / `LATCH` hints in `repair_prompt()` (`backend/rtlgen/loop.py`, PR #101) — 0 extra prefill tokens on attempt 1.
 - [x] Early-exit in `refine_rtl()` when a repair round repeats the exact same blocking error signature with no score improvement (PR #103; saves ~100–140 s per stuck CPU run).
-- [ ] Retrieve top-1 verified fix snippet from `failfix_log.py` / `exemplar_memory.py` (~80 tokens max) only during repair rounds.
-- [ ] Add deterministic verified block RTL templates (`counter`, `sat_add`, `mux`, `shift_reg`, `sync_fifo`) behind strict `Contract` matching, verified through the same Verilator lint + sim + mutation gates.
+- [x] Retrieve top-1 verified fix snippet from `failfix_log.py` (`verified: true`, ~80 tokens max) only during repair rounds.
+- [x] Add deterministic verified block RTL templates (`sat_add`, `mux2`, `adder`, `counter_en`, `shift_reg`) behind strict `Contract` matching, verified through the same Verilator `-Wall` lint gates.
 
 ### Phase 3 — Synthesis, Formal & Equivalence Parity in Cloud Run
-- [ ] Verify/fix `oss-cad-suite` symlinks in `backend/Dockerfile` so `/api/health` reports `yosys`, `sby`, and `eqy` alongside `verilator 5.032` and `z3 4.8.12`.
-- [ ] Enable real `synth` gate on `spec2rtl`, BMC/k-induction via `sby`, and equivalence checking via `eqy`.
+- [x] Scope `oss-cad-suite` symlinks in `backend/Dockerfile` (`yosys`, `sby`, `eqy`, `z3`, `bitwuzla`) so pinned `Verilator 5.032` and `python3` are never shadowed.
+- [ ] Verify `/api/health` after deploy reports `yosys`, `sby`, and `eqy` alongside `verilator 5.032` and `z3 4.8.12`.
 
 ### Phase 4 — Coverage Closure, Self-Improvement & Agentic Evals
 - [ ] Wire `coverage_loop.py` into `signoff_autopilot.py` (bounded 1–2 passes after `sim_pass` + mutation).

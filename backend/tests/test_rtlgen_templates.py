@@ -88,3 +88,33 @@ Requirements:
 1. Grant one requester in round-robin order.
 """
     assert match_block_rtl_template(contract_from_spec(unknown)) is None
+
+
+def test_shift_reg_and_adder_templates():
+    sr_spec = """# shift_reg8: 8-bit serial shift register
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low synchronous reset
+- enable: input, 1-bit
+- din: input, 1-bit
+- q: output, 8-bit
+Requirements:
+1. Shift register: on rising clk when enable == 1, shift in din at LSB.
+"""
+    sr = match_block_rtl_template(contract_from_spec(sr_spec))
+    assert sr is not None and sr["template"] == "shift_reg"
+    assert "{q[6:0], din}" in sr["rtl"]
+
+    add_spec = """# adder8: 8-bit combinational adder
+Ports:
+- a: input, 8-bit
+- b: input, 8-bit
+- sum: output, 8-bit
+- cout: output, 1-bit
+Requirements:
+1. Combinational 8-bit adder: sum and cout equal a + b.
+"""
+    ad = match_block_rtl_template(contract_from_spec(add_spec))
+    assert ad is not None and ad["template"] == "adder"
+    assert "always_comb" in ad["rtl"] and "posedge" not in ad["rtl"]
+    assert "{cout, sum} = {1'b0, a} + {1'b0, b};" in ad["rtl"]

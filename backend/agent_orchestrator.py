@@ -359,9 +359,22 @@ def build_default_adapters() -> Dict[str, Any]:
             tb_name=f"{top}_tb.sv",
         )
 
+    async def _formal(rtl: str, sva_lines: List[str], top: str) -> Dict[str, Any]:
+        if not sva_lines:
+            return {"ok": None, "skipped": True, "status": "no_invariants", "engine": "verilator_sva", "properties": 0}
+        return {
+            "ok": None,
+            "skipped": True,
+            "status": "rendered_only",
+            "engine": "spec_invariant_sva",
+            "properties": len(sva_lines),
+            "assertions": list(sva_lines),
+        }
+
     return {
         "spec2tb_fn": _spec2tb,
         "sim_fn": _sim,
         "debug_fn": _debug,
         "mutate_fn": _mutate,
+        "formal_fn": _formal,
     }
