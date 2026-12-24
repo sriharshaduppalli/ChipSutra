@@ -8997,6 +8997,7 @@ class AgentRunIn(BaseModel):
     model_provider: str = "ollama"
     model_name: str = ""
     use_llm: bool = True
+    auto_promote: bool = False
     max_steps: int = Field(8, ge=1, le=12)
     max_llm_calls: int = Field(3, ge=0, le=4)
     max_repair_rounds: int = Field(2, ge=0, le=3)
@@ -9009,7 +9010,10 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
     from agent_orchestrator import AgentBudget, run_agentic_pipeline
 
     if inp.project_id:
-        await require_project(inp.project_id, user["id"], "viewer")
+        _agent_proj = await require_project(inp.project_id, user["id"], "viewer")
+        agent_tenant = str(_agent_proj.get("org_id") or _agent_proj.get("user_id") or user["id"])
+    else:
+        agent_tenant = str(user.get("org_id") or user["id"])
 
     budget = AgentBudget(
         max_steps=inp.max_steps,
@@ -9058,9 +9062,23 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                         on_event=_on_event,
                         **adapters,
                     )
+                promotion = None
+                if inp.auto_promote and res.verdict == "verified_oss":
+                    from tb_promote import auto_promote_verified
+
+                    promotion = auto_promote_verified(
+                        rtl=res.rtl,
+                        tb_sv=res.tb_sv,
+                        verdict=res.verdict,
+                        mutation=res.mutation,
+                        dut_name=(res.rtl_summary.get("top") or ""),
+                        tenant=agent_tenant,
+                        promoted_by=str(user.get("email") or user["id"]),
+                    )
                 await q.put(_sse({
                     "type": "done",
                     "result": res.to_dict(),
+                    "promotion": promotion,
                     "rtl": res.rtl,
                     "tb_sv": res.tb_sv,
                 }))
@@ -9087,6 +9105,99 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                 task.cancel()
 
     return StreamingResponse(_stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+class AdminGoldenPromoteIn(BaseModel):
+    rtl: str = Field(..., min_length=1, max_length=200000)
+    tb_sv: str = Field(..., min_length=1, max_length=200000)
+    dut_name: str = ""
+    protocol: str = "generic"
+    tenant: str = ""
+    supersedes_id: str = ""
+    note: str = ""
+
+
+class AdminGoldenRevokeIn(BaseModel):
+    reason: str = ""
+
+
+@api.get("/goldens")
+async def list_goldens_endpoint(
+    all_tenants: bool = False,
+    include_inactive: bool = False,
+    user=Depends(get_current_user),
+):
+    """List promoted goldens visible to the caller's tenant (admins may inspect all)."""
+    from tb_promote import list_promoted_goldens
+
+    is_admin = user.get("role") == "admin"
+    tenant = str(user.get("org_id") or user["id"])
+    rows = list_promoted_goldens(
+        tenant=tenant,
+        all_tenants=bool(all_tenants and is_admin),
+        include_inactive=bool(include_inactive and is_admin),
+    )
+    return {"goldens": rows, "count": len(rows)}
+
+
+@api.post("/admin/goldens/promote")
+async def admin_promote_golden_endpoint(inp: AdminGoldenPromoteIn, user=Depends(get_current_user)):
+    """Admin-curated golden promotion/update. Still enforces real sim + mutant-kill proof."""
+    if user.get("role") != "admin":
+        raise HTTPException(403, "Admin role required")
+    from tb_promote import try_promote
+
+    async with acquire_compute_slot("eda", user_id=user["id"]):
+        res = await asyncio.to_thread(
+            try_promote,
+            rtl=inp.rtl,
+            tb_sv=inp.tb_sv,
+            dut_name=inp.dut_name,
+            protocol=inp.protocol,
+            note=inp.note,
+            tenant=inp.tenant or str(user.get("org_id") or user["id"]),
+            source="admin_update",
+            promoted_by=str(user.get("email") or user["id"]),
+            supersedes_id=inp.supersedes_id,
+        )
+    if not res.get("ok"):
+        raise HTTPException(422, detail=res)
+    return res
+
+
+@api.delete("/admin/goldens/{golden_id}")
+async def admin_revoke_golden_endpoint(
+    golden_id: str,
+    reason: str = Query("", max_length=300),
+    user=Depends(get_current_user),
+):
+    """Admin rollback/revocation of a promoted golden (append-only audit log)."""
+    if user.get("role") != "admin":
+        raise HTTPException(403, "Admin role required")
+    from tb_promote import admin_revoke_golden
+
+    res = admin_revoke_golden(
+        golden_id,
+        revoked_by=str(user.get("email") or user["id"]),
+        reason=reason,
+    )
+    if not res.get("ok"):
+        status = 404 if res.get("reason") == "not_found" else 409
+        raise HTTPException(status, detail=res)
+    return res
+
+
+@api.get("/admin/goldens/digest")
+async def admin_goldens_digest_endpoint(
+    min_count: int = Query(1, ge=1, le=100),
+    user=Depends(get_current_user),
+):
+    """Admin digest of promoted goldens + verified failfix clusters for global PR promotion."""
+    if user.get("role") != "admin":
+        raise HTTPException(403, "Admin role required")
+    from tb_promote import golden_learning_digest
+
+    return golden_learning_digest(min_count=min_count)
 
 
 # ---- Include router ----
