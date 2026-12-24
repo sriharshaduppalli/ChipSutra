@@ -11,6 +11,7 @@ import re
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Tuple
 
 from dv.contract.schema import Contract
+from failfix_log import retrieve_failfix_hint
 from rtlgen.gates import check_rtl
 from rtlgen.shell import restore_header, rtl_header
 from tb_lint import extract_sv
@@ -57,6 +58,10 @@ def _targeted_repair_hints(issues: list) -> list:
         hints.append(
             "Assign a default value to every signal at the top of always_comb so all branches are covered."
         )
+    codes = sorted(set(_VERILATOR_CODE_RE.findall(blob)))
+    mem_hint = retrieve_failfix_hint(codes) if codes else None
+    if mem_hint:
+        hints.append(f"Verified prior fix: {mem_hint}")
     return hints
 
 

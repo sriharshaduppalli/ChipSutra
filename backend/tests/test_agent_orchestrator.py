@@ -1,0 +1,167 @@
+"""End-to-end tests for the bounded Agentic AI orchestrator and verified repair memory."""
+import asyncio
+import json
+
+from agent_orchestrator import AgentBudget, run_agentic_pipeline
+from failfix_log import append_failfix, retrieve_failfix_hint
+from rtlgen.loop import repair_prompt
+
+SAT_ADD_SPEC = """# sat_add: 8-bit saturating adder
+
+Ports:
+- a: input, 8-bit
+- b: input, 8-bit
+- y: output, 8-bit
+- sat: output, 1-bit
+
+Requirements:
+1. When a + b <= 255, y equals a + b and sat is 0.
+2. When a + b > 255, y is 255 (8'hFF) and sat is 1.
+3. Combinational: y and sat update immediately with a and b.
+"""
+
+COUNTER_SPEC = """# counter_en: 4-bit enabled synchronous counter
+
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low synchronous reset
+- enable: input, 1-bit
+- count: output, 4-bit
+
+Requirements:
+1. count is 0 after reset (rst_n == 0).
+2. On each rising edge of clk when enable == 1, count increments by 1 and wraps from 15 to 0.
+3. When enable == 0, count holds its current value.
+"""
+
+
+def _ok_check(rtl, spec):
+    return {
+        "ok": True,
+        "label": "draft",
+        "top": spec.design.name if spec else "dut",
+        "gates": [{"id": "lint", "blocking": True, "status": "pass", "detail": "ok"}],
+        "issues": [],
+        "warnings": [],
+    }
+
+
+def test_full_chain_uses_0_token_template_and_preserves_oracle_isolation():
+    tb_args_seen = {}
+
+    async def spec2tb(spec_txt, contract, invariants):
+        tb_args_seen["spec_txt"] = spec_txt
+        tb_args_seen["top"] = contract.design.name
+        return "module sat_add_tb; endmodule"
+
+    async def sim(rtl, tb, top):
+        assert "sum_ext" in rtl
+        return {"sim_pass": True}
+
+    async def mutate(rtl, tb, top):
+        return {"killed": 4, "total": 4, "kill_rate": 1.0}
+
+    async def llm_never(*a, **k):
+        raise AssertionError("LLM must not be called when a deterministic template matches")
+
+    res = asyncio.run(
+        run_agentic_pipeline(
+            SAT_ADD_SPEC,
+            rtl_llm_fn=llm_never,
+            rtl_check_fn=_ok_check,
+            spec2tb_fn=spec2tb,
+            sim_fn=sim,
+            mutate_fn=mutate,
+        )
+    )
+    assert res.verdict == "verified_oss"
+    assert res.is_tool_of_record is False
+    assert res.oracle_isolated is True
+    assert res.llm_calls == 0
+    assert res.rtl_engine == "template"
+    assert res.rtl_template == "sat_add"
+    assert tb_args_seen["top"] == "sat_add"
+    assert "sum_ext" not in tb_args_seen["spec_txt"]
+    assert [e["stage"] for e in res.events] == ["parse_spec", "spec2rtl", "spec2tb", "simulate", "mutate", "verdict"]
+
+
+def test_sim_fail_invokes_debug_agent_and_resimulates():
+    sim_calls = {"n": 0}
+
+    async def spec2tb(spec_txt, contract, invariants):
+        return "module counter_en_tb; endmodule"
+
+    async def sim(rtl, tb, top):
+        sim_calls["n"] += 1
+        return {"sim_pass": sim_calls["n"] >= 2}
+
+    async def debug(rtl, tb, top, sim_res):
+        return {"patched": True, "rtl": rtl + "// patched\n"}
+
+    async def mutate(rtl, tb, top):
+        return {"killed": 3, "total": 4, "kill_rate": 0.75}
+
+    res = asyncio.run(
+        run_agentic_pipeline(
+            COUNTER_SPEC,
+            rtl_check_fn=_ok_check,
+            spec2tb_fn=spec2tb,
+            sim_fn=sim,
+            debug_fn=debug,
+            mutate_fn=mutate,
+        )
+    )
+    assert sim_calls["n"] == 2
+    assert res.debug["patched"] is True
+    assert "debug_patched" in res.rtl_engine
+    assert res.verdict == "verified_oss"
+
+
+def test_sim_pass_without_mutation_is_honestly_unproven():
+    async def spec2tb(spec_txt, contract, invariants):
+        return "module sat_add_tb; endmodule"
+
+    async def sim(rtl, tb, top):
+        return {"sim_pass": True}
+
+    res = asyncio.run(
+        run_agentic_pipeline(
+            SAT_ADD_SPEC,
+            rtl_check_fn=_ok_check,
+            spec2tb_fn=spec2tb,
+            sim_fn=sim,
+        )
+    )
+    assert res.verdict == "sim_pass_unproven"
+    assert res.is_tool_of_record is False
+
+
+def test_budget_stops_pipeline_cleanly():
+    res = asyncio.run(
+        run_agentic_pipeline(
+            SAT_ADD_SPEC,
+            budget=AgentBudget(max_steps=1),
+            rtl_check_fn=_ok_check,
+        )
+    )
+    assert res.stopped_reason == "max_steps"
+    assert res.steps == 1
+
+
+def test_retrieve_failfix_hint_ignores_unverified_and_feeds_repair_prompt(tmp_path):
+    log = tmp_path / "failfix.jsonl"
+    append_failfix(
+        {"error_code": "%Error-BLKANDNBLK", "fix_summary": "unverified guess", "verified": False},
+        path=log,
+    )
+    assert retrieve_failfix_hint(["BLKANDNBLK"], path=log) is None
+
+    append_failfix(
+        {"error_code": "%Error-BLKANDNBLK", "fix_summary": "Keep count inside one always_ff with <=", "verified": True},
+        path=log,
+    )
+    assert retrieve_failfix_hint(["BLKANDNBLK"], path=log) == "Keep count inside one always_ff with <="
+    assert retrieve_failfix_hint(["WIDTHTRUNC"], path=log) is None
+
+    p = repair_prompt("module c; endmodule", {"top": "c", "issues": ["%Error-BLKANDNBLK: bad"]})
+    assert "ONE always_ff block only using <=" in p

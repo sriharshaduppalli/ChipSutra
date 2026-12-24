@@ -6,10 +6,12 @@ and every claim about the result is earned by a gate in `gates`.
 from rtlgen.gates import RTL_LABELS, check_rtl, rtl_summary
 from rtlgen.loop import refine_rtl, repair_prompt, spec2rtl_repair_rounds
 from rtlgen.shell import restore_header, rtl_header, shell_prompt_block
+from rtlgen.templates import match_block_rtl_template
 
 __all__ = [
     "RTL_LABELS",
     "check_rtl",
+    "match_block_rtl_template",
     "refine_rtl",
     "repair_prompt",
     "spec2rtl_repair_rounds",
