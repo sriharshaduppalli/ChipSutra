@@ -110,7 +110,7 @@ from spec_checklist import (
 from dv.bench import ENGINE as ASSEMBLED_ENGINE
 from dv.bench import route_bench
 from dv.contract import contract_from_rtl, contract_from_spec, merge_contracts
-from rtlgen import refine_rtl, rtl_summary, shell_prompt_block, spec2rtl_repair_rounds
+from rtlgen import match_block_rtl_template, refine_rtl, rtl_summary, shell_prompt_block, spec2rtl_repair_rounds
 from spec_ir import extract_spec_ir, spec_ir_prompt_block
 from bench_claim import admit_tb_source, default_checker_source, dut_stub_sv, public_claim
 from spec_text import extract_text as extract_spec_file_text, SPEC_EXTS as _SPEC_EXTS, TEXT_EXTS as _INLINE_TEXT_EXTS
@@ -2753,6 +2753,26 @@ async def generate_stream(
                         ),
                     })
                 raw = final
+            elif (
+                inp.module == "spec2rtl"
+                and spec2rtl_contract is not None
+                and (inp.gen_mode or "auto").lower() != "llm"
+                and (rtl_tpl := match_block_rtl_template(spec2rtl_contract)) is not None
+            ):
+                final = rtl_tpl["rtl"]
+                raw = final
+                engine_tag = "template"
+                learning["rtl_template"] = rtl_tpl["template"]
+                yield _sse({"type": "replace", "content": final, "engine": "template"})
+                yield _sse({
+                    "type": "progress",
+                    "stage": "rtl_template",
+                    "message": (
+                        f"Matched verified block RTL template `{rtl_tpl['template']}` "
+                        "(0 LLM tokens — running Verilator gates). Set gen_mode=llm to force chipsutra-vlsi."
+                    ),
+                    "template": rtl_tpl["template"],
+                })
             else:
                 yield _sse({
                     "type": "progress",
@@ -3055,7 +3075,7 @@ async def generate_stream(
                     "grade": (spec_analysis or {}).get("grade"),
                     "gated": gated,
                 }
-                engine_tag = engine_tag if gated else "llm"
+                engine_tag = engine_tag if (gated or engine_tag == "template") else "llm"
                 if gated:
                     learning["spec2rtl"] = {"label": "exploratory", "reason": "spec_gate", "is_signoff": False}
                 elif has_mod:
@@ -8969,6 +8989,76 @@ async def ci_review_diff(inp: CIWebhookIn, user=Depends(get_current_user)):
 async def list_ci_events(user=Depends(get_current_user)):
     docs = await db.ci_events.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).limit(50).to_list(50)
     return docs
+
+# ---- End-to-end bounded Agentic AI pipeline (Phase 1 of docs/AGENTIC_AI_PLAN.md) ----
+class AgentRunIn(BaseModel):
+    spec_text: str = Field(..., min_length=1, max_length=60000)
+    project_id: Optional[str] = None
+    max_steps: int = Field(8, ge=1, le=12)
+    max_llm_calls: int = Field(3, ge=0, le=4)
+    max_repair_rounds: int = Field(2, ge=0, le=3)
+    max_wall_s: float = Field(300.0, ge=5.0, le=600.0)
+
+
+@api.post("/agent/run")
+async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
+    """Stream the bounded, tool-verified end-to-end Agentic AI pipeline over SSE."""
+    from agent_orchestrator import AgentBudget, run_agentic_pipeline
+
+    if inp.project_id:
+        await require_project(inp.project_id, user["id"], "viewer")
+
+    budget = AgentBudget(
+        max_steps=inp.max_steps,
+        max_llm_calls=inp.max_llm_calls,
+        max_repair_rounds=inp.max_repair_rounds,
+        max_wall_s=inp.max_wall_s,
+    )
+
+    async def _stream():
+        q: asyncio.Queue = asyncio.Queue()
+
+        async def _on_event(ev: Dict[str, Any]):
+            await q.put(_sse({"type": "progress", **ev}))
+
+        async def _run():
+            try:
+                async with acquire_compute_slot("eda", user_id=user["id"]):
+                    res = await run_agentic_pipeline(
+                        inp.spec_text,
+                        budget=budget,
+                        on_event=_on_event,
+                    )
+                await q.put(_sse({
+                    "type": "done",
+                    "result": res.to_dict(),
+                    "rtl": res.rtl,
+                    "tb_sv": res.tb_sv,
+                }))
+            except ComputeBusyError as busy:
+                await q.put(_sse({
+                    "type": "error",
+                    "error": _COMPUTE_BUSY_MSG,
+                    "retry_after_s": busy.retry_after_s,
+                }))
+            except Exception as exc:
+                await q.put(_sse({"type": "error", "error": _generation_error(exc)}))
+            finally:
+                await q.put(None)
+
+        task = asyncio.create_task(_run())
+        try:
+            while True:
+                item = await q.get()
+                if item is None:
+                    break
+                yield item
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(_stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
 
 # ---- Include router ----
 app.include_router(api)
