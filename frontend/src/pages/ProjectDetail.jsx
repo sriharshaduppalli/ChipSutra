@@ -4,7 +4,7 @@ import { api, API, getToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import Editor from "@monaco-editor/react";
-import { Upload, FileText, Cpu, Zap, Download, Loader2, X, ArrowLeft, Play, Users, Shield, GitBranch, Grid3X3, FlaskConical, Timer, Rocket, Package, Award } from "lucide-react";
+import { Upload, FileText, Cpu, Zap, Download, Loader2, X, ArrowLeft, Play, Users, Shield, GitBranch, Grid3X3, FlaskConical, Timer, Rocket, Package, Award, Bot } from "lucide-react";
 import ShareModal from "@/components/ShareModal";
 import SimulationPanel from "@/components/SimulationPanel";
 import CommentsPanel from "@/components/CommentsPanel";
@@ -16,6 +16,7 @@ import RegressionPanel from "@/components/RegressionPanel";
 import CocotbPanel from "@/components/CocotbPanel";
 import StaPanel from "@/components/StaPanel";
 import LabPipelinePanel from "@/components/LabPipelinePanel";
+import AgenticRunPanel from "@/components/AgenticRunPanel";
 import GoldenDutImport from "@/components/GoldenDutImport";
 import TbArchitecture from "@/components/TbArchitecture";
 import { analyzeTbArchitecture } from "@/lib/tbArchitecture";
@@ -85,6 +86,7 @@ export default function ProjectDetail() {
   const [showCocotb, setShowCocotb] = useState(false);
   const [showSta, setShowSta] = useState(false);
   const [showLab, setShowLab] = useState(false);
+  const [showAgentic, setShowAgentic] = useState(false);
   const [showSignoff, setShowSignoff] = useState(false);
   const [regressionSeeds, setRegressionSeeds] = useState(null);
   const [regressionCoverage, setRegressionCoverage] = useState(null);
@@ -779,6 +781,7 @@ export default function ProjectDetail() {
         </div>
         <div className="flex flex-wrap justify-end gap-2">
           <button onClick={() => setShowSignoff(true)} className="btn-neon text-xs inline-flex items-center gap-1" data-testid="btn-signoff"><Award size={12} /> Auto-Verify & Sign-Off</button>
+          <button onClick={() => setShowAgentic(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-agentic-run"><Bot size={12} /> Agentic Run</button>
           <button onClick={() => setShowFormal(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-formal"><Shield size={12} /> Formal</button>
           <button onClick={() => setShowCdc(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-cdc"><GitBranch size={12} /> CDC</button>
           <button onClick={() => setShowLab(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-lab"><Rocket size={12} /> Open Lab</button>
@@ -1396,6 +1399,16 @@ export default function ProjectDetail() {
           onClose={() => setShowLab(false)}
           onArtifacts={load}
         />
+      )}
+      {showAgentic && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+            <AgenticRunPanel
+              projectId={project?.id || null}
+              onClose={() => setShowAgentic(false)}
+            />
+          </div>
+        </div>
       )}
       {showSignoff && (
         <SignoffPanel
