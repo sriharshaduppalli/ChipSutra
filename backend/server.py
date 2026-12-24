@@ -8994,6 +8994,9 @@ async def list_ci_events(user=Depends(get_current_user)):
 class AgentRunIn(BaseModel):
     spec_text: str = Field(..., min_length=1, max_length=60000)
     project_id: Optional[str] = None
+    model_provider: str = "ollama"
+    model_name: str = ""
+    use_llm: bool = True
     max_steps: int = Field(8, ge=1, le=12)
     max_llm_calls: int = Field(3, ge=0, le=4)
     max_repair_rounds: int = Field(2, ge=0, le=3)
@@ -9015,6 +9018,27 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         max_wall_s=inp.max_wall_s,
     )
 
+    async def _rtl_llm_fn(prompt_or_spec: str, spec_contract) -> str:
+        from rtlgen.shell import shell_prompt_block
+        from tb_lint import extract_sv
+
+        shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
+        full_prompt = f"{shell_hint}\n\n{prompt_or_spec}" if shell_hint and "module " not in prompt_or_spec else prompt_or_spec
+        async with acquire_compute_slot("llm", user_id=user["id"]):
+            raw, _mod = await _llm_complete_once(
+                full_prompt,
+                system=(
+                    "You are ChipSutra-VLSI, a principal SystemVerilog RTL engineer. "
+                    "Return ONLY syntactically valid, Verilator -Wall clean SystemVerilog module code."
+                ),
+                provider=inp.model_provider or "ollama",
+                model=inp.model_name or "",
+                tier="3b",
+                module="spec2rtl",
+                num_predict=1024,
+            )
+        return extract_sv(raw) or raw
+
     async def _stream():
         q: asyncio.Queue = asyncio.Queue()
 
@@ -9030,6 +9054,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                     res = await run_agentic_pipeline(
                         inp.spec_text,
                         budget=budget,
+                        rtl_llm_fn=_rtl_llm_fn if inp.use_llm else None,
                         on_event=_on_event,
                         **adapters,
                     )

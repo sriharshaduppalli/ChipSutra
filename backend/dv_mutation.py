@@ -133,9 +133,44 @@ def _mut_drop_reset(rtl: str) -> Optional[str]:
     return rtl[: m.start()] + "if (1'b0)" + rtl[m.end() :]
 
 
+def _mut_comb_plus_to_minus(rtl: str) -> Optional[str]:
+    """First braced/expression `+` (e.g. `{1'b0, a} + {1'b0, b}`) → `-`."""
+    pat = re.compile(r"(\{[^;\n{}]+\}|\b[\w\[\]']+)\s*\+\s*(\{[^;\n{}]+\}|\b[\w\[\]']+)")
+    m = pat.search(rtl)
+    if not m:
+        return None
+    repl = f"{m.group(1)} - {m.group(2)}"
+    return rtl[: m.start()] + repl + rtl[m.end() :]
+
+
+def _mut_ternary_swap(rtl: str) -> Optional[str]:
+    """Swap ternary arms (`cond ? a : b` → `cond ? b : a`)."""
+    pat = re.compile(r"([^?:;\n]+?)\s*\?\s*([^?:;\n]+?)\s*:\s*([^?:;\n;]+?)(?=\s*;)")
+    m = pat.search(rtl)
+    if not m:
+        return None
+    a, b = m.group(2).strip(), m.group(3).strip()
+    if a == b:
+        return None
+    return rtl[: m.start()] + f"{m.group(1).strip()} ? {b} : {a}" + rtl[m.end() :]
+
+
+def _mut_comb_stuck_zero(rtl: str) -> Optional[str]:
+    """Zero the first blocking assignment inside an `always_comb` block."""
+    cb = re.search(r"\balways_comb\b[\s\S]{0,400}?\b([A-Za-z_]\w*|\{[^}]+\})\s*=\s*([^;]+);", rtl)
+    if not cb:
+        return None
+    if cb.group(2).strip() in ("'0", "0", "1'b0"):
+        return None
+    return rtl[: cb.start(2)] + "'0" + rtl[cb.end(2) :]
+
+
 MUTATORS: List[Tuple[str, Callable[[str], Optional[str]]]] = [
     ("off_by_one", _mut_off_by_one),
     ("minus_for_plus", _mut_minus_for_plus),
+    ("comb_plus_to_minus", _mut_comb_plus_to_minus),
+    ("ternary_swap", _mut_ternary_swap),
+    ("comb_stuck_zero", _mut_comb_stuck_zero),
     ("eq_to_neq", _mut_eq_to_neq),
     ("and_to_or", _mut_and_to_or),
     ("stuck_output", _mut_stuck_output),

@@ -254,6 +254,23 @@ def detect_stream_model(roles: Dict[str, Any]) -> Optional[dict]:
     return None
 
 
+def detect_serial_shift_reg(roles: Dict[str, Any]) -> Optional[dict]:
+    """Detect synchronous serial shift register (1-bit serial_in, optional enable, multi-bit q)."""
+    if not roles.get("clk") or len(roles.get("outputs") or []) != 1:
+        return None
+    q = roles["outputs"][0]
+    qw = width_bits(q.get("width", ""), q)
+    if qw < 2:
+        return None
+    sin = _by_name(roles["inputs"], "serial_in", "s_in", "sin", "ser_in")
+    if not sin or width_bits(sin.get("width", ""), sin) != 1:
+        return None
+    en = _by_name(roles["inputs"], "en", "enable", "shift_en", "ce")
+    if en and width_bits(en.get("width", ""), en) != 1:
+        en = None
+    return {"sin": sin, "en": en, "q": q, "width": qw}
+
+
 def detect_counter_model(roles: Dict[str, Any]) -> Optional[Tuple[Optional[dict], dict]]:
     """Return (enable_port_or_None, count_port) for enable or free-running counters."""
     if (
@@ -263,6 +280,7 @@ def detect_counter_model(roles: Dict[str, Any]) -> Optional[Tuple[Optional[dict]
         or detect_mux_model(roles)
         or detect_apb_model(roles)
         or detect_stream_model(roles)
+        or detect_serial_shift_reg(roles)
     ):
         return None
     try:
@@ -1619,12 +1637,17 @@ def render_class_sv_tb(
         if (fifo or parity or edge or pwm or debounce or syncff)
         else detect_stream_model(roles)
     )
-    counter = (
+    serial_shifter = (
         None
         if (fifo or parity or edge or pwm or debounce or syncff or stream)
+        else detect_serial_shift_reg(roles)
+    )
+    counter = (
+        None
+        if (fifo or parity or edge or pwm or debounce or syncff or stream or serial_shifter)
         else detect_counter_model(roles)
     )
-    known_model = bool(fifo or parity or edge or pwm or debounce or syncff or stream or counter)
+    known_model = bool(fifo or parity or edge or pwm or debounce or syncff or stream or serial_shifter or counter)
     stim_inputs = list(roles["inputs"])
     outs = list(roles["outputs"])
 
@@ -2056,6 +2079,54 @@ def render_class_sv_tb(
             ]
             check_call = "      ;"
             post_reset_check = "    ;"
+    elif serial_shifter:
+        q_p = serial_shifter["q"]
+        q_n = q_p["name"]
+        q_t = sv_type(q_p.get("width", ""), q_p)
+        qw = int(serial_shifter["width"])
+        sin_n = serial_shifter["sin"]["name"]
+        en_p = serial_shifter["en"]
+        sb_members = [
+            f"  {q_t} expected;",
+            "  int errors;",
+            "  function new();",
+            "    expected = '0;",
+            "    errors = 0;",
+            "  endfunction",
+        ]
+        if en_p:
+            en_n = en_p["name"]
+            predict_fn = [
+                f"  function void predict(bit {en_n}, bit {sin_n});",
+                f"    if ({en_n}) expected = {{expected[{qw - 2}:0], {sin_n}}};",
+                "  endfunction",
+            ]
+            predict_call = f"      predict(t.{en_n}, t.{sin_n});"
+        else:
+            predict_fn = [
+                f"  function void predict(bit {sin_n});",
+                f"    expected = {{expected[{qw - 2}:0], {sin_n}}};",
+                "  endfunction",
+            ]
+            predict_call = f"      predict(t.{sin_n});"
+        check_fn = [
+            f"  function bit check({q_t} actual);",
+            "    return (actual === expected);",
+            "  endfunction",
+        ]
+        check_call = (
+            f"      if (!check(p.{q_n})) begin\n"
+            f'        $error("[%0t] SB mismatch {q_n}=%0h expected=%0h", '
+            f"$time, p.{q_n}, expected);\n"
+            "        errors++;\n"
+            "      end"
+        )
+        post_reset_check = (
+            f"    if (vif.{q_n} !== '0) begin\n"
+            f'      $error("post-reset {q_n} not 0");\n'
+            "      env.sb.errors++;\n"
+            "    end"
+        )
     elif counter:
         en_p, cnt_p = counter
         cnt_t = sv_type(cnt_p.get("width", ""), cnt_p)

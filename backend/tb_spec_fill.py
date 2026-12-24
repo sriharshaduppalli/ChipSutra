@@ -357,10 +357,23 @@ def detect_spec_invariants(module: Dict[str, Any], requirements: List[dict]) -> 
     req_blob = "\n".join(str(r.get("text") or "") for r in (requirements or []))
     invariants: List[Dict[str, Any]] = []
 
-    # 1) One-hot FSM / mutually exclusive 1-bit outputs
+    # 1) One-hot FSM / mutually exclusive outputs
     if _ONEHOT_RE.search(req_blob):
         if len(outs_1b) >= 2:
             invariants.append({"kind": "onehot", "signals": outs_1b, "expr": f"$onehot({{{', '.join(outs_1b)}}})"})
+        else:
+            state_out = next(
+                (
+                    p["name"]
+                    for p in ports
+                    if (p.get("direction") or "").lower() == "output"
+                    and p["name"].lower() in {"state", "fsm_state", "cur_state", "current_state", "ps"}
+                    and (p.get("width") or "").strip() not in ("", "1", "[0:0]")
+                ),
+                None,
+            )
+            if state_out:
+                invariants.append({"kind": "onehot", "signals": [state_out], "expr": f"$onehot({state_out})"})
     elif all(k in out_names_lc for k in _TRAFFIC_LIGHTS):
         sigs = [out_names_lc[k] for k in _TRAFFIC_LIGHTS]
         invariants.append({"kind": "onehot", "signals": sigs, "expr": f"$onehot({{{', '.join(sigs)}}})"})
