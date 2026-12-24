@@ -79,3 +79,34 @@ ChipSutra is designed to deliver **accurate, fast, low-cost** end-to-end verific
 - **No self-grading:** an LLM never upgrades `unproven -> golden` or marks `draft -> sign-off`.
 - **No spec/RTL leakage:** `spec2tb` never inspects generated RTL during `spec2rtl -> spec2tb` verification, keeping the testbench an independent oracle.
 - **Honest tool labeling:** `is_tool_of_record` remains `False` for Verilator, Yosys, and SymbiYosys.
+
+---
+
+## 5. Continuous Calibration & Continuous Development Loop
+
+An agentic system stays accurate, fast, and cheap only if it **measures, calibrates, and improves from verified tool outcomes** on a regular cadence:
+
+```text
+Live / Nightly Eval Run -> Detect Failure & Latency Drift -> Calibrate (Prompts, RAG, Templates, Thresholds)
+       ^                                                                         |
+       |                                                                         v
+Verify on Unseen Specs & Update benchmarks/history.json <- Promote Verified Fail->Fix Pairs / Update Model
+```
+
+### A. What Gets Continuously Calibrated
+- **Latency & token budgets:** `_rag_chars`, `num_predict`, `max_rounds`, early-exit thresholds, and `-O0`/worker counts tuned against live `llm_ttft_ms`, `llm_ms`, and `closed_loop_ms`.
+- **Router & fallback thresholds:** `dv_planner.py` and `bench_claim.py` thresholds calibrated so known patterns hit 0-token deterministic paths without false-positive `"golden"` claims.
+- **Repair hints & RAG ranking:** recurring Verilator/sim failure codes (tracked via `sim_log_tail` and `failfix_log.py`) drive targeted hints in `rtlgen/loop.py` / `tb_llm_repair.py` and weight updates in `rag_vector.py`.
+- **Mutation & formal effectiveness:** track surviving mutants (`eq_to_neq`, `off_by_one`, `invert_nba`, etc.) to add stronger protocol/invariant checks and prevent self-calibrating monitors from masking bugs.
+- **KG & SVA coverage:** expand separated hierarchical KGs (`block`/`ip`/`subsystem`/`soc`/`chiplet`/`interchiplet`/`clock_reset_power`) and Verilator-linted `backend/knowledge/sva/*.sv` modules as new protocols fail or fall back.
+
+### B. Continuous Development Cadence
+- **Every PR (automated CI):** offline unit tests, snapshot drift checks, secret/debris guards, `golden-rtl` Verilator suite, and CodeQL.
+- **After every deploy (live smoke + benchmark):** verify `/api/health` (EDA tool versions, `z3`, RAG chunk count), run key `spec2tb`/`rtl2tb`/`spec2rtl` checks, and append real measured numbers to `benchmarks/history.json` -> regenerate `docs/assets/*.svg`.
+- **Weekly / nightly (unseen-spec eval):** run `eval-nightly.yml` across held-out specs (never used in training or templates) to catch regressions in first-try pass rate, repair convergence, mutation kill rate, and tokens per passing design.
+- **Monthly / milestone (model & mirror sync):** promote *only* tool-verified `(failure, verified_fix)` and lint-clean SVA/RTL examples into `models/chipsutra-vlsi/learning/` JSONL, fine-tune/update `chipsutra-vlsi:3b`, bump `VERSION` + `CHANGELOG.md`, and mirror to `ChipSutra-VLSI-LLM`.
+
+### C. Promotion Rule (Zero Unverified Feedback)
+- **Never** feed raw LLM outputs, unverified repairs, or downgraded `unproven` runs back into RAG, exemplar memory, or training JSONL.
+- Promote an artifact **only** when it clears real EDA gates (Verilator lint clean + sim pass + mutation kill where applicable).
+
