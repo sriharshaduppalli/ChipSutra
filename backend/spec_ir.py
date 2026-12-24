@@ -16,14 +16,28 @@ _PORT_LINE = re.compile(
 )
 # Line-leading `[^\S\n]*` (not `\s*`): `^\s*` under re.M rescans every blank-line run.
 _PORT_KV = re.compile(
-    r"(?im)^[^\S\n]*(?:[-*]\s+)?([A-Za-z_]\w*)\s*[:—-]\s*(input|output|inout|clock|reset)\b"
+    r"(?im)^[^\S\n]*(?:[-*•]\s+)?([A-Za-z_]\w*)\s*[:—-]\s*(input|output|inout|clock|reset)\b"
     r"(?:\s*(?:,\s*)?(\[[^\]]+\]|\d+\s*(?:-\s*)?bit))?",
 )
 # Markdown / ASCII table row: | name | input | 8-bit | ...   (also "in"/"out")
 _PORT_TABLE = re.compile(
     r"(?im)^[^\S\n]*(?:\|[^\S\n]*)?`?([A-Za-z_]\w*)`?\s*\|\s*(input|output|inout|in|out|clock|reset)\s*\|\s*([^|\n]*)",
 )
+# Tab-separated (TSV) port table row pasted from Docs/Notion/Word/Excel:
+#   load_val\tInput\t8\tclk\tData loaded when load == 1
+_PORT_TSV = re.compile(
+    r"(?im)^[ ]*`?([A-Za-z_]\w*)`?[ ]*\t[ ]*(input|output|inout|in|out|clock|reset)[ ]*(?:\t[ ]*([^\t\n]*))?",
+)
 _DIR_NORM = {"in": "input", "out": "output", "clock": "input", "reset": "input"}
+_HEADING_NOISE = re.compile(
+    r"^(?:overview|summary|introduction|background|interface(?:\s*/\s*port\s*list)?|"
+    r"port\s*list|ports|i/o|functional\s+behaviou?r(?:\s*&\s*priority)?|behaviou?r|"
+    r"clocking[,\s]+reset(?:\s*&\s*timing)?|timing(?:\s*&\s*clocking)?|"
+    r"corner\s*cases?(?:\s*&\s*lint(?:\s*rules?)?)?|lint(?:\s*rules?)?|"
+    r"verification(?:\s*&\s*sign[- ]?off(?:\s*checklist)?)?|sign[- ]?off(?:\s*checklist)?|"
+    r"architecture|notes|references|appendix|glossary|ppa(?:\s*targets)?)$",
+    re.I,
+)
 # English that follows "input"/"output" in prose without naming a pin.
 _PROSE_STOP = {
     "shall", "must", "should", "will", "may", "can", "is", "are", "was", "be", "been",
@@ -224,8 +238,24 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
     for m in _PORT_TABLE.finditer(blob):
         direction = _DIR_NORM.get(m.group(2).lower(), m.group(2).lower())
         cell = (m.group(3) or "").strip()
-        wm = re.search(r"(\[[^\]]+\]|\d+\s*-?\s*bits?)", cell, re.I)
-        _add(m.group(1), direction, wm.group(1) if wm else "")
+        wm = re.search(r"(\[[^\]]+\]|\d+\s*-?\s*bits?|\b\d+\b)", cell, re.I)
+        w = ""
+        if wm:
+            raw_w = wm.group(1).strip()
+            w = f"{raw_w}-bit" if raw_w.isdigit() and int(raw_w) > 1 else ("" if raw_w.isdigit() else raw_w)
+        _add(m.group(1), direction, w)
+    for m in _PORT_TSV.finditer(blob):
+        name = m.group(1)
+        if name.lower() in ("port", "signal", "pin", "name"):
+            continue
+        direction = _DIR_NORM.get(m.group(2).lower(), m.group(2).lower())
+        cell = (m.group(3) or "").strip()
+        wm = re.search(r"(\[[^\]]+\]|\d+\s*-?\s*bits?|\b\d+\b)", cell, re.I)
+        w = ""
+        if wm:
+            raw_w = wm.group(1).strip()
+            w = f"{raw_w}-bit" if raw_w.isdigit() and int(raw_w) > 1 else ("" if raw_w.isdigit() else raw_w)
+        _add(name, direction, w)
     for m in _PORT_KV.finditer(blob):
         direction = m.group(2).lower()
         if direction in ("clock",):
@@ -267,7 +297,7 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
 
     def _add_req(rid: str, body: str, kind: str = "") -> None:
         body = (body or "").strip()
-        if len(body) < 8:
+        if len(body) < 8 or _HEADING_NOISE.match(body):
             return
         key = f"REQ-{rid}"
         if key in seen_req:

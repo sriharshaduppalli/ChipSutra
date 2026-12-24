@@ -16,7 +16,7 @@ import re
 from typing import Any, Dict, List, Optional, Set
 
 _COMB_RE = re.compile(
-    r"\b(combinational|combinatorial|purely\s+comb(?:inational)?|no\s+clock|clockless|unclocked)\b",
+    r"\b(combinational(?!\s+(?:glitch|glitches|path|paths|delay|delays|loop|loops|logic)\b)|combinatorial|purely\s+comb(?:inational)?|no\s+clock|clockless|unclocked)\b",
     re.I,
 )
 _POS_EDGE_RE = re.compile(r"\b(posedge|rising\s+edge)\b", re.I)

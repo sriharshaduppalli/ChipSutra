@@ -113,7 +113,7 @@ def spec_width(raw: str) -> tuple[str, int]:
         num_end += 1
     if num_end > 0:
         rest = w_low[num_end:].lstrip(" -")
-        if rest.startswith("bit"):
+        if rest.startswith("bit") or rest == "":
             n = max(int(w_low[:num_end]), 1)
             return ("" if n == 1 else f"[{n - 1}:0]"), n
     return "", 1
