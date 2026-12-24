@@ -29,7 +29,7 @@
     "caddy": "caddy:2-alpine"
   },
   "eda": {
-    "oss_cad_suite_url": "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2024-12-20/oss-cad-suite-linux-x64-241220.tgz"
+    "oss_cad_suite_url": "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-24/oss-cad-suite-linux-x64-20261224.tgz"
   },
   "ports": {
     "backend": 8001,
