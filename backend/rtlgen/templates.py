@@ -17,11 +17,11 @@ from typing import Dict, List, Optional, Tuple
 from dv.contract.schema import Contract, Port
 from rtlgen.shell import module_name, rtl_header
 
-_COUNTER_RE = re.compile(r"\bcounter\b|\bincrement(?:s|ing)?\b|\bwraps?\s+from\b", re.I)
-_SAT_ADD_RE = re.compile(r"\bsaturat(?:ing|e|ion)\s+add(?:er)?\b|\bsat_add\b|\bclamp(?:s|ed)?\b", re.I)
-_MUX2_RE = re.compile(r"\b2\s*[:to]+\s*1\s*mux\b|\bmux\s*2\b|\bmultiplexer\b", re.I)
-_SHIFT_REG_RE = re.compile(r"\bshift\s*(?:_|\s)?reg(?:ister)?\b|\bshifts?\s+in\b", re.I)
-_ADDER_RE = re.compile(r"\b(?:n-?bit\s+)?adder\b|\bsum\s+(?:of|is|equals)\b", re.I)
+_COUNTER_RE = re.compile(r"(?<![A-Za-z0-9])counter(?![A-Za-z0-9])|\bincrement(?:s|ing)?\b|\bwraps?\s+from\b", re.I)
+_SAT_ADD_RE = re.compile(r"\bsaturat(?:ing|e|ion)\s+add(?:er)?\b|(?<![A-Za-z0-9])sat_add(?![A-Za-z0-9])|\bclamp(?:s|ed)?\b", re.I)
+_MUX2_RE = re.compile(r"\b2\s*[:to]+\s*1\s*mux\b|(?<![A-Za-z0-9])mux\s*2(?![A-Za-z0-9])|\bmultiplexer\b", re.I)
+_SHIFT_REG_RE = re.compile(r"(?<![A-Za-z0-9])shift\s*(?:_|\s)?reg(?:ister)?(?![A-Za-z0-9])|\bshifts?\s+in\b", re.I)
+_ADDER_RE = re.compile(r"\b(?:n-?bit\s+)?(?<![A-Za-z0-9])adder(?![A-Za-z0-9])|\bsum\s+(?:of|is|equals)\b", re.I)
 
 
 def _bits(p: Port) -> int:
