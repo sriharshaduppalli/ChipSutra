@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "stages": [
+    "parse_spec",
+    "spec2rtl",
+    "spec2tb"
+  ],
+  "verilator_available": true,
+  "models": [],
+  "results": [
+    {
+      "spec_id": "counter_en",
+      "kind": "template",
+      "runner": "chipsutra_agentic",
+      "parse": {
+        "status": "ok",
+        "ports": 4,
+        "clocks": 1,
+        "resets": 1,
+        "kg_nodes": 9,
+        "kg_edges": 13,
+        "invariants": [],
+        "sva_count": 0,
+        "llm_calls": 0,
+        "latency_ms": 6.2
+      },
+      "rtl": {
+        "status": "ok",
+        "engine": "template:counter_en",
+        "lint_ok": true,
+        "warnings": 0,
+        "contract_match": true,
+        "llm_calls": 0,
+        "latency_ms": 278.26
+      },
+      "tb": {
+        "status": "ok",
+        "oracle_isolated": true,
+        "has_scoreboard": true,
+        "lines": 211,
+        "llm_calls": 0,
+        "latency_ms": 3.07
+      }
+    },
+    {
+      "spec_id": "sat_add",
+      "kind": "template",
+      "runner": "chipsutra_agentic",
+      "parse": {
+        "status": "ok",
+        "ports": 4,
+        "clocks": 0,
+        "resets": 0,
+        "kg_nodes": 7,
+        "kg_edges": 7,
+        "invariants": [],
+        "sva_count": 0,
+        "llm_calls": 0,
+        "latency_ms": 0.48
+      },
+      "rtl": {
+        "status": "ok",
+        "engine": "template:sat_add",
+        "lint_ok": true,
+        "warnings": 0,
+        "contract_match": true,
+        "llm_calls": 0,
+        "latency_ms": 193.58
+      },
+      "tb": {
+        "status": "ok",
+        "oracle_isolated": true,
+        "has_scoreboard": true,
+        "lines": 75,
+        "llm_calls": 0,
+        "latency_ms": 0.06
+      }
+    },
+    {
+      "spec_id": "mux2",
+      "kind": "template",
+      "runner": "chipsutra_agentic",
+      "parse": {
+        "status": "ok",
+        "ports": 4,
+        "clocks": 0,
+        "resets": 0,
+        "kg_nodes": 6,
+        "kg_edges": 7,
+        "invariants": [],
+        "sva_count": 0,
+        "llm_calls": 0,
+        "latency_ms": 0.47
+      },
+      "rtl": {
+        "status": "ok",
+        "engine": "template:mux2",
+        "lint_ok": true,
+        "warnings": 0,
+        "contract_match": true,
+        "llm_calls": 0,
+        "latency_ms": 187.13
+      },
+      "tb": {
+        "status": "ok",
+        "oracle_isolated": true,
+        "has_scoreboard": true,
+        "lines": 186,
+        "llm_calls": 0,
+        "latency_ms": 0.08
+      }
+    },
+    {
+      "spec_id": "fsm_onehot_ctrl",
+      "kind": "novel",
+      "runner": "chipsutra_agentic",
+      "parse": {
+        "status": "ok",
+        "ports": 4,
+        "clocks": 1,
+        "resets": 1,
+        "kg_nodes": 9,
+        "kg_edges": 6,
+        "invariants": [
+          "onehot"
+        ],
+        "sva_count": 1,
+        "llm_calls": 0,
+        "latency_ms": 0.53
+      },
+      "rtl": {
+        "status": "needs_llm",
+        "engine": "llm_lane",
+        "lint_ok": null,
+        "warnings": null,
+        "contract_match": null,
+        "llm_calls": 0,
+        "latency_ms": 0.01
+      },
+      "tb": {
+        "status": "ok",
+        "oracle_isolated": true,
+        "has_scoreboard": false,
+        "lines": 187,
+        "llm_calls": 0,
+        "latency_ms": 0.1
+      }
+    },
+    {
+      "spec_id": "crc8_gen",
+      "kind": "novel",
+      "runner": "chipsutra_agentic",
+      "parse": {
+        "status": "ok",
+        "ports": 5,
+        "clocks": 1,
+        "resets": 1,
+        "kg_nodes": 10,
+        "kg_edges": 9,
+        "invariants": [
+          "crc8"
+        ],
+        "sva_count": 1,
+        "llm_calls": 0,
+        "latency_ms": 0.43
+      },
+      "rtl": {
+        "status": "needs_llm",
+        "engine": "llm_lane",
+        "lint_ok": null,
+        "warnings": null,
+        "contract_match": null,
+        "llm_calls": 0,
+        "latency_ms": 0.0
+      },
+      "tb": {
+        "status": "ok",
+        "oracle_isolated": true,
+        "has_scoreboard": false,
+        "lines": 229,
+        "llm_calls": 0,
+        "latency_ms": 1.29
+      }
+    }
+  ]
+}
