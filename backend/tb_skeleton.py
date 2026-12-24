@@ -254,7 +254,7 @@ def detect_stream_model(roles: Dict[str, Any]) -> Optional[dict]:
     return None
 
 
-def detect_comb_arith_model(roles: Dict[str, Any]) -> Optional[dict]:
+def detect_comb_arith_model(roles: Dict[str, Any], module_name: str = "") -> Optional[dict]:
     """Detect combinational adder / adder+cout / saturating adder: a[W], b[W] -> sum[W], [flag[1]]."""
     if roles.get("clk") or roles.get("rst"):
         return None
@@ -273,8 +273,7 @@ def detect_comb_arith_model(roles: Dict[str, Any]) -> Optional[dict]:
     if len(outs) == 2 and len(flag_outs) != 1:
         return None
     sum_p = data_outs[0]
-    if sum_p["name"].lower() not in {"sum", "y", "result", "dout", "out"}:
-        return None
+    sn = sum_p["name"].lower()
     kind = "adder"
     flag_p = flag_outs[0] if flag_outs else None
     if flag_p is not None:
@@ -284,6 +283,12 @@ def detect_comb_arith_model(roles: Dict[str, Any]) -> Optional[dict]:
         elif fn in {"cout", "carry", "c_out", "carry_out"}:
             kind = "adder_cout"
         else:
+            return None
+        if sn not in {"sum", "y", "result", "dout", "out"}:
+            return None
+    else:
+        # Never hijack arbitrary 2-input combinational modules (e.g. mixers/ALU/XOR)
+        if sn != "sum" and "add" not in (module_name or "").lower():
             return None
     return {"kind": kind, "a": ins[0], "b": ins[1], "sum": sum_p, "flag": flag_p, "width": w0}
 
@@ -1705,7 +1710,7 @@ def render_class_sv_tb(
             return apply_scale_emit(sv, module)
         except Exception:
             return sv
-    arith = detect_comb_arith_model(roles)
+    arith = detect_comb_arith_model(roles, module_name=name)
     if arith and not scoreboard_fill:
         return render_comb_arith_tb(module, arith, cycles=cycles, seed=seed)
     try:
