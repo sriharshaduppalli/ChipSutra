@@ -1,0 +1,260 @@
+"""Pure-stdlib hierarchical decomposition planner for complex spec2rtl designs.
+
+Splits complex specifications (e.g. SPI/UART/I2C controllers with clock dividers,
+shift registers, CDC synchronizers, and FSMs) into small, independently verifiable
+sub-blocks so deterministic 0-token templates handle standard infrastructure and
+small/fast models only synthesize compact control logic.
+
+Honesty invariants:
+- Never invents, drops, or renames top-level Contract ports.
+- Deterministic 0-token RTL is emitted ONLY for exact, well-specified leaf blocks
+  (`clk_div`, `cdc_sync_3ff`). Control/FSM/top wrappers remain marked `llm` until
+  real EDA tools lint and verify them.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+from dv.contract.schema import Contract
+
+_CLK_DIV_RE = re.compile(r"\b(?:clk_div|clock\s+div(?:ider)?|baud\s*(?:gen|rate)|prescaler)\b", re.I)
+_CDC_RE = re.compile(
+    r"\b(?:cdc|synchronizer|synchroniser|[23]-?(?:ff|flip[- ]?flop)|"
+    r"clock\s+domain\s+crossing|async\s+fifo)\b",
+    re.I,
+)
+_SHIFT_RE = re.compile(r"\b(?:shift[- _]?reg(?:ister)?|tx_reg|rx_reg|mosi|miso|full[- ]duplex)\b", re.I)
+_FSM_RE = re.compile(r"\b(?:fsm|state\s+machine|onehot|one-hot)\b", re.I)
+_STATE_TOKEN_RE = re.compile(r"\b(IDLE|INIT|LOAD|START|SHIFT|DATA|WAIT|TX|RX|ACK|STOP|DONE|ERROR)\b")
+
+
+@dataclass
+class SubBlock:
+    id: str
+    name: str
+    kind: str  # "template" | "llm" | "wrapper"
+    engine_hint: str  # "template:clk_div" | "template:cdc_sync" | "llm_tier1" | "llm_tier2"
+    summary: str
+    depends_on: List[str] = field(default_factory=list)
+    states: List[str] = field(default_factory=list)
+    rtl: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "kind": self.kind,
+            "engine_hint": self.engine_hint,
+            "summary": self.summary,
+            "depends_on": list(self.depends_on),
+            "states": list(self.states),
+            "has_rtl": bool(self.rtl),
+        }
+
+
+@dataclass
+class DecompPlan:
+    top_module: str
+    should_decompose: bool
+    sub_blocks: List[SubBlock] = field(default_factory=list)
+    template_count: int = 0
+    llm_count: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "top_module": self.top_module,
+            "should_decompose": self.should_decompose,
+            "template_count": self.template_count,
+            "llm_count": self.llm_count,
+            "sub_blocks": [b.to_dict() for b in self.sub_blocks],
+        }
+
+
+def render_clk_div_sv(module_name: str, *, div_bits: int = 8, active_low_rst: bool = True) -> str:
+    """Emit a lint-clean parameterized clock-divider tick generator."""
+    rst = "rst_n" if active_low_rst else "rst"
+    edge = f"negedge {rst}" if active_low_rst else f"posedge {rst}"
+    rst_cond = f"!{rst}" if active_low_rst else rst
+    w = max(int(div_bits), 2)
+    return "\n".join([
+        f"module {module_name} #(",
+        f"  parameter int DIV_W = {w}",
+        ") (",
+        "  input  logic             clk,",
+        f"  input  logic             {rst},",
+        "  input  logic             en,",
+        "  input  logic [DIV_W-1:0] div_val,",
+        "  output logic             tick",
+        ");",
+        "  logic [DIV_W-1:0] cnt_q;",
+        f"  always_ff @(posedge clk or {edge}) begin",
+        f"    if ({rst_cond}) begin",
+        "      cnt_q <= '0;",
+        "      tick  <= 1'b0;",
+        "    end else if (en) begin",
+        "      if (cnt_q >= div_val) begin",
+        "        cnt_q <= '0;",
+        "        tick  <= 1'b1;",
+        "      end else begin",
+        "        cnt_q <= cnt_q + 1'b1;",
+        "        tick  <= 1'b0;",
+        "      end",
+        "    end else begin",
+        "      cnt_q <= '0;",
+        "      tick  <= 1'b0;",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_cdc_sync_sv(module_name: str, *, stages: int = 3, active_low_rst: bool = True) -> str:
+    """Emit a lint-clean multi-stage flip-flop synchronizer with edge flags."""
+    n = max(int(stages), 2)
+    rst = "rst_n" if active_low_rst else "rst"
+    edge = f"negedge {rst}" if active_low_rst else f"posedge {rst}"
+    rst_cond = f"!{rst}" if active_low_rst else rst
+    return "\n".join([
+        f"module {module_name} #(",
+        f"  parameter int STAGES = {n}",
+        ") (",
+        "  input  logic clk,",
+        f"  input  logic {rst},",
+        "  input  logic async_in,",
+        "  output logic sync_out,",
+        "  output logic rise_pulse,",
+        "  output logic fall_pulse",
+        ");",
+        "  logic [STAGES-1:0] sync_q;",
+        f"  always_ff @(posedge clk or {edge}) begin",
+        f"    if ({rst_cond}) begin",
+        "      sync_q <= '0;",
+        "    end else begin",
+        "      sync_q <= {sync_q[STAGES-2:0], async_in};",
+        "    end",
+        "  end",
+        "  assign sync_out   = sync_q[STAGES-1];",
+        "  assign rise_pulse = (STAGES >= 2) ? (sync_q[STAGES-2] & ~sync_q[STAGES-1]) : 1'b0;",
+        "  assign fall_pulse = (STAGES >= 2) ? (~sync_q[STAGES-2] & sync_q[STAGES-1]) : 1'b0;",
+        "endmodule",
+        "",
+    ])
+
+
+def _extract_states(blob: str) -> List[str]:
+    lines = blob.splitlines()
+    fsm_lines = [ln for ln in lines if _FSM_RE.search(ln) or "->" in ln or "\u2192" in ln]
+    search_text = "\n".join(fsm_lines) if fsm_lines else blob
+    seen = set()
+    out: List[str] = []
+    for m in _STATE_TOKEN_RE.finditer(search_text):
+        tok = m.group(1)
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+def plan_decomposition(spec: Optional[Contract], spec_text: str = "") -> DecompPlan:
+    """Build a deterministic sub-block DAG for a complex specification."""
+    top = (spec.design.name if spec and spec.design.name else "") or "dut"
+    blob = " ".join(
+        [
+            spec_text or "",
+            *(r.text or "" for r in (spec.requirements if spec else ())),
+            *(p.name for p in (spec.ports if spec else ())),
+        ]
+    )
+    active_low = True
+    if spec and spec.resets:
+        active_low = (spec.resets[0].active or "low").lower() == "low"
+
+    blocks: List[SubBlock] = []
+    leaf_ids: List[str] = []
+
+    if _CLK_DIV_RE.search(blob):
+        bid = "clk_div"
+        bname = f"{top}_clk_div"
+        blocks.append(
+            SubBlock(
+                id=bid,
+                name=bname,
+                kind="template",
+                engine_hint="template:clk_div",
+                summary="Parameterized clock-divider tick generator",
+                rtl=render_clk_div_sv(bname, active_low_rst=active_low),
+            )
+        )
+        leaf_ids.append(bid)
+
+    if _CDC_RE.search(blob):
+        bid = "cdc_sync"
+        bname = f"{top}_cdc_sync"
+        stages = 3 if re.search(r"\b3-?(?:ff|flip[- ]?flop|stage)\b", blob, re.I) else 2
+        blocks.append(
+            SubBlock(
+                id=bid,
+                name=bname,
+                kind="template",
+                engine_hint=f"template:cdc_sync_{stages}ff",
+                summary=f"{stages}-stage flip-flop synchronizer with rising/falling edge pulses",
+                rtl=render_cdc_sync_sv(bname, stages=stages, active_low_rst=active_low),
+            )
+        )
+        leaf_ids.append(bid)
+
+    if _SHIFT_RE.search(blob):
+        bid = "shift_reg"
+        blocks.append(
+            SubBlock(
+                id=bid,
+                name=f"{top}_shift_reg",
+                kind="llm",
+                engine_hint="llm_tier1",
+                summary="Serial/parallel shift register datapath",
+                depends_on=["clk_div"] if "clk_div" in leaf_ids else [],
+            )
+        )
+        leaf_ids.append(bid)
+
+    states = _extract_states(spec_text or blob)
+    if _FSM_RE.search(blob) or len(states) >= 2:
+        bid = "fsm_ctrl"
+        blocks.append(
+            SubBlock(
+                id=bid,
+                name=f"{top}_fsm",
+                kind="llm",
+                engine_hint="llm_tier1" if len(states) <= 4 else "llm_tier2",
+                summary=f"Control FSM ({' -> '.join(states) if states else 'states from spec'})",
+                depends_on=[d for d in leaf_ids if d in ("clk_div", "cdc_sync")],
+                states=states,
+            )
+        )
+        leaf_ids.append(bid)
+
+    should = len(blocks) >= 2 or (spec is not None and len(spec.ports) >= 10 and bool(blocks))
+    if should:
+        blocks.append(
+            SubBlock(
+                id="top_wrapper",
+                name=top,
+                kind="wrapper",
+                engine_hint="llm_tier1",
+                summary=f"Structural top-level wrapper matching all {len(spec.ports) if spec else 0} Contract ports",
+                depends_on=list(leaf_ids),
+            )
+        )
+
+    tpl_n = sum(1 for b in blocks if b.kind == "template")
+    llm_n = sum(1 for b in blocks if b.kind != "template")
+    return DecompPlan(
+        top_module=top,
+        should_decompose=should,
+        sub_blocks=blocks if should else [],
+        template_count=tpl_n if should else 0,
+        llm_count=llm_n if should else 0,
+    )
