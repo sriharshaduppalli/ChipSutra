@@ -75,6 +75,14 @@ def _ambiguities(ir: Dict[str, Any], blob: str, contract: Contract) -> List[Ambi
     note = (ir.get("timing") or {}).get("note")
     if note:
         add(f"Timing is inconsistent: {note}. Which value is correct?", "stated clocks per bit", True)
+    sym_widths = ir.get("symbolic_widths") or {}
+    if sym_widths:
+        pairs = ", ".join(f"`{k}`={v}" for k, v in sym_widths.items())
+        add(
+            f"Symbolic port width(s) need concrete bit widths or parameter defaults: {pairs}.",
+            "",
+            True,
+        )
     return out
 
 

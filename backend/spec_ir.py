@@ -25,17 +25,19 @@ _PORT_TABLE = re.compile(
 )
 # Tab-separated (TSV) port table row pasted from Docs/Notion/Word/Excel:
 #   load_val\tInput\t8\tclk\tData loaded when load == 1
+#   busy / done\tOutput\t1\tTransaction status / completion strobe
 _PORT_TSV = re.compile(
-    r"(?im)^[ ]*`?([A-Za-z_]\w*)`?[ ]*\t[ ]*(input|output|inout|in|out|clock|reset)[ ]*(?:\t[ ]*([^\t\n]*))?",
+    r"(?im)^[ ]*`?([A-Za-z_]\w*(?:[ ]*/[ ]*[A-Za-z_]\w*)*)`?[ ]*\t[ ]*(input|output|inout|in|out|clock|reset)\b[^\t\n]*(?:\t[ ]*([^\t\n]*))?",
 )
 _DIR_NORM = {"in": "input", "out": "output", "clock": "input", "reset": "input"}
 _HEADING_NOISE = re.compile(
-    r"^(?:overview|summary|introduction|background|interface(?:\s*/\s*port\s*list)?|"
+    r"^(?:(?:scope\s*&\s*)?overview|summary|introduction|background|interface(?:\s*/\s*port\s*list)?|"
     r"port\s*list|ports|i/o|functional\s+behaviou?r(?:\s*&\s*priority)?|behaviou?r|"
-    r"clocking[,\s]+reset(?:\s*&\s*timing)?|timing(?:\s*&\s*clocking)?|"
-    r"corner\s*cases?(?:\s*&\s*lint(?:\s*rules?)?)?|lint(?:\s*rules?)?|"
+    r"clocking[,\s&]+(?:mode\s+timing|reset(?:\s*&\s*timing)?)|timing(?:\s*&\s*clocking)?|"
+    r"internal\s+architecture(?:\s*&\s*fsm)?|architecture(?:\s*&\s*fsm)?|"
+    r"(?:reset[,\s]+)?corner\s*cases?(?:\s*&\s*(?:lint(?:\s*rules?)?|verification))?|lint(?:\s*rules?)?|"
     r"verification(?:\s*&\s*sign[- ]?off(?:\s*checklist)?)?|sign[- ]?off(?:\s*checklist)?|"
-    r"architecture|notes|references|appendix|glossary|ppa(?:\s*targets)?)$",
+    r"notes|references|appendix|glossary|ppa(?:\s*targets)?)$",
     re.I,
 )
 # English that follows "input"/"output" in prose without naming a pin.
@@ -244,9 +246,11 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
             raw_w = wm.group(1).strip()
             w = f"{raw_w}-bit" if raw_w.isdigit() and int(raw_w) > 1 else ("" if raw_w.isdigit() else raw_w)
         _add(m.group(1), direction, w)
+    symbolic_widths: Dict[str, str] = {}
     for m in _PORT_TSV.finditer(blob):
-        name = m.group(1)
-        if name.lower() in ("port", "signal", "pin", "name"):
+        raw_name = m.group(1)
+        names = [part.strip() for part in raw_name.split("/") if part.strip()]
+        if not names or all(n.lower() in ("port", "signal", "pin", "name") for n in names):
             continue
         direction = _DIR_NORM.get(m.group(2).lower(), m.group(2).lower())
         cell = (m.group(3) or "").strip()
@@ -255,7 +259,14 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
         if wm:
             raw_w = wm.group(1).strip()
             w = f"{raw_w}-bit" if raw_w.isdigit() and int(raw_w) > 1 else ("" if raw_w.isdigit() else raw_w)
-        _add(name, direction, w)
+        else:
+            sm = re.fullmatch(r"([A-Z][A-Z0-9_]{0,15})", cell)
+            if sm:
+                for n in names:
+                    symbolic_widths[n] = sm.group(1)
+        for n in names:
+            if n.lower() not in ("port", "signal", "pin", "name"):
+                _add(n, direction, w)
     for m in _PORT_KV.finditer(blob):
         direction = m.group(2).lower()
         if direction in ("clock",):
@@ -271,6 +282,8 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
         re.I,
     ):
         if m.group(3).lower() in _PROSE_STOP and not (m.group(2) or m.group(4)):
+            continue
+        if m.group(3) in symbolic_widths.values() and not (m.group(2) or m.group(4)):
             continue
         if _inside_parens(blob, m.start()):
             # "- a[7:0] (8-bit input operand)" describes port `a`; `operand` is prose.
@@ -343,6 +356,7 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
         "reset_style": _reset_style(blob),
         "clocks": clocks[:4],
         "resets": resets[:4],
+        "symbolic_widths": symbolic_widths,
         "port_count": len(ports),
         "requirement_count": len(reqs),
         "verification_item_count": len(ver_items),
