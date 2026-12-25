@@ -19,7 +19,14 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from dv.contract import contract_from_spec
 from dv.contract.schema import Contract
-from rtlgen import check_rtl, match_block_rtl_template, refine_rtl, rtl_summary
+from rtlgen import (
+    check_rtl,
+    match_block_rtl_template,
+    refine_rtl,
+    rtl_summary,
+    score_spec_complexity,
+    should_escalate_after_round,
+)
 from spec_kg import build_spec_kg, spec_kg_summary
 from tb_spec_fill import detect_spec_invariants, render_spec_invariant_sva
 
@@ -49,6 +56,8 @@ class AgentResult:
     rtl_engine: str = ""
     rtl_template: Optional[str] = None
     rtl_summary: Dict[str, Any] = field(default_factory=dict)
+    rtl_route: Dict[str, Any] = field(default_factory=dict)
+    escalation_reason: Optional[str] = None
     spec_kg: Dict[str, Any] = field(default_factory=dict)
     invariants: List[Dict[str, Any]] = field(default_factory=list)
     invariant_sva: List[str] = field(default_factory=list)
@@ -70,6 +79,8 @@ class AgentResult:
             "rtl_engine": self.rtl_engine,
             "rtl_template": self.rtl_template,
             "rtl_summary": self.rtl_summary,
+            "rtl_route": self.rtl_route,
+            "escalation_reason": self.escalation_reason,
             "spec_kg": self.spec_kg,
             "invariants": self.invariants,
             "invariant_sva": self.invariant_sva,
@@ -139,6 +150,7 @@ async def run_agentic_pipeline(
     budget: Optional[AgentBudget] = None,
     contract: Optional[Contract] = None,
     rtl_llm_fn: Optional[Spec2RtlFn] = None,
+    escalate_llm_fn: Optional[Spec2RtlFn] = None,
     rtl_check_fn: Optional[Callable[[str, Optional[Contract]], Dict[str, Any]]] = None,
     spec2tb_fn: Optional[Spec2TbFn] = None,
     sim_fn: Optional[SimFn] = None,
@@ -191,53 +203,79 @@ async def run_agentic_pipeline(
 
     s_t0 = time.perf_counter()
     res.steps += 1
+    route = score_spec_complexity(spec, spec_text)
+    res.rtl_route = route.to_dict()
     tpl = match_block_rtl_template(spec)
     if tpl is not None:
         res.rtl = tpl["rtl"]
         res.rtl_engine = "template"
         res.rtl_template = tpl["template"]
+        res.rtl_route["tier"] = 0
         rtl_check = await asyncio.to_thread(check_fn, res.rtl, spec)
         res.rtl_summary = rtl_summary(rtl_check, rounds=0, header_restored=False)
         await emit("spec2rtl", "ok", f"Deterministic block template `{tpl['template']}` (0 LLM tokens)", label=res.rtl_summary.get("label"))
-    elif rtl_llm_fn is not None and res.llm_calls < cfg.max_llm_calls:
-        res.llm_calls += 1
-        draft = await rtl_llm_fn(spec_text, spec)
-
-        async def _complete_repair(prompt_txt: str) -> str:
-            if res.llm_calls >= cfg.max_llm_calls:
-                raise RuntimeError("max_llm_calls")
-            res.llm_calls += 1
-            return await rtl_llm_fn(prompt_txt, spec)
-
-        refined = None
-        async for ev in refine_rtl(
-            draft,
-            spec=spec,
-            complete=_complete_repair,
-            max_rounds=cfg.max_repair_rounds,
-            check=check_fn,
-        ):
-            if ev["type"] == "round":
-                await emit(
-                    "spec2rtl",
-                    "round",
-                    f"RTL attempt {ev['round'] + 1}: {ev['label']}",
-                    round=ev["round"],
-                    early_exit=bool(ev.get("early_exit")),
-                )
-            elif ev["type"] == "result":
-                refined = ev
-        if refined is not None:
-            res.rtl = refined["rtl"]
-            res.rtl_engine = "llm_repaired" if refined["rounds"] else "llm"
-            res.rtl_summary = rtl_summary(
-                refined["result"],
-                rounds=refined["rounds"],
-                header_restored=refined["header_restored"],
-            )
     else:
-        res.stopped_reason = "no_rtl_provider"
-        await emit("spec2rtl", "skipped", "No deterministic template matched and no LLM provider configured")
+        async def _run_llm_lane(fn: Spec2RtlFn, engine_base: str) -> None:
+            res.llm_calls += 1
+            draft = await fn(spec_text, spec)
+
+            async def _complete_repair(prompt_txt: str) -> str:
+                if res.llm_calls >= cfg.max_llm_calls:
+                    raise RuntimeError("max_llm_calls")
+                res.llm_calls += 1
+                return await fn(prompt_txt, spec)
+
+            refined = None
+            async for ev in refine_rtl(
+                draft,
+                spec=spec,
+                complete=_complete_repair,
+                max_rounds=cfg.max_repair_rounds,
+                check=check_fn,
+            ):
+                if ev["type"] == "round":
+                    await emit(
+                        "spec2rtl",
+                        "round",
+                        f"RTL attempt {ev['round'] + 1} ({engine_base}): {ev['label']}",
+                        round=ev["round"],
+                        early_exit=bool(ev.get("early_exit")),
+                    )
+                elif ev["type"] == "result":
+                    refined = ev
+            if refined is not None:
+                res.rtl = refined["rtl"]
+                res.rtl_engine = f"{engine_base}_repaired" if refined["rounds"] else engine_base
+                res.rtl_summary = rtl_summary(
+                    refined["result"],
+                    rounds=refined["rounds"],
+                    header_restored=refined["header_restored"],
+                )
+
+        if route.tier >= 2 and escalate_llm_fn is not None and res.llm_calls < cfg.max_llm_calls:
+            res.escalation_reason = "complexity:" + ",".join(route.reasons)
+            await emit("spec2rtl", "route", f"Escalated to Tier 2 ({res.escalation_reason})", route=res.rtl_route)
+            await _run_llm_lane(escalate_llm_fn, "llm_tier2")
+        elif rtl_llm_fn is not None and res.llm_calls < cfg.max_llm_calls:
+            if route.tier >= 2 and escalate_llm_fn is None:
+                res.escalation_reason = "recommended_tier2_unavailable"
+                await emit("spec2rtl", "route", "Tier 2 recommended but no escalation model configured; using Tier 1", route=res.rtl_route)
+            await _run_llm_lane(rtl_llm_fn, "llm")
+            if (
+                should_escalate_after_round(res.rtl_summary)
+                and escalate_llm_fn is not None
+                and res.llm_calls < cfg.max_llm_calls
+            ):
+                prev_label = str(res.rtl_summary.get("label") or "unknown")
+                res.escalation_reason = f"tier1_failed:{prev_label}"
+                await emit("spec2rtl", "route", f"Tier 1 ended `{prev_label}`; escalating to Tier 2", route=res.rtl_route)
+                await _run_llm_lane(escalate_llm_fn, "llm_tier2")
+        elif escalate_llm_fn is not None and res.llm_calls < cfg.max_llm_calls:
+            res.escalation_reason = "tier1_unavailable"
+            await _run_llm_lane(escalate_llm_fn, "llm_tier2")
+        else:
+            res.stopped_reason = "no_rtl_provider"
+            await emit("spec2rtl", "skipped", "No deterministic template matched and no LLM provider configured")
     mark("spec2rtl", s_t0)
 
     # 3) Independent spec2tb (NEVER passes res.rtl -> preserves oracle independence)
