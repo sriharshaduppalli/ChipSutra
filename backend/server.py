@@ -9022,20 +9022,25 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         max_wall_s=inp.max_wall_s,
     )
 
-    async def _rtl_llm_fn(prompt_or_spec: str, spec_contract) -> str:
+    def _build_spec2rtl_prompt(prompt_or_spec: str, spec_contract) -> str:
         from hsir import build_hsir, hsir_prompt_block
         from rtlgen.shell import shell_prompt_block
-        from tb_lint import extract_sv
 
+        if "module " in prompt_or_spec:
+            return prompt_or_spec
         shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
         hsir_hint = ""
-        if spec_contract is not None and "module " not in prompt_or_spec:
+        if spec_contract is not None:
             try:
                 hsir_hint = hsir_prompt_block(build_hsir(prompt_or_spec, contract=spec_contract).to_dict())
             except Exception:
                 hsir_hint = ""
-        parts = [p for p in (hsir_hint, shell_hint, prompt_or_spec) if p]
-        full_prompt = "\n\n".join(parts) if "module " not in prompt_or_spec else prompt_or_spec
+        return "\n\n".join(p for p in (hsir_hint, shell_hint, prompt_or_spec) if p)
+
+    async def _call_spec2rtl_llm(prompt_or_spec: str, spec_contract, *, provider: str, model: str, tier: str, num_predict: int) -> str:
+        from tb_lint import extract_sv
+
+        full_prompt = _build_spec2rtl_prompt(prompt_or_spec, spec_contract)
         async with acquire_compute_slot("llm", user_id=user["id"]):
             raw, _mod = await _llm_complete_once(
                 full_prompt,
@@ -9043,45 +9048,36 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                     "You are ChipSutra-VLSI, a principal SystemVerilog RTL engineer. "
                     "Return ONLY syntactically valid, Verilator -Wall clean SystemVerilog module code."
                 ),
-                provider=inp.model_provider or "ollama",
-                model=inp.model_name or "",
-                tier="3b",
+                provider=provider,
+                model=model,
+                tier=tier,
                 module="spec2rtl",
-                num_predict=1024,
+                num_predict=num_predict,
             )
         return extract_sv(raw) or raw
+
+    async def _rtl_llm_fn(prompt_or_spec: str, spec_contract) -> str:
+        return await _call_spec2rtl_llm(
+            prompt_or_spec,
+            spec_contract,
+            provider=inp.model_provider or "ollama",
+            model=inp.model_name or "",
+            tier="3b",
+            num_predict=1024,
+        )
 
     _tier2_model = (os.environ.get("CHIPSUTRA_TIER2_MODEL") or "").strip()
     _tier2_provider = (os.environ.get("CHIPSUTRA_TIER2_PROVIDER") or inp.model_provider or "ollama").strip()
 
     async def _escalate_llm_fn(prompt_or_spec: str, spec_contract) -> str:
-        from hsir import build_hsir, hsir_prompt_block
-        from rtlgen.shell import shell_prompt_block
-        from tb_lint import extract_sv
-
-        shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
-        hsir_hint = ""
-        if spec_contract is not None and "module " not in prompt_or_spec:
-            try:
-                hsir_hint = hsir_prompt_block(build_hsir(prompt_or_spec, contract=spec_contract).to_dict())
-            except Exception:
-                hsir_hint = ""
-        parts = [p for p in (hsir_hint, shell_hint, prompt_or_spec) if p]
-        full_prompt = "\n\n".join(parts) if "module " not in prompt_or_spec else prompt_or_spec
-        async with acquire_compute_slot("llm", user_id=user["id"]):
-            raw, _mod = await _llm_complete_once(
-                full_prompt,
-                system=(
-                    "You are ChipSutra-VLSI, a principal SystemVerilog RTL engineer. "
-                    "Return ONLY syntactically valid, Verilator -Wall clean SystemVerilog module code."
-                ),
-                provider=_tier2_provider,
-                model=_tier2_model,
-                tier="7b",
-                module="spec2rtl",
-                num_predict=2048,
-            )
-        return extract_sv(raw) or raw
+        return await _call_spec2rtl_llm(
+            prompt_or_spec,
+            spec_contract,
+            provider=_tier2_provider,
+            model=_tier2_model,
+            tier="7b",
+            num_predict=2048,
+        )
 
     async def _stream():
         q: asyncio.Queue = asyncio.Queue()

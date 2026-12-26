@@ -58,6 +58,12 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
   const verdict = result?.verdict;
   const mut = result?.mutation;
   const promotion = donePayload?.promotion;
+  const hsir = result?.hsir;
+  const hsirVal = result?.hsir_validation;
+  const manifest = donePayload?.manifest || result?.manifest;
+  const route = result?.rtl_route;
+  const subBlocks = result?.sub_block_results || [];
+  const warnings = hsirVal?.warnings || [];
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-4 text-slate-100 shadow-xl">
@@ -127,6 +133,21 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
             <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">verdict: {verdict}</span>
             <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">engine: {result.rtl_engine || "none"}</span>
             <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">llm_calls: {result.llm_calls}</span>
+            {route && (
+              <span className="rounded bg-sky-500/15 px-2 py-0.5 font-mono text-sky-300">
+                tier: {route.tier} (score {route.score})
+              </span>
+            )}
+            {hsir?.design_family?.id && (
+              <span className="rounded bg-indigo-500/15 px-2 py-0.5 font-mono text-indigo-300">
+                {hsir.design_family.id} · {hsir.hierarchy_level?.id || "L1"}
+              </span>
+            )}
+            {manifest?.quality_tier && (
+              <span className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono text-emerald-300">
+                {manifest.quality_tier}
+              </span>
+            )}
             {mut && (
               <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">
                 mutants: {mut.killed}/{mut.total}
@@ -136,6 +157,49 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
               total: {result.timings_ms?.total ?? 0} ms
             </span>
           </div>
+
+          {result.escalation_reason && (
+            <div className="rounded border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 font-mono text-[11px] text-sky-200">
+              escalation: {result.escalation_reason}
+            </div>
+          )}
+
+          {warnings.length > 0 && (
+            <div className="rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              <div className="mb-1 font-semibold">
+                HSIR Warnings ({warnings.length}) — ambiguities & spec gaps
+              </div>
+              <ul className="space-y-0.5 font-mono text-[11px] text-amber-100/90">
+                {warnings.slice(0, 6).map((w, idx) => (
+                  <li key={idx}>[{w.code}] {w.detail}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {subBlocks.length > 0 && (
+            <div className="rounded border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs">
+              <div className="mb-1.5 font-semibold text-slate-200">
+                Decomposition Sub-Blocks ({subBlocks.length})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {subBlocks.map((b) => (
+                  <span
+                    key={b.id}
+                    className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                      b.status === "template_ok"
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : b.status === "template_fail"
+                          ? "bg-red-500/15 text-red-300"
+                          : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {b.id}: {b.status}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
 
           {promotion && (
             <div className="flex items-center gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-200">
@@ -147,20 +211,28 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
           )}
 
           <div className="flex gap-2 text-xs">
-            {["rtl", "tb_sv"].map((tab) => (
+            {[
+              { id: "rtl", label: "Generated RTL" },
+              { id: "tb_sv", label: "Independent spec2tb" },
+              { id: "hsir", label: "HSIR / Manifest" },
+            ].map((tab) => (
               <button
-                key={tab}
-                onClick={() => setActiveTab(tab)}
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
                 className={`rounded px-2.5 py-1 font-mono ${
-                  activeTab === tab ? "bg-emerald-600/30 text-emerald-300" : "bg-slate-800 text-slate-400 hover:text-white"
+                  activeTab === tab.id ? "bg-emerald-600/30 text-emerald-300" : "bg-slate-800 text-slate-400 hover:text-white"
                 }`}
               >
-                {tab === "rtl" ? "Generated RTL" : "Independent spec2tb"}
+                {tab.label}
               </button>
             ))}
           </div>
           <pre className="max-h-72 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
-            {(activeTab === "rtl" ? donePayload?.rtl : donePayload?.tb_sv) || "// Empty"}
+            {activeTab === "rtl"
+              ? donePayload?.rtl || "// Empty"
+              : activeTab === "tb_sv"
+                ? donePayload?.tb_sv || "// Empty"
+                : JSON.stringify({ hsir, hsir_validation: hsirVal, manifest }, null, 2)}
           </pre>
         </div>
       )}
