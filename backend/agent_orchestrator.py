@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from dv.contract import contract_from_spec
 from dv.contract.schema import Contract
 from hsir import build_execution_manifest, build_hsir, validate_hsir
+from vplan import build_vplan, update_vplan_status
 from rtlgen import (
     check_rtl,
     match_block_rtl_template,
@@ -66,6 +67,7 @@ class AgentResult:
     leaf_rtl: str = ""
     hsir: Dict[str, Any] = field(default_factory=dict)
     hsir_validation: Dict[str, Any] = field(default_factory=dict)
+    vplan: Dict[str, Any] = field(default_factory=dict)
     manifest: Dict[str, Any] = field(default_factory=dict)
     spec_kg: Dict[str, Any] = field(default_factory=dict)
     invariants: List[Dict[str, Any]] = field(default_factory=list)
@@ -95,6 +97,7 @@ class AgentResult:
             "leaf_rtl": self.leaf_rtl,
             "hsir": self.hsir,
             "hsir_validation": self.hsir_validation,
+            "vplan": self.vplan,
             "manifest": self.manifest,
             "spec_kg": self.spec_kg,
             "invariants": self.invariants,
@@ -208,6 +211,7 @@ async def run_agentic_pipeline(
     res.invariant_sva = render_spec_invariant_sva(mod_dict, reqs)
     res.hsir = build_hsir(spec_text, contract=spec).to_dict()
     res.hsir_validation = validate_hsir(res.hsir)
+    res.vplan = build_vplan(spec, res.hsir, res.invariants)
     mark("parse_spec", s_t0)
     await emit(
         "parse_spec",
@@ -390,6 +394,13 @@ async def run_agentic_pipeline(
     res.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 2)
     res.verdict = _compute_verdict(res)
     res.manifest = build_execution_manifest(res.to_dict())
+    res.vplan = update_vplan_status(
+        res.vplan,
+        sim=res.sim,
+        mutation=res.mutation,
+        formal=res.formal,
+        quality_tier=str(res.manifest.get("quality_tier") or "Q0"),
+    )
     await emit("verdict", "ok", f"Verdict={res.verdict} (tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})")
     return res
 

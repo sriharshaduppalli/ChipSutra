@@ -60,6 +60,7 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
   const promotion = donePayload?.promotion;
   const hsir = result?.hsir;
   const hsirVal = result?.hsir_validation;
+  const vplan = donePayload?.vplan || result?.vplan;
   const manifest = donePayload?.manifest || result?.manifest;
   const route = result?.rtl_route;
   const subBlocks = result?.sub_block_results || [];
@@ -214,6 +215,7 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
             {[
               { id: "rtl", label: "Generated RTL" },
               { id: "tb_sv", label: "Independent spec2tb" },
+              ...(vplan?.items?.length ? [{ id: "vplan", label: `vPlan (${vplan.summary?.completion_pct ?? 0}%)` }] : []),
               ...(donePayload?.leaf_rtl || result?.leaf_rtl
                 ? [{ id: "leaf_rtl", label: "Sub-blocks" }]
                 : []),
@@ -230,15 +232,77 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
               </button>
             ))}
           </div>
-          <pre className="max-h-72 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
-            {activeTab === "rtl"
-              ? donePayload?.rtl || "// Empty"
-              : activeTab === "tb_sv"
-                ? donePayload?.tb_sv || "// Empty"
-                : activeTab === "leaf_rtl"
-                  ? donePayload?.leaf_rtl || result?.leaf_rtl || "// Empty"
-                  : JSON.stringify({ hsir, hsir_validation: hsirVal, manifest }, null, 2)}
-          </pre>
+          {activeTab === "vplan" && vplan ? (
+            <div className="max-h-72 space-y-2 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
+                <span className="rounded bg-slate-800 px-2 py-0.5">
+                  strategy: {vplan.strategy?.tb_style}
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5">
+                  risk: {vplan.strategy?.risk_level}
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5">
+                  completion: {vplan.summary?.completion_pct ?? 0}% ({vplan.summary?.passed ?? 0}/{vplan.summary?.total_items ?? 0})
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5">
+                  blocked: {vplan.summary?.blocked_by_gap ?? 0}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-mono text-[11px]">
+                  <thead className="border-b border-slate-800 text-slate-400">
+                    <tr>
+                      <th className="py-1 pr-2">ID</th>
+                      <th className="py-1 pr-2">Status</th>
+                      <th className="py-1 pr-2">Methods</th>
+                      <th className="py-1">Description</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {(vplan.items || []).map((it) => (
+                      <tr key={it.id}>
+                        <td className="py-1 pr-2 text-slate-200">{it.id}</td>
+                        <td className="py-1 pr-2">
+                          <span
+                            className={`rounded px-1.5 py-0.5 ${
+                              ["passed", "proved", "killed"].includes(it.status)
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : it.status === "failed"
+                                  ? "bg-red-500/15 text-red-300"
+                                  : it.status === "blocked_by_gap"
+                                    ? "bg-amber-500/15 text-amber-300"
+                                    : "bg-slate-800 text-slate-300"
+                            }`}
+                          >
+                            {it.status}
+                          </span>
+                        </td>
+                        <td className="py-1 pr-2 text-slate-400">{(it.methods || []).join(", ")}</td>
+                        <td className="py-1 text-slate-300">{it.description}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {(vplan.next_actions || []).length > 0 && (
+                <ul className="space-y-0.5 border-t border-slate-800 pt-2 font-mono text-[11px] text-sky-200">
+                  {vplan.next_actions.map((a, idx) => (
+                    <li key={idx}>• {a}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <pre className="max-h-72 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 font-mono text-[11px] text-slate-200">
+              {activeTab === "rtl"
+                ? donePayload?.rtl || "// Empty"
+                : activeTab === "tb_sv"
+                  ? donePayload?.tb_sv || "// Empty"
+                  : activeTab === "leaf_rtl"
+                    ? donePayload?.leaf_rtl || result?.leaf_rtl || "// Empty"
+                    : JSON.stringify({ hsir, hsir_validation: hsirVal, manifest }, null, 2)}
+            </pre>
+          )}
         </div>
       )}
     </div>
