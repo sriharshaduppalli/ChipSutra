@@ -63,6 +63,7 @@ class AgentResult:
     escalation_reason: Optional[str] = None
     decomp_plan: Optional[Dict[str, Any]] = None
     sub_block_results: List[Dict[str, Any]] = field(default_factory=list)
+    leaf_rtl: str = ""
     hsir: Dict[str, Any] = field(default_factory=dict)
     hsir_validation: Dict[str, Any] = field(default_factory=dict)
     manifest: Dict[str, Any] = field(default_factory=dict)
@@ -91,6 +92,7 @@ class AgentResult:
             "escalation_reason": self.escalation_reason,
             "decomp_plan": self.decomp_plan,
             "sub_block_results": self.sub_block_results,
+            "leaf_rtl": self.leaf_rtl,
             "hsir": self.hsir,
             "hsir_validation": self.hsir_validation,
             "manifest": self.manifest,
@@ -235,6 +237,7 @@ async def run_agentic_pipeline(
         res.rtl_summary = rtl_summary(rtl_check, rounds=0, header_restored=False)
         await emit("spec2rtl", "ok", f"Deterministic block template `{tpl['template']}` (0 LLM tokens)", label=res.rtl_summary.get("label"))
     else:
+        leaf_rtl_ctx = ""
         plan = plan_decomposition(spec, spec_text)
         if plan.should_decompose:
             res.decomp_plan = plan.to_dict()
@@ -246,6 +249,8 @@ async def run_agentic_pipeline(
                 max_llm_calls=0,
             )
             res.sub_block_results = sub_out["results"]
+            leaf_rtl_ctx = (sub_out.get("leaf_rtl") or "").strip()
+            res.leaf_rtl = leaf_rtl_ctx
             await emit(
                 "spec2rtl",
                 "decompose",
@@ -254,9 +259,22 @@ async def run_agentic_pipeline(
                 sub_block_results=res.sub_block_results,
             )
 
+        rtl_prompt_input = spec_text
+        if leaf_rtl_ctx:
+            ok_names = [
+                f"`{r.get('name')}` ({r.get('id')})"
+                for r in res.sub_block_results
+                if r.get("status") == "template_ok"
+            ]
+            hdr = (
+                "VERIFIED SUB-BLOCKS (already lint-checked; reuse/instantiate these exact modules "
+                "and keep their ports consistent): " + ", ".join(ok_names)
+            )
+            rtl_prompt_input = f"{spec_text}\n\n{hdr}\n```systemverilog\n{leaf_rtl_ctx}\n```"
+
         async def _run_llm_lane(fn: Spec2RtlFn, engine_base: str) -> None:
             res.llm_calls += 1
-            draft = await fn(spec_text, spec)
+            draft = await fn(rtl_prompt_input, spec)
 
             async def _complete_repair(prompt_txt: str) -> str:
                 if res.llm_calls >= cfg.max_llm_calls:
