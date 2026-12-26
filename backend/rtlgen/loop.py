@@ -91,6 +91,43 @@ def repair_prompt(rtl: str, result: Dict[str, Any], spec: Optional[Contract] = N
 
 
 _VERILATOR_CODE_RE = re.compile(r"%(?:Error|Warning)-[A-Z0-9_]+")
+_IMPLICIT_SIG_RE = re.compile(
+    r"(?:Warning-IMPLICIT.*?(?:creating implicitly|implicit wire)|Can't find definition of variable):\s*['`]?([A-Za-z_][A-Za-z0-9_]*)['`]?",
+    re.IGNORECASE,
+)
+
+
+def auto_declare_implicit_signals(rtl: str, issues: list) -> Tuple[str, list]:
+    """Deterministically declare signals reported by Verilator %Warning-IMPLICIT.
+
+    Inserts `logic <sig>;` right after the first module header semicolon `;`
+    for any signal not already declared in `rtl`. Returns `(new_rtl, added_names)`.
+    """
+    if not rtl or not issues:
+        return rtl, []
+    found: list = []
+    for raw in issues:
+        for m in _IMPLICIT_SIG_RE.finditer(str(raw)):
+            name = m.group(1)
+            if name not in found:
+                found.append(name)
+    if not found:
+        return rtl, []
+
+    missing = [
+        name
+        for name in found
+        if not re.search(rf"\b(?:logic|wire|reg)\b[^;\n]*\b{re.escape(name)}\b\s*[;,=\[]", rtl)
+    ]
+    if not missing:
+        return rtl, []
+
+    hdr_match = re.search(r"\bmodule\s+[A-Za-z_][A-Za-z0-9_]*[\s\S]*?\)\s*;", rtl)
+    if not hdr_match:
+        return rtl, []
+    insert_at = hdr_match.end()
+    decls = "\n" + "\n".join(f"  logic {name};" for name in missing)
+    return rtl[:insert_at] + decls + rtl[insert_at:], missing
 
 
 def _blocking_sig(result: Dict[str, Any]) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
@@ -120,6 +157,12 @@ async def refine_rtl(
     best, restored = restore_header(extract_sv(rtl) or rtl, spec)
     best_res = await asyncio.to_thread(run_check, best, spec)
     best_restored = restored
+    # Deterministic 0-token fix: declare any signals flagged by Verilator %Warning-IMPLICIT.
+    patched_rtl, added_sigs = auto_declare_implicit_signals(best, best_res.get("issues") or [])
+    if added_sigs:
+        patched_res = await asyncio.to_thread(run_check, patched_rtl, spec)
+        if _score(patched_res) >= _score(best_res):
+            best, best_res = patched_rtl, patched_res
     yield {"type": "round", "round": 0, "label": best_res["label"], "header_restored": restored, "result": best_res}
 
     rounds = 0

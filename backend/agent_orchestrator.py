@@ -352,11 +352,20 @@ async def run_agentic_pipeline(
         mark("spec2tb", s_t0)
         await emit("spec2tb", "ok", "Generated independent spec2tb oracle (no RTL leaked)")
 
+    def _rtl_with_leaves(top_rtl: str) -> str:
+        if not res.leaf_rtl:
+            return top_rtl
+        leaf = res.leaf_rtl.strip()
+        if not leaf or leaf in top_rtl:
+            return top_rtl
+        # Include any leaf module definitions not already embedded in top_rtl.
+        return f"{leaf}\n\n{top_rtl}"
+
     # 4) simulate (rtl, tb)
     if sim_fn is not None and res.rtl and res.tb_sv and not _over_budget(t0, res.steps, cfg):
         s_t0 = time.perf_counter()
         res.steps += 1
-        res.sim = await sim_fn(res.rtl, res.tb_sv, top)
+        res.sim = await sim_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
         mark("simulate", s_t0)
         status = "ok" if res.sim.get("sim_pass") else "fail"
         await emit("simulate", status, f"Simulation {'PASS' if res.sim.get('sim_pass') else 'FAIL'}")
@@ -365,13 +374,13 @@ async def run_agentic_pipeline(
     if res.sim.get("sim_pass") is False and debug_fn is not None and not _over_budget(t0, res.steps, cfg):
         s_t0 = time.perf_counter()
         res.steps += 1
-        dbg = await debug_fn(res.rtl, res.tb_sv, top, res.sim)
+        dbg = await debug_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top, res.sim)
         res.debug = dbg
         if dbg.get("patched") and dbg.get("rtl"):
             res.rtl = dbg["rtl"]
             res.rtl_engine = f"{res.rtl_engine}+debug_patched"
             if sim_fn is not None:
-                res.sim = await sim_fn(res.rtl, res.tb_sv, top)
+                res.sim = await sim_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
         mark("debug", s_t0)
         await emit("debug", "ok" if dbg.get("patched") else "unchanged", "Debug agent finished")
 
@@ -379,7 +388,7 @@ async def run_agentic_pipeline(
     if res.sim.get("sim_pass") is True and mutate_fn is not None and not _over_budget(t0, res.steps, cfg):
         s_t0 = time.perf_counter()
         res.steps += 1
-        res.mutation = await mutate_fn(res.rtl, res.tb_sv, top)
+        res.mutation = await mutate_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
         mark("mutate", s_t0)
         await emit(
             "mutate",
@@ -391,20 +400,21 @@ async def run_agentic_pipeline(
     if formal_fn is not None and res.rtl and res.invariant_sva and not _over_budget(t0, res.steps, cfg):
         s_t0 = time.perf_counter()
         res.steps += 1
-        res.formal = await formal_fn(res.rtl, res.invariant_sva, top)
+        res.formal = await formal_fn(_rtl_with_leaves(res.rtl), res.invariant_sva, top)
         mark("formal", s_t0)
         await emit("formal", "ok" if res.formal.get("ok") else "fail", "Formal invariant check finished")
 
     res.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 2)
     res.verdict = _compute_verdict(res)
-    res.manifest = build_execution_manifest(res.to_dict())
+    _pre_manifest = build_execution_manifest(res.to_dict())
     res.vplan = update_vplan_status(
         res.vplan,
         sim=res.sim,
         mutation=res.mutation,
         formal=res.formal,
-        quality_tier=str(res.manifest.get("quality_tier") or "Q0"),
+        quality_tier=str(_pre_manifest.get("quality_tier") or "Q0"),
     )
+    res.manifest = build_execution_manifest(res.to_dict())
     await emit("verdict", "ok", f"Verdict={res.verdict} (tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})")
     return res
 
