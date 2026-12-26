@@ -28,6 +28,9 @@ _ADDER_RE = re.compile(r"\b(?:n-?bit\s+)?(?<![A-Za-z0-9])adder(?![A-Za-z0-9])|\b
 _EDGE_DET_RE = re.compile(r"(?<![A-Za-z0-9])edge[-_ ]?det(?:ector)?(?![A-Za-z0-9])|\b(?:rising|falling)\s+edge\s+det(?:ector)?\b", re.I)
 _PWM_RE = re.compile(r"(?<![A-Za-z0-9])pwm(?![A-Za-z0-9])|\bpulse[- ]width\s+modulat", re.I)
 _FIFO_SYNC_RE = re.compile(r"(?<![A-Za-z0-9])fifo(?:[-_ ]?sync)?(?![A-Za-z0-9])", re.I)
+_PRIORITY_ENC_RE = re.compile(r"\bpriority\s+enc(?:oder)?\b|(?<![A-Za-z0-9])prio[-_ ]?enc(?![A-Za-z0-9])", re.I)
+_DEBOUNCER_RE = re.compile(r"\bdebounc(?:er|e|ing)\b", re.I)
+_PIPELINE_REG_RE = re.compile(r"\b(?:pipeline|data|input|output|sync)\s+reg(?:ister)?\b|(?<![A-Za-z0-9])(?:pipe|d)[-_ ]?reg(?![A-Za-z0-9])|\bregister\s+stage\b", re.I)
 
 
 def _bits(p: Port) -> int:
@@ -586,6 +589,161 @@ def _match_fifo_sync(c: Contract) -> Optional[Tuple[str, str]]:
     return "fifo_sync", "\n".join(lines)
 
 
+def _match_priority_enc(c: Contract) -> Optional[Tuple[str, str]]:
+    """Combinational priority encoder: req[W] -> idx[ceil(log2(W))], valid[1]."""
+    if c.clocks or c.resets:
+        return None
+    blob = _req_blob(c)
+    if not _PRIORITY_ENC_RE.search(blob):
+        return None
+    ins, outs = _by_dir(c)
+    if len(ins) != 1 or len(outs) != 2:
+        return None
+    req = ins[0]
+    w = _bits(req)
+    if w < 2:
+        return None
+    idx_w = (w - 1).bit_length()
+    valid = next((p for p in outs if _bits(p) == 1 and p.name.lower() in {"valid", "vld", "any", "found"}), None)
+    idx = next((p for p in outs if _bits(p) == idx_w and p != valid), None)
+    if not (valid and idx):
+        return None
+    msb_first = bool(re.search(r"\b(?:msb|highest)\b", blob, re.I))
+    head = rtl_header(c, name=module_name(c, "prio_enc"))
+    loop_hdr = f"    for (int i = 0; i < {w}; i++) begin" if msb_first else f"    for (int i = {w - 1}; i >= 0; i--) begin"
+    lines = [
+        head,
+        "  always_comb begin",
+        f"    {valid.name} = 1'b0;",
+        f"    {idx.name}   = '0;",
+        loop_hdr,
+        f"      if ({req.name}[i]) begin",
+        f"        {valid.name} = 1'b1;",
+        f"        {idx.name}   = {idx_w}'(i);",
+        "      end",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "priority_enc", "\n".join(lines)
+
+
+def _match_debouncer(c: Contract) -> Optional[Tuple[str, str]]:
+    """Synchronous 2-FF input synchronizer + saturating debounce counter."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    blob = _req_blob(c)
+    if not _DEBOUNCER_RE.search(blob):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    other_ins = [p for p in ins if p.name not in {clk, rst.name}]
+    if len(other_ins) != 1 or len(outs) != 1:
+        return None
+    din, dout = other_ins[0], outs[0]
+    if _bits(din) != 1 or _bits(dout) != 1:
+        return None
+    m = re.search(r"\b(\d+)\s*(?:cycles?|clks?|ticks?)\b", blob, re.I)
+    cycles = int(m.group(1)) if m else 16
+    if cycles < 2:
+        cycles = 16
+    cnt_w = (cycles - 1).bit_length()
+    max_val = cycles - 1
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+    head = rtl_header(c, name=module_name(c, "debouncer"))
+    lines = [
+        head,
+        f"  localparam logic [{cnt_w - 1}:0] DEBOUNCE_MAX = {cnt_w}'d{max_val};",
+        "  logic sync_0, sync_1;",
+        f"  logic [{cnt_w - 1}:0] cnt;",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        "      sync_0 <= 1'b0;",
+        "      sync_1 <= 1'b0;",
+        "      cnt    <= '0;",
+        f"      {dout.name} <= 1'b0;",
+        "    end else begin",
+        f"      sync_0 <= {din.name};",
+        "      sync_1 <= sync_0;",
+        f"      if (sync_1 == {dout.name}) begin",
+        "        cnt <= '0;",
+        "      end else if (cnt == DEBOUNCE_MAX) begin",
+        f"        {dout.name} <= sync_1;",
+        "        cnt <= '0;",
+        "      end else begin",
+        f"        cnt <= cnt + {cnt_w}'d1;",
+        "      end",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "debouncer", "\n".join(lines)
+
+
+def _match_pipeline_reg(c: Contract) -> Optional[Tuple[str, str]]:
+    """Synchronous pipeline register stage: clk, rst, [en], d[W] -> q[W]."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    blob = _req_blob(c)
+    if not _PIPELINE_REG_RE.search(blob):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    other_ins = [p for p in ins if p.name not in {clk, rst.name}]
+    if len(outs) != 1 or len(other_ins) not in (1, 2):
+        return None
+    q = outs[0]
+    w = _bits(q)
+    if len(other_ins) == 1:
+        en = None
+        d = other_ins[0]
+    else:
+        en = next((p for p in other_ins if _bits(p) == 1 and p.name.lower() in {"en", "enable", "valid", "ce", "ld", "load"}), None)
+        if en is None:
+            return None
+        d = next(p for p in other_ins if p != en)
+    if _bits(d) != w:
+        return None
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+    head = rtl_header(c, name=module_name(c, "pipe_reg"))
+    if en is not None:
+        update_lines = [
+            f"    end else if ({en.name}) begin",
+            f"      {q.name} <= {d.name};",
+        ]
+    else:
+        update_lines = [
+            "    end else begin",
+            f"      {q.name} <= {d.name};",
+        ]
+    lines = [
+        head,
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        f"      {q.name} <= '0;",
+        *update_lines,
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "pipeline_reg", "\n".join(lines)
+
+
 def match_block_rtl_template(c: Optional[Contract], *, spec_text: str = "") -> Optional[Dict[str, str]]:
     """Return ``{"template": id, "rtl": sv}`` on an exact deterministic match, else ``None``."""
     if c is None or not c.ports:
@@ -596,10 +754,13 @@ def match_block_rtl_template(c: Optional[Contract], *, spec_text: str = "") -> O
             _match_sat_add,
             _match_mux2,
             _match_adder,
+            _match_priority_enc,
             _match_counter_en,
             _match_counter_up_down_load,
             _match_edge_det,
             _match_pwm,
+            _match_debouncer,
+            _match_pipeline_reg,
             _match_fifo_sync,
             _match_shift_reg,
         ):
