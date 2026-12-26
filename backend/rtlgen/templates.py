@@ -31,6 +31,8 @@ _FIFO_SYNC_RE = re.compile(r"(?<![A-Za-z0-9])fifo(?:[-_ ]?sync)?(?![A-Za-z0-9])"
 _PRIORITY_ENC_RE = re.compile(r"\bpriority\s+enc(?:oder)?\b|(?<![A-Za-z0-9])prio[-_ ]?enc(?![A-Za-z0-9])", re.I)
 _DEBOUNCER_RE = re.compile(r"\bdebounc(?:er|e|ing)\b", re.I)
 _PIPELINE_REG_RE = re.compile(r"\b(?:pipeline|data|input|output|sync)\s+reg(?:ister)?\b|(?<![A-Za-z0-9])(?:pipe|d)[-_ ]?reg(?![A-Za-z0-9])|\bregister\s+stage\b", re.I)
+_GRAY_COUNTER_RE = re.compile(r"\bgray[-_ ]?(?:code\s+)?counter\b|(?<![A-Za-z0-9])gray[-_ ]?cnt(?![A-Za-z0-9])", re.I)
+_REGFILE_RE = re.compile(r"\breg(?:ister)?[-_ ]?file\b|(?<![A-Za-z0-9])regfile(?![A-Za-z0-9])", re.I)
 
 
 def _bits(p: Port) -> int:
@@ -744,6 +746,114 @@ def _match_pipeline_reg(c: Contract) -> Optional[Tuple[str, str]]:
     return "pipeline_reg", "\n".join(lines)
 
 
+def _match_gray_counter(c: Contract) -> Optional[Tuple[str, str]]:
+    """Synchronous binary-to-Gray counter: clk, rst, [en] -> gray[W] [, bin[W]]."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    blob = _req_blob(c)
+    if not _GRAY_COUNTER_RE.search(blob):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    other_ins = [p for p in ins if p.name not in {clk, rst.name}]
+    if len(other_ins) > 1 or len(outs) not in (1, 2):
+        return None
+    en = None
+    if len(other_ins) == 1:
+        if _bits(other_ins[0]) != 1:
+            return None
+        en = other_ins[0]
+    gray = next((p for p in outs if "gray" in p.name.lower()), outs[0])
+    w = _bits(gray)
+    if w < 2:
+        return None
+    bin_out = next((p for p in outs if p != gray and _bits(p) == w), None)
+    if len(outs) == 2 and bin_out is None:
+        return None
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+    head = rtl_header(c, name=module_name(c, "gray_cnt"))
+    lines = [
+        head,
+        f"  logic [{w - 1}:0] bin_q, bin_n;",
+        f"  assign bin_n = bin_q + {w}'d1;",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        "      bin_q <= '0;",
+        f"      {gray.name} <= '0;",
+        *(
+            [f"    end else if ({en.name}) begin"]
+            if en is not None
+            else ["    end else begin"]
+        ),
+        "      bin_q <= bin_n;",
+        f"      {gray.name} <= bin_n ^ (bin_n >> 1);",
+        "    end",
+        "  end",
+        *([f"  assign {bin_out.name} = bin_q;"] if bin_out is not None else []),
+        "endmodule",
+        "",
+    ]
+    return "gray_counter", "\n".join(lines)
+
+
+def _match_regfile(c: Contract) -> Optional[Tuple[str, str]]:
+    """Single-clock 1W1R register file (sync write, comb read)."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    blob = _req_blob(c)
+    if not _REGFILE_RE.search(blob):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    other_ins = [p for p in ins if p.name not in {clk, rst.name}]
+    if len(other_ins) != 4 or len(outs) != 1:
+        return None
+    we = next((p for p in other_ins if _bits(p) == 1 and p.name.lower() in {"we", "wr_en", "w_en", "write_en"}), None)
+    waddr = next((p for p in other_ins if p.name.lower() in {"waddr", "wr_addr", "w_addr"}), None)
+    raddr = next((p for p in other_ins if p.name.lower() in {"raddr", "rd_addr", "r_addr"}), None)
+    wdata = next((p for p in other_ins if p.name.lower() in {"wdata", "wr_data", "w_data", "din", "data_in"}), None)
+    rdata = outs[0]
+    if not (we and waddr and raddr and wdata):
+        return None
+    aw = _bits(waddr)
+    dw = _bits(wdata)
+    if aw < 1 or _bits(raddr) != aw or dw < 1 or _bits(rdata) != dw:
+        return None
+    depth = 1 << aw
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+    head = rtl_header(c, name=module_name(c, "regfile"))
+    lines = [
+        head,
+        f"  localparam int DEPTH = {depth};",
+        f"  logic [{dw - 1}:0] mem [0:DEPTH-1];",
+        f"  assign {rdata.name} = mem[{raddr.name}];",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        "      for (int i = 0; i < DEPTH; i++) begin",
+        "        mem[i] <= '0;",
+        "      end",
+        f"    end else if ({we.name}) begin",
+        f"      mem[{waddr.name}] <= {wdata.name};",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "regfile", "\n".join(lines)
+
+
 def match_block_rtl_template(c: Optional[Contract], *, spec_text: str = "") -> Optional[Dict[str, str]]:
     """Return ``{"template": id, "rtl": sv}`` on an exact deterministic match, else ``None``."""
     if c is None or not c.ports:
@@ -755,12 +865,14 @@ def match_block_rtl_template(c: Optional[Contract], *, spec_text: str = "") -> O
             _match_mux2,
             _match_adder,
             _match_priority_enc,
+            _match_gray_counter,
             _match_counter_en,
             _match_counter_up_down_load,
             _match_edge_det,
             _match_pwm,
             _match_debouncer,
             _match_pipeline_reg,
+            _match_regfile,
             _match_fifo_sync,
             _match_shift_reg,
         ):

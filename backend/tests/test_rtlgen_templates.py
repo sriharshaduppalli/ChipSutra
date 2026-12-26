@@ -193,3 +193,40 @@ Requirements:
     assert en is not None and en["template"] == "pipeline_reg"
     assert "always_ff @(posedge clk or negedge rst_n)" in en["rtl"]
     assert "end else if (en) begin" in en["rtl"]
+
+
+def test_gray_counter_template():
+    spec = """# gray_cnt4: 4-bit gray counter
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low synchronous reset
+- en: input, 1-bit
+- gray: output, 4-bit
+- bin: output, 4-bit
+Requirements:
+1. Gray code counter incrementing when en is high.
+"""
+    hit = match_block_rtl_template(contract_from_spec(spec))
+    assert hit is not None and hit["template"] == "gray_counter"
+    assert "bin_n ^ (bin_n >> 1)" in hit["rtl"]
+    assert "assign bin = bin_q;" in hit["rtl"]
+
+
+def test_regfile_template():
+    spec = """# regfile8x16: 8x16 1W1R register file
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low synchronous reset
+- we: input, 1-bit
+- waddr: input, 3-bit
+- wdata: input, 16-bit
+- raddr: input, 3-bit
+- rdata: output, 16-bit
+Requirements:
+1. Register file with synchronous write and combinational read.
+"""
+    hit = match_block_rtl_template(contract_from_spec(spec))
+    assert hit is not None and hit["template"] == "regfile"
+    assert "localparam int DEPTH = 8;" in hit["rtl"]
+    assert "assign rdata = mem[raddr];" in hit["rtl"]
+    assert "mem[waddr] <= wdata;" in hit["rtl"]
