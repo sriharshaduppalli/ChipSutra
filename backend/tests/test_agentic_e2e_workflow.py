@@ -26,6 +26,7 @@ _UI_KEYS = (
     "sub_block_results",
     "hsir",
     "hsir_validation",
+    "vplan",
     "manifest",
 )
 

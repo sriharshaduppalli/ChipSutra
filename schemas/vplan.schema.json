@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chipsutra.org/schemas/vplan.schema.json",
+  "title": "ChipSutra vPlan",
+  "description": "Deterministic, oracle-isolated Verification Plan (vPlan v0.1) mapping requirements, invariants, ambiguities, and spec gaps to real EDA evidence.",
+  "type": "object",
+  "required": [
+    "version",
+    "design",
+    "design_family",
+    "hierarchy_level",
+    "is_tool_of_record",
+    "oracle_isolated",
+    "strategy",
+    "summary",
+    "items",
+    "next_actions"
+  ],
+  "properties": {
+    "version": { "type": "string", "const": "0.1" },
+    "design": { "type": "string" },
+    "design_family": { "type": "string", "pattern": "^D[0-2][0-9]$" },
+    "hierarchy_level": { "type": "string", "pattern": "^L[0-7]$" },
+    "is_tool_of_record": { "type": "boolean", "const": false },
+    "oracle_isolated": { "type": "boolean", "const": true },
+    "strategy": {
+      "type": "object",
+      "required": ["tb_style", "formal_recommended", "mutation_recommended", "risk_level", "rationale"],
+      "properties": {
+        "tb_style": { "type": "string" },
+        "formal_recommended": { "type": "boolean" },
+        "mutation_recommended": { "type": "boolean" },
+        "risk_level": { "type": "string", "enum": ["low", "medium", "high"] },
+        "rationale": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["total_items", "closed", "passed", "failed", "blocked_by_gap", "unverified", "completion_pct"],
+      "properties": {
+        "total_items": { "type": "integer", "minimum": 0 },
+        "closed": { "type": "integer", "minimum": 0 },
+        "passed": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "blocked_by_gap": { "type": "integer", "minimum": 0 },
+        "unverified": { "type": "integer", "minimum": 0 },
+        "completion_pct": { "type": "number", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "source", "kind", "priority", "description", "methods", "status", "blocked_by", "evidence"],
+        "properties": {
+          "id": { "type": "string" },
+          "source": { "type": "string" },
+          "kind": { "type": "string", "enum": ["reset", "requirement", "invariant", "ambiguity", "spec_gap"] },
+          "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
+          "description": { "type": "string" },
+          "methods": { "type": "array", "items": { "type": "string" } },
+          "status": { "type": "string", "enum": ["planned", "blocked_by_gap", "passed", "failed", "proved", "killed"] },
+          "blocked_by": { "type": "array", "items": { "type": "string" } },
+          "evidence": { "type": "object" }
+        }
+      }
+    },
+    "next_actions": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}
