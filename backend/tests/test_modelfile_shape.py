@@ -24,8 +24,8 @@ def _system(text: str) -> str:
     return text[start:end]
 
 
-def test_version_is_1100():
-    assert (MF / "VERSION").read_text(encoding="utf-8").strip() == "1.10.0"
+def test_version_is_1110():
+    assert (MF / "VERSION").read_text(encoding="utf-8").strip() == "1.11.0"
 
 
 def test_3b_7b_14b_share_layered_fewshot():
