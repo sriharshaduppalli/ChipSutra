@@ -9,6 +9,7 @@ from rtlgen.decompose import (
     plan_decomposition,
     render_cdc_sync_sv,
     render_clk_div_sv,
+    synthesize_sub_blocks,
 )
 from rtlgen.gates import RTL_LABELS, check_rtl, rtl_summary
 from rtlgen.loop import refine_rtl, repair_prompt, spec2rtl_repair_rounds
@@ -31,6 +32,7 @@ __all__ = [
     "score_spec_complexity",
     "should_escalate_after_round",
     "spec2rtl_repair_rounds",
+    "synthesize_sub_blocks",
     "restore_header",
     "rtl_header",
     "rtl_summary",

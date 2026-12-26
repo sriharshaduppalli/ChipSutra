@@ -9051,6 +9051,38 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
             )
         return extract_sv(raw) or raw
 
+    _tier2_model = (os.environ.get("CHIPSUTRA_TIER2_MODEL") or "").strip()
+    _tier2_provider = (os.environ.get("CHIPSUTRA_TIER2_PROVIDER") or inp.model_provider or "ollama").strip()
+
+    async def _escalate_llm_fn(prompt_or_spec: str, spec_contract) -> str:
+        from hsir import build_hsir, hsir_prompt_block
+        from rtlgen.shell import shell_prompt_block
+        from tb_lint import extract_sv
+
+        shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
+        hsir_hint = ""
+        if spec_contract is not None and "module " not in prompt_or_spec:
+            try:
+                hsir_hint = hsir_prompt_block(build_hsir(prompt_or_spec, contract=spec_contract).to_dict())
+            except Exception:
+                hsir_hint = ""
+        parts = [p for p in (hsir_hint, shell_hint, prompt_or_spec) if p]
+        full_prompt = "\n\n".join(parts) if "module " not in prompt_or_spec else prompt_or_spec
+        async with acquire_compute_slot("llm", user_id=user["id"]):
+            raw, _mod = await _llm_complete_once(
+                full_prompt,
+                system=(
+                    "You are ChipSutra-VLSI, a principal SystemVerilog RTL engineer. "
+                    "Return ONLY syntactically valid, Verilator -Wall clean SystemVerilog module code."
+                ),
+                provider=_tier2_provider,
+                model=_tier2_model,
+                tier="7b",
+                module="spec2rtl",
+                num_predict=2048,
+            )
+        return extract_sv(raw) or raw
+
     async def _stream():
         q: asyncio.Queue = asyncio.Queue()
 
@@ -9067,6 +9099,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                         inp.spec_text,
                         budget=budget,
                         rtl_llm_fn=_rtl_llm_fn if inp.use_llm else None,
+                        escalate_llm_fn=_escalate_llm_fn if (inp.use_llm and _tier2_model) else None,
                         on_event=_on_event,
                         **adapters,
                     )
