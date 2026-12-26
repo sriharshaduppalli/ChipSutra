@@ -19,6 +19,7 @@ _PORT_KV = re.compile(
     r"(?im)^[^\S\n]*(?:[-*•]\s+)?([A-Za-z_]\w*)\s*[:—-]\s*(input|output|inout|clock|reset)\b"
     r"(?:\s*(?:,\s*)?(\[[^\]]+\]|\d+\s*(?:-\s*)?bit))?",
 )
+_SYM_BIT_TAIL = re.compile(r"^[ \t]*(?:,[ \t]*)?([A-Z][A-Za-z0-9_]*)[ \t]*(?:-[ \t]*)?bit\b")
 # Markdown / ASCII table row: | name | input | 8-bit | ...   (also "in"/"out")
 _PORT_TABLE = re.compile(
     r"(?im)^[^\S\n]*(?:\|[^\S\n]*)?`?([A-Za-z_]\w*)`?\s*\|\s*(input|output|inout|in|out|clock|reset)\s*\|\s*([^|\n]*)",
@@ -273,7 +274,12 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
             direction = "input"
         if direction in ("reset",):
             direction = "input"
-        _add(m.group(1), direction, m.group(3) or "")
+        w = m.group(3) or ""
+        if not w:
+            sm = _SYM_BIT_TAIL.match(blob[m.end():m.end() + 48])
+            if sm and sm.group(1) not in ("Input", "Output", "Inout", "Clock", "Reset"):
+                symbolic_widths[m.group(1)] = sm.group(1)
+        _add(m.group(1), direction, w)
     # Inline prose: "input enable, output count[7:0]" — same line only, and never
     # an English word that happens to follow "output" ("the output shall ...").
     for m in re.finditer(

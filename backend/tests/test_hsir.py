@@ -146,3 +146,21 @@ def test_validate_hsir_catches_errors_and_warnings():
     assert warn_codes == {"mixed_reset", "blocking_ambiguity", "spec_gap"}
     ok_res = validate_hsir(build_hsir(MUX_SPEC).to_dict())
     assert ok_res["ok"] is True and ok_res["errors"] == []
+
+
+def test_symbolic_kv_width_surfaces_blocking_ambiguity():
+    alu_spec = """# mystery_alu: N-bit ALU
+Ports:
+- a: input, N-bit
+- b: input, N-bit
+- op: input, 2-bit
+- y: output, N-bit
+Requirements:
+1. Supports add, sub, and, xor.
+"""
+    h = build_hsir(alu_spec).to_dict()
+    assert h["design_family"]["id"] == "D04"
+    val = validate_hsir(h)
+    warn_codes = {w["code"] for w in val["warnings"]}
+    assert "blocking_ambiguity" in warn_codes
+    assert any("N" in w["detail"] for w in val["warnings"])
