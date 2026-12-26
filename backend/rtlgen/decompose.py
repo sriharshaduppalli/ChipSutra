@@ -144,6 +144,42 @@ def render_cdc_sync_sv(module_name: str, *, stages: int = 3, active_low_rst: boo
     ])
 
 
+def render_shift_reg_sv(module_name: str, *, width: int = 8, active_low_rst: bool = True) -> str:
+    """Emit a lint-clean parameterized loadable serial/parallel shift register."""
+    w = max(int(width), 2)
+    rst = "rst_n" if active_low_rst else "rst"
+    edge = f"negedge {rst}" if active_low_rst else f"posedge {rst}"
+    rst_cond = f"!{rst}" if active_low_rst else rst
+    return "\n".join([
+        f"module {module_name} #(",
+        f"  parameter int WIDTH = {w}",
+        ") (",
+        "  input  logic             clk,",
+        f"  input  logic             {rst},",
+        "  input  logic             load,",
+        "  input  logic             shift_en,",
+        "  input  logic             ser_in,",
+        "  input  logic [WIDTH-1:0] par_in,",
+        "  output logic             ser_out,",
+        "  output logic [WIDTH-1:0] par_out",
+        ");",
+        "  logic [WIDTH-1:0] sh_q;",
+        f"  always_ff @(posedge clk or {edge}) begin",
+        f"    if ({rst_cond}) begin",
+        "      sh_q <= '0;",
+        "    end else if (load) begin",
+        "      sh_q <= par_in;",
+        "    end else if (shift_en) begin",
+        "      sh_q <= {sh_q[WIDTH-2:0], ser_in};",
+        "    end",
+        "  end",
+        "  assign ser_out = sh_q[WIDTH-1];",
+        "  assign par_out = sh_q;",
+        "endmodule",
+        "",
+    ])
+
+
 def _extract_states(blob: str) -> List[str]:
     lines = blob.splitlines()
     fsm_lines = [ln for ln in lines if _FSM_RE.search(ln) or "->" in ln or "\u2192" in ln]
@@ -208,13 +244,15 @@ def plan_decomposition(spec: Optional[Contract], spec_text: str = "") -> DecompP
 
     if _SHIFT_RE.search(blob):
         bid = "shift_reg"
+        bname = f"{top}_shift_reg"
         blocks.append(
             SubBlock(
                 id=bid,
-                name=f"{top}_shift_reg",
-                kind="llm",
-                engine_hint="llm_tier1",
+                name=bname,
+                kind="template",
+                engine_hint="template:shift_reg",
                 summary="Serial/parallel shift register datapath",
+                rtl=render_shift_reg_sv(bname, active_low_rst=active_low),
                 depends_on=["clk_div"] if "clk_div" in leaf_ids else [],
             )
         )
