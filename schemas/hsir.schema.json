@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chipsutra.org/schemas/hsir.schema.json",
+  "title": "ChipSutra HSIR",
+  "description": "Versioned Hardware Specification Intermediate Representation (v0.1) shared across spec parsing, routing, decomposition, RTL/TB generation, verification, and learning manifests.",
+  "type": "object",
+  "required": [
+    "hsir_version",
+    "design_id",
+    "design_family",
+    "hierarchy_level",
+    "protocol",
+    "ports",
+    "clocks",
+    "resets",
+    "unresolved_items",
+    "spec_gaps"
+  ],
+  "properties": {
+    "hsir_version": { "type": "string", "const": "0.1" },
+    "design_id": { "type": "string", "minLength": 1 },
+    "design_family": {
+      "type": "object",
+      "required": ["id", "label", "priority"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^D[0-2][0-9]$" },
+        "label": { "type": "string" },
+        "priority": { "type": "string", "enum": ["P0", "P1", "P2"] }
+      }
+    },
+    "hierarchy_level": {
+      "type": "object",
+      "required": ["id", "label"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^L[0-7]$" },
+        "label": { "type": "string" }
+      }
+    },
+    "protocol": { "type": "string" },
+    "spec_classes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^S[0-2][0-9]$" },
+          "label": { "type": "string" }
+        }
+      }
+    },
+    "parameters": { "type": "array", "items": { "type": "string" } },
+    "ports": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "direction", "bits"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "direction": { "type": "string", "enum": ["input", "output", "inout"] },
+          "width": { "type": "string" },
+          "bits": { "type": "integer", "minimum": 1 },
+          "role": { "type": "string" }
+        }
+      }
+    },
+    "clocks": { "type": "array", "items": { "type": "object" } },
+    "resets": { "type": "array", "items": { "type": "object" } },
+    "state_machines": { "type": "array", "items": { "type": "object" } },
+    "timing": { "type": "object" },
+    "invariants": { "type": "array", "items": { "type": "object" } },
+    "requirement_links": { "type": "array", "items": { "type": "object" } },
+    "unresolved_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "blocking", "question"],
+        "properties": {
+          "id": { "type": "string" },
+          "blocking": { "type": "boolean" },
+          "question": { "type": "string" },
+          "default": { "type": "string" }
+        }
+      }
+    },
+    "spec_gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "topic", "question"],
+        "properties": {
+          "id": { "type": "string" },
+          "topic": { "type": "string" },
+          "question": { "type": "string" },
+          "blocking": { "type": "string" }
+        }
+      }
+    },
+    "decomp_plan": { "type": "object" },
+    "routing": { "type": "object" }
+  }
+}
