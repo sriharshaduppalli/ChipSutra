@@ -6,7 +6,7 @@ from pathlib import Path
 
 from dv.contract import contract_from_spec
 from hsir import build_hsir
-from vplan import build_vplan, update_vplan_status, vplan_to_markdown
+from vplan import build_vplan, update_vplan_status, vplan_prompt_block, vplan_to_markdown, vplan_trace_header
 
 _SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schemas" / "vplan.schema.json"
 
@@ -74,3 +74,20 @@ def test_vplan_to_markdown_exports_table_and_honesty_note():
     assert "Tool of Record:** `false`" in md
     assert "| `VP-RST-001` |" in md
     assert "## Next Actions" in md
+
+
+def test_vplan_prompt_block_and_trace_header():
+    c = contract_from_spec(FIFO_SPEC)
+    h = build_hsir(FIFO_SPEC, contract=c).to_dict()
+    vp = build_vplan(c, h, invariants=[{"id": "INV-1", "description": "FIFO never overflows"}])
+    pb = vplan_prompt_block(vp)
+    assert "VPLAN STRATEGY:" in pb
+    assert "// Covers: <ID>" in pb
+    assert "VP-REQ-001" in pb
+    assert "BLOCKED BY SPEC GAP/AMBIGUITY" in pb
+    hdr = vplan_trace_header(vp)
+    assert hdr.startswith("// vPlan v0.1 (fifo_sync)")
+    assert "// Covers: VP-RST-001" in hdr
+    assert "// Covers: VP-REQ-001" in hdr
+    assert "// Blocked: VP-GAP-001" in hdr
+    assert "tool_of_record=false" in hdr
