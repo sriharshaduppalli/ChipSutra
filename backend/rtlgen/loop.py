@@ -114,18 +114,22 @@ def auto_declare_implicit_signals(rtl: str, issues: list) -> Tuple[str, list]:
     if not found:
         return rtl, []
 
+    decl_lines = [ln for ln in rtl.splitlines() if re.search(r"\b(?:logic|wire|reg)\b", ln)]
     missing = [
         name
         for name in found
-        if not re.search(rf"\b(?:logic|wire|reg)\b[^;\n]*\b{re.escape(name)}\b\s*[;,=\[]", rtl)
+        if not any(re.search(rf"\b{re.escape(name)}\b\s*[;,=\[]", ln) for ln in decl_lines)
     ]
     if not missing:
         return rtl, []
 
-    hdr_match = re.search(r"\bmodule\s+[A-Za-z_][A-Za-z0-9_]*[\s\S]*?\)\s*;", rtl)
-    if not hdr_match:
+    mod_match = re.search(r"\bmodule\s+[A-Za-z_][A-Za-z0-9_]*", rtl)
+    if not mod_match:
         return rtl, []
-    insert_at = hdr_match.end()
+    semi_at = rtl.find(";", mod_match.end())
+    if semi_at == -1:
+        return rtl, []
+    insert_at = semi_at + 1
     decls = "\n" + "\n".join(f"  logic {name};" for name in missing)
     return rtl[:insert_at] + decls + rtl[insert_at:], missing
 
