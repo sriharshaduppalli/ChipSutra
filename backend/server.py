@@ -9032,7 +9032,8 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         hsir_hint = ""
         if spec_contract is not None:
             try:
-                hsir_hint = hsir_prompt_block(build_hsir(prompt_or_spec, contract=spec_contract).to_dict())
+                spec_only = prompt_or_spec.split("\n\nVERIFIED SUB-BLOCKS", 1)[0]
+                hsir_hint = hsir_prompt_block(build_hsir(spec_only, contract=spec_contract).to_dict())
             except Exception:
                 hsir_hint = ""
         return "\n\n".join(p for p in (hsir_hint, shell_hint, prompt_or_spec) if p)
@@ -9041,13 +9042,16 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         from tb_lint import extract_sv
 
         full_prompt = _build_spec2rtl_prompt(prompt_or_spec, spec_contract)
+        prov_norm = (provider or "ollama").lower().strip()
+        # Leave system empty for Ollama/ChipSutra so the Modelfile's baked-in SYSTEM prompt (Rules 1-9) applies.
+        sys_prompt = "" if prov_norm in ("ollama", "chipsutra", "chipsutra-vlsi", "") else (
+            "You are ChipSutra-VLSI, a principal SystemVerilog RTL engineer. "
+            "Return ONLY syntactically valid, Verilator -Wall clean SystemVerilog module code."
+        )
         async with acquire_compute_slot("llm", user_id=user["id"]):
             raw, _mod = await _llm_complete_once(
                 full_prompt,
-                system=(
-                    "You are ChipSutra-VLSI, a principal SystemVerilog RTL engineer. "
-                    "Return ONLY syntactically valid, Verilator -Wall clean SystemVerilog module code."
-                ),
+                system=sys_prompt,
                 provider=provider,
                 model=model,
                 tier=tier,

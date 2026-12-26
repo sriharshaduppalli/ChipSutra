@@ -275,12 +275,13 @@ async def stream_chat(
         if num_predict is None:
             num_predict = int(os.environ.get("OLLAMA_NUM_PREDICT", "700"))
         use_model = model if (model or "").strip() else OLLAMA_MODEL
+        _msgs = []
+        if (system or "").strip():
+            _msgs.append({"role": "system", "content": system})
+        _msgs.append({"role": "user", "content": user_text})
         payload = {
             "model": use_model or OLLAMA_MODEL,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_text},
-            ],
+            "messages": _msgs,
             "stream": True,
             # Keep weights resident between generates (avoids ~30-60s reload of 7B).
             "keep_alive": os.environ.get("OLLAMA_KEEP_ALIVE", "30m"),
