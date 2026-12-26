@@ -280,11 +280,125 @@ def _match_adder(c: Contract) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _match_counter_up_down_load(c: Contract) -> Optional[Tuple[str, str]]:
+    """Synchronous N-bit counter with optional en, up_down, load/load_val, and registered wrap."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    if not _COUNTER_RE.search(_req_blob(c)):
+        return None
+
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    if len(outs) not in (1, 2):
+        return None
+
+    count_cands = [p for p in outs if _bits(p) >= 2]
+    wrap_cands = [p for p in outs if _bits(p) == 1 and p.name.lower() in {"wrap", "ovf", "overflow", "tc"}]
+    if len(count_cands) != 1:
+        return None
+    if len(outs) == 2 and len(wrap_cands) != 1:
+        return None
+    count_p = count_cands[0]
+    wrap_p = wrap_cands[0] if wrap_cands else None
+    w = _bits(count_p)
+
+    other_ins = [p for p in ins if p.name not in {clk, rst.name}]
+    en_p = up_down_p = load_p = load_val_p = None
+    for p in other_ins:
+        low = p.name.lower()
+        b = _bits(p)
+        if b == 1 and low in {"en", "enable", "ce", "cnt_en"} and en_p is None:
+            en_p = p
+        elif b == 1 and low in {"up_down", "up_dn", "dir", "up"} and up_down_p is None:
+            up_down_p = p
+        elif b == 1 and low in {"load", "ld", "load_en"} and load_p is None:
+            load_p = p
+        elif b == w and low in {"load_val", "din", "d_in", "data_in", "load_data"} and load_val_p is None:
+            load_val_p = p
+        else:
+            return None
+
+    # Require at least one extended feature (otherwise _match_counter_en handles it).
+    if not (up_down_p or load_p or wrap_p):
+        return None
+    if (load_p is None) != (load_val_p is None):
+        return None
+
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+    zero_lit = f"{w}'h0"
+    max_lit = f"{w}'h{(1 << w) - 1:X}"
+    one_lit = f"{w}'d1"
+
+    head = rtl_header(c, name=module_name(c, "counter_udl"))
+    lines = [head]
+    if rst.style == "mixed":
+        lines.append("  // NOTE: spec mentions both sync and async reset; defaulting to sync (resolve AMB-1).")
+    lines += [
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        f"      {count_p.name} <= {zero_lit};",
+    ]
+    if wrap_p:
+        lines.append(f"      {wrap_p.name} <= 1'b0;")
+    if load_p and load_val_p:
+        lines += [
+            f"    end else if ({load_p.name}) begin",
+            f"      {count_p.name} <= {load_val_p.name};",
+        ]
+        if wrap_p:
+            lines.append(f"      {wrap_p.name} <= 1'b0;")
+
+    def _emit_step(indent: str) -> None:
+        if up_down_p:
+            lines.append(f"{indent}if ({up_down_p.name}) begin")
+            lines.append(f"{indent}  {count_p.name} <= {count_p.name} + {one_lit};")
+            if wrap_p:
+                lines.append(f"{indent}  {wrap_p.name} <= ({count_p.name} == {max_lit});")
+            lines.append(f"{indent}end else begin")
+            lines.append(f"{indent}  {count_p.name} <= {count_p.name} - {one_lit};")
+            if wrap_p:
+                lines.append(f"{indent}  {wrap_p.name} <= ({count_p.name} == {zero_lit});")
+            lines.append(f"{indent}end")
+        else:
+            lines.append(f"{indent}{count_p.name} <= {count_p.name} + {one_lit};")
+            if wrap_p:
+                lines.append(f"{indent}{wrap_p.name} <= ({count_p.name} == {max_lit});")
+
+    if en_p:
+        lines.append(f"    end else if ({en_p.name}) begin")
+        _emit_step("      ")
+        lines.append("    end else begin")
+        lines.append(f"      {count_p.name} <= {count_p.name};")
+        if wrap_p:
+            lines.append(f"      {wrap_p.name} <= 1'b0;")
+        lines.append("    end")
+    else:
+        lines.append("    end else begin")
+        _emit_step("      ")
+        lines.append("    end")
+
+    lines += ["  end", "endmodule", ""]
+    return "counter_up_down_load", "\n".join(lines)
+
+
 def match_block_rtl_template(c: Optional[Contract]) -> Optional[Dict[str, str]]:
     """Return ``{"template": id, "rtl": sv}`` on an exact deterministic match, else ``None``."""
     if c is None or not c.ports:
         return None
-    for matcher in (_match_sat_add, _match_mux2, _match_adder, _match_counter_en, _match_shift_reg):
+    for matcher in (
+        _match_sat_add,
+        _match_mux2,
+        _match_adder,
+        _match_counter_en,
+        _match_counter_up_down_load,
+        _match_shift_reg,
+    ):
         hit = matcher(c)
         if hit is not None:
             tpl_id, sv = hit
