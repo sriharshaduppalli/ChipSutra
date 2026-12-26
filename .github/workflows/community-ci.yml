@@ -73,6 +73,26 @@ jobs:
       - name: Modelfiles present
         run: test -f models/chipsutra-vlsi/Modelfile.3b
 
+  py311-syntax:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read toolchain.json
+        id: toolchain
+        run: python3 scripts/toolchain.py github-output >> "$GITHUB_OUTPUT"
+
+      # The Docker image runs Debian bookworm (Python 3.11). Byte-compiling under
+      # 3.11 catches PEP 701 f-string syntax and other 3.12+ constructs before deploy.
+      - name: Set up Docker-compat Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ steps.toolchain.outputs.runtime_python_docker }}
+
+      - name: Byte-compile backend with Python 3.11
+        run: python -m compileall -q backend
+
   frontend-build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
