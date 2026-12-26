@@ -17,7 +17,8 @@
   ],
   "runtime": {
     "node": "24",
-    "python": "3.12"
+    "python": "3.12",
+    "python_docker": "3.11"
   },
   "images": {
     "node": "node:24-slim",
