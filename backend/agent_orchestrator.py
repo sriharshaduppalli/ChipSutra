@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from dv.contract import contract_from_spec
 from dv.contract.schema import Contract
+from hsir import build_execution_manifest, build_hsir, validate_hsir
 from rtlgen import (
     check_rtl,
     match_block_rtl_template,
@@ -60,6 +61,9 @@ class AgentResult:
     rtl_route: Dict[str, Any] = field(default_factory=dict)
     escalation_reason: Optional[str] = None
     decomp_plan: Optional[Dict[str, Any]] = None
+    hsir: Dict[str, Any] = field(default_factory=dict)
+    hsir_validation: Dict[str, Any] = field(default_factory=dict)
+    manifest: Dict[str, Any] = field(default_factory=dict)
     spec_kg: Dict[str, Any] = field(default_factory=dict)
     invariants: List[Dict[str, Any]] = field(default_factory=list)
     invariant_sva: List[str] = field(default_factory=list)
@@ -84,6 +88,9 @@ class AgentResult:
             "rtl_route": self.rtl_route,
             "escalation_reason": self.escalation_reason,
             "decomp_plan": self.decomp_plan,
+            "hsir": self.hsir,
+            "hsir_validation": self.hsir_validation,
+            "manifest": self.manifest,
             "spec_kg": self.spec_kg,
             "invariants": self.invariants,
             "invariant_sva": self.invariant_sva,
@@ -194,14 +201,21 @@ async def run_agentic_pipeline(
     res.spec_kg = spec_kg_summary(kg)
     res.invariants = detect_spec_invariants(mod_dict, reqs)
     res.invariant_sva = render_spec_invariant_sva(mod_dict, reqs)
+    res.hsir = build_hsir(spec_text, contract=spec).to_dict()
+    res.hsir_validation = validate_hsir(res.hsir)
     mark("parse_spec", s_t0)
-    await emit("parse_spec", "ok", f"Parsed `{top}` ({len(spec.ports)} ports, {len(res.invariants)} invariant(s))")
+    await emit(
+        "parse_spec",
+        "ok",
+        f"Parsed `{top}` ({len(spec.ports)} ports, {len(res.invariants)} invariant(s), {len(res.hsir_validation.get('warnings') or [])} HSIR warning(s))",
+    )
 
     # 2) spec2rtl -> deterministic template (0 tokens) or bounded LLM + refine_rtl
     stop = _over_budget(t0, res.steps, cfg)
     if stop:
         res.stopped_reason = stop
         res.verdict = _compute_verdict(res)
+        res.manifest = build_execution_manifest(res.to_dict())
         return res
 
     s_t0 = time.perf_counter()
@@ -345,6 +359,7 @@ async def run_agentic_pipeline(
 
     res.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 2)
     res.verdict = _compute_verdict(res)
+    res.manifest = build_execution_manifest(res.to_dict())
     await emit("verdict", "ok", f"Verdict={res.verdict} (tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})")
     return res
 
