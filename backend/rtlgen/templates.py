@@ -11,8 +11,11 @@ Honesty invariants:
 """
 from __future__ import annotations
 
+import contextvars
 import re
 from typing import Dict, List, Optional, Tuple
+
+_CURRENT_SPEC_TEXT: contextvars.ContextVar[str] = contextvars.ContextVar("_CURRENT_SPEC_TEXT", default="")
 
 from dv.contract.schema import Contract, Port
 from rtlgen.shell import module_name, rtl_header
@@ -22,7 +25,7 @@ _SAT_ADD_RE = re.compile(r"\bsaturat(?:ing|e|ion)\s+add(?:er)?\b|(?<![A-Za-z0-9]
 _MUX2_RE = re.compile(r"\b2\s*[:to]+\s*1\s*mux\b|(?<![A-Za-z0-9])mux\s*2(?![A-Za-z0-9])|\bmultiplexer\b", re.I)
 _SHIFT_REG_RE = re.compile(r"(?<![A-Za-z0-9])shift\s*(?:_|\s)?reg(?:ister)?(?![A-Za-z0-9])|\bshifts?\s+in\b", re.I)
 _ADDER_RE = re.compile(r"\b(?:n-?bit\s+)?(?<![A-Za-z0-9])adder(?![A-Za-z0-9])|\bsum\s+(?:of|is|equals)\b", re.I)
-_EDGE_DET_RE = re.compile(r"(?<![A-Za-z0-9])edge[-_ ]?det(?:ector)?(?![A-Za-z0-9])", re.I)
+_EDGE_DET_RE = re.compile(r"(?<![A-Za-z0-9])edge[-_ ]?det(?:ector)?(?![A-Za-z0-9])|\b(?:rising|falling)\s+edge\s+det(?:ector)?\b", re.I)
 _PWM_RE = re.compile(r"(?<![A-Za-z0-9])pwm(?![A-Za-z0-9])|\bpulse[- ]width\s+modulat", re.I)
 _FIFO_SYNC_RE = re.compile(r"(?<![A-Za-z0-9])fifo(?:[-_ ]?sync)?(?![A-Za-z0-9])", re.I)
 
@@ -43,9 +46,10 @@ def _by_dir(c: Contract) -> Tuple[List[Port], List[Port]]:
     return ins, outs
 
 
-def _req_blob(c: Contract) -> str:
+def _req_blob(c: Contract, spec_text: str = "") -> str:
+    extra = spec_text or _CURRENT_SPEC_TEXT.get()
     return "\n".join(
-        [c.design.name or "", *(r.text or "" for r in c.requirements)]
+        [c.design.name or "", extra, *(r.text or "" for r in c.requirements)]
     )
 
 
@@ -582,23 +586,27 @@ def _match_fifo_sync(c: Contract) -> Optional[Tuple[str, str]]:
     return "fifo_sync", "\n".join(lines)
 
 
-def match_block_rtl_template(c: Optional[Contract]) -> Optional[Dict[str, str]]:
+def match_block_rtl_template(c: Optional[Contract], *, spec_text: str = "") -> Optional[Dict[str, str]]:
     """Return ``{"template": id, "rtl": sv}`` on an exact deterministic match, else ``None``."""
     if c is None or not c.ports:
         return None
-    for matcher in (
-        _match_sat_add,
-        _match_mux2,
-        _match_adder,
-        _match_counter_en,
-        _match_counter_up_down_load,
-        _match_edge_det,
-        _match_pwm,
-        _match_fifo_sync,
-        _match_shift_reg,
-    ):
-        hit = matcher(c)
-        if hit is not None:
-            tpl_id, sv = hit
-            return {"template": tpl_id, "rtl": sv}
-    return None
+    tok = _CURRENT_SPEC_TEXT.set(spec_text or "")
+    try:
+        for matcher in (
+            _match_sat_add,
+            _match_mux2,
+            _match_adder,
+            _match_counter_en,
+            _match_counter_up_down_load,
+            _match_edge_det,
+            _match_pwm,
+            _match_fifo_sync,
+            _match_shift_reg,
+        ):
+            hit = matcher(c)
+            if hit is not None:
+                tpl_id, sv = hit
+                return {"template": tpl_id, "rtl": sv}
+        return None
+    finally:
+        _CURRENT_SPEC_TEXT.reset(tok)

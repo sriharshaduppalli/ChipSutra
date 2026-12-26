@@ -41,7 +41,7 @@ _DESIGN_FAMILIES: List[Tuple[str, str, str, re.Pattern[str]]] = [
     ("D03", "Control Logic", "P0", re.compile(r"\b(?:arbiter|arbitration|scheduler|sequencer|fsm|state\s+machine)\b", re.I)),
     ("D04", "Data Path", "P0", re.compile(r"(?<![A-Za-z0-9])(?:alu|sat_add|adder|multiplier|divider|mac|accumulat)(?![A-Za-z0-9])", re.I)),
     ("D09", "Clock and Reset", "P0", re.compile(r"\b(?:clk_div|clock\s+div(?:ider)?|clock\s+gat|reset\s+controller|cdc|synchroniz)\b", re.I)),
-    ("D02", "Sequential Logic", "P0", re.compile(r"(?<![A-Za-z0-9])(?:counter|cnt\d+|shift[-_ ]?reg|timer|edge[-_ ]?det|register)(?![A-Za-z0-9])", re.I)),
+    ("D02", "Sequential Logic", "P0", re.compile(r"(?<![A-Za-z0-9])(?:counter|cnt\d+|shift[-_ ]?reg|timer|edge[-_ ]?det(?:ector)?|register)(?![A-Za-z0-9])|\bedge\s+detector\b", re.I)),
     ("D01", "Basic Digital Logic", "P0", re.compile(r"(?<![A-Za-z0-9])(?:mux\d*|multiplexer|decoder|encoder|comparator)(?![A-Za-z0-9])", re.I)),
 ]
 

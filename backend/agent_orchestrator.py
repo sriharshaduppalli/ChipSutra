@@ -222,7 +222,7 @@ async def run_agentic_pipeline(
     res.steps += 1
     route = score_spec_complexity(spec, spec_text)
     res.rtl_route = route.to_dict()
-    tpl = match_block_rtl_template(spec)
+    tpl = match_block_rtl_template(spec, spec_text=spec_text)
     if tpl is not None:
         res.rtl = tpl["rtl"]
         res.rtl_engine = "template"
