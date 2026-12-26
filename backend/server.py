@@ -9026,7 +9026,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         from hsir import build_hsir, hsir_prompt_block
         from rtlgen.shell import shell_prompt_block
 
-        if "module " in prompt_or_spec:
+        if "module " in prompt_or_spec and "VERIFIED SUB-BLOCKS" not in prompt_or_spec:
             return prompt_or_spec
         shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
         hsir_hint = ""

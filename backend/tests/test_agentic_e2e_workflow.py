@@ -133,3 +133,48 @@ def test_tier2_dma_decomposes_and_lints_leaf_templates():
     by_id = {x["id"]: x["status"] for x in payload["sub_block_results"]}
     assert by_id.get("clk_div") == "template_ok"
     assert by_id.get("cdc_sync") == "template_ok"
+    assert "module axi_dma_top_clk_div" in payload["leaf_rtl"]
+    assert "module axi_dma_top_cdc_sync" in payload["leaf_rtl"]
+
+
+def test_tier2_llm_receives_verified_leaf_rtl_while_spec2tb_stays_isolated():
+    seen_rtl_prompts = []
+    seen_tb_specs = []
+
+    async def fake_rtl_llm(prompt, spec):
+        seen_rtl_prompts.append(prompt)
+        return "module spi_top(input logic clk, input logic rst_n, output logic done); assign done = 1'b0; endmodule"
+
+    async def fake_spec2tb(spec_txt, spec, invariants):
+        seen_tb_specs.append(spec_txt)
+        return "module spi_top_tb; endmodule"
+
+    spec = (
+        "# spi_top: dual-clock SPI master\n"
+        "Ports:\n"
+        "- clk: input, 1-bit clock\n"
+        "- rst_n: input, 1-bit active-low asynchronous reset\n"
+        "- done: output, 1-bit\n"
+        "Requirements:\n"
+        "1. Clock divider generates SCLK.\n"
+        "2. CDC 2-FF synchronizer crosses start pulse.\n"
+        "3. Shift register serializes TX byte.\n"
+        "4. Control FSM sequences IDLE -> LOAD -> SHIFT -> DONE.\n"
+    )
+    res = asyncio.run(
+        run_agentic_pipeline(
+            spec,
+            rtl_llm_fn=fake_rtl_llm,
+            spec2tb_fn=fake_spec2tb,
+            rtl_check_fn=_stub_check_ok,
+        )
+    )
+    assert res.oracle_isolated is True
+    assert seen_rtl_prompts, "expected RTL LLM to be invoked"
+    assert "VERIFIED SUB-BLOCKS" in seen_rtl_prompts[0]
+    assert "module spi_top_clk_div" in seen_rtl_prompts[0]
+    assert "module spi_top_cdc_sync" in seen_rtl_prompts[0]
+    assert "module spi_top_shift_reg" in seen_rtl_prompts[0]
+    # Strict oracle isolation: spec2tb MUST NEVER see leaf RTL or generated RTL
+    assert seen_tb_specs and "VERIFIED SUB-BLOCKS" not in seen_tb_specs[0]
+    assert "module spi_top_clk_div" not in seen_tb_specs[0]
