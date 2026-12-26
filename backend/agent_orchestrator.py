@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from dv.contract import contract_from_spec
 from dv.contract.schema import Contract
 from hsir import build_execution_manifest, build_hsir, validate_hsir
-from vplan import build_vplan, update_vplan_status
+from vplan import build_vplan, update_vplan_status, vplan_trace_header
 from rtlgen import (
     check_rtl,
     match_block_rtl_template,
@@ -344,6 +344,10 @@ async def run_agentic_pipeline(
         s_t0 = time.perf_counter()
         res.steps += 1
         res.tb_sv = await spec2tb_fn(spec_text, spec, res.invariants)
+        if res.tb_sv and not res.tb_sv.lstrip().startswith("// vPlan "):
+            hdr = vplan_trace_header(res.vplan)
+            if hdr:
+                res.tb_sv = f"{hdr}{res.tb_sv}"
         res.oracle_isolated = True
         mark("spec2tb", s_t0)
         await emit("spec2tb", "ok", "Generated independent spec2tb oracle (no RTL leaked)")

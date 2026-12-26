@@ -179,3 +179,7 @@ def test_tier2_llm_receives_verified_leaf_rtl_while_spec2tb_stays_isolated():
     # Strict oracle isolation: spec2tb MUST NEVER see leaf RTL or generated RTL
     assert seen_tb_specs and "VERIFIED SUB-BLOCKS" not in seen_tb_specs[0]
     assert "module spi_top_clk_div" not in seen_tb_specs[0]
+    # Phase 4: independent spec2tb output carries spec-only vPlan traceability header
+    assert res.tb_sv.startswith("// vPlan v0.1 (spi_top)")
+    assert "// Covers: VP-RST-001" in res.tb_sv
+    assert "tool_of_record=false" in res.tb_sv

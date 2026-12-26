@@ -286,6 +286,46 @@ def update_vplan_status(
     return out
 
 
+def vplan_prompt_block(vplan: Optional[Dict[str, Any]], *, max_items: int = 12) -> str:
+    """Compact prompt block for steering oracle-isolated spec2tb/SVA generation."""
+    if not vplan or not vplan.get("items"):
+        return ""
+    st = vplan.get("strategy") or {}
+    lines = [
+        f"VPLAN STRATEGY: tb_style={st.get('tb_style', 'directed')}, risk={st.get('risk_level', 'low')}, "
+        f"formal={st.get('formal_recommended', False)}, mutation={st.get('mutation_recommended', False)}",
+        "Tag each test/assertion with `// Covers: <ID>` for these spec-only items:",
+    ]
+    open_items = [i for i in vplan["items"] if i.get("kind") in ("reset", "requirement", "invariant")]
+    for it in open_items[:max_items]:
+        methods = ",".join(it.get("methods") or [])
+        lines.append(f"- {it['id']} [{methods}]: {it['description']}")
+    blocked = [i for i in vplan["items"] if i.get("status") == "blocked_by_gap"]
+    if blocked:
+        lines.append("BLOCKED BY SPEC GAP/AMBIGUITY (do not assume; flag or guard):")
+        for it in blocked[:6]:
+            lines.append(f"- {it['id']}: {it['description']}")
+    return "\n".join(lines)
+
+
+def vplan_trace_header(vplan: Optional[Dict[str, Any]], *, max_items: int = 16) -> str:
+    """Render a SystemVerilog comment header mapping spec2tb back to vPlan IDs."""
+    if not vplan or not vplan.get("items"):
+        return ""
+    st = vplan.get("strategy") or {}
+    lines = [
+        f"// vPlan v{vplan.get('version', '0.1')} ({vplan.get('design', 'dut')}) | "
+        f"strategy={st.get('tb_style', 'directed')} | risk={st.get('risk_level', 'low')} | "
+        "tool_of_record=false",
+    ]
+    for it in (vplan.get("items") or [])[:max_items]:
+        if it.get("kind") in ("reset", "requirement", "invariant"):
+            lines.append(f"// Covers: {it['id']} ({','.join(it.get('methods') or [])})")
+        elif it.get("status") == "blocked_by_gap":
+            lines.append(f"// Blocked: {it['id']}")
+    return "\n".join(lines) + "\n"
+
+
 def vplan_to_markdown(vplan: Dict[str, Any]) -> str:
     """Export a vPlan as a review-ready Markdown traceability matrix."""
     s = vplan.get("summary") or {}
