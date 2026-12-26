@@ -32,7 +32,7 @@ _DESIGN_FAMILIES: List[Tuple[str, str, str, re.Pattern[str]]] = [
     ("D14", "DSP Architecture", "P1", re.compile(r"\b(?:fir|iir|fft|filter|dsp)\b", re.I)),
     ("D13", "Interconnect and NoC", "P1", re.compile(r"\b(?:noc|crossbar|packet\s+switch|router)\b", re.I)),
     ("D12", "Cache and Coherency", "P1", re.compile(r"\b(?:cache|snoop|coherenc|tag\s+ram)\b", re.I)),
-    ("D11", "Processor Architecture", "P1", re.compile(r"\b(?:risc-?v|rv32|rv64|cpu|pipeline|alu.*csr|branch\s+predict)\b", re.I)),
+    ("D11", "Processor Architecture", "P1", re.compile(r"\b(?:risc-?v|rv32|rv64|cpu|pipeline(?!\s+reg(?:ister)?\b)|alu.*csr|branch\s+predict)\b", re.I)),
     ("D08", "DMA and Data Movement", "P0", re.compile(r"\b(?:dma|scatter[- ]gather|descriptor\s+engine)\b", re.I)),
     ("D06", "Bus Protocols", "P0", re.compile(r"\b(?:axi\d*[-_ ]?lite|axi\d*|ahb|apb|tilelink|wishbone)\b", re.I)),
     ("D07", "Peripheral Controllers", "P0", re.compile(r"\b(?:uart|spi|i2c|i3c|gpio|pwm|watchdog)\b", re.I)),
