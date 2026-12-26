@@ -118,3 +118,78 @@ Requirements:
     assert ad is not None and ad["template"] == "adder"
     assert "always_comb" in ad["rtl"] and "posedge" not in ad["rtl"]
     assert "{cout, sum} = {1'b0, a} + {1'b0, b};" in ad["rtl"]
+
+
+def test_priority_enc_template_lsb_and_msb():
+    lsb_spec = """# prio_enc8: 8-bit priority encoder
+Ports:
+- req: input, 8-bit
+- idx: output, 3-bit
+- valid: output, 1-bit
+Requirements:
+1. Combinational priority encoder: lowest set bit wins.
+"""
+    lsb = match_block_rtl_template(contract_from_spec(lsb_spec))
+    assert lsb is not None and lsb["template"] == "priority_enc"
+    assert "for (int i = 7; i >= 0; i--)" in lsb["rtl"]
+    assert "always_ff" not in lsb["rtl"]
+
+    msb_spec = """# prio_enc8_msb: 8-bit MSB priority encoder
+Ports:
+- req: input, 8-bit
+- idx: output, 3-bit
+- valid: output, 1-bit
+Requirements:
+1. Combinational priority encoder: highest (MSB) set bit wins.
+"""
+    msb = match_block_rtl_template(contract_from_spec(msb_spec))
+    assert msb is not None and msb["template"] == "priority_enc"
+    assert "for (int i = 0; i < 8; i++)" in msb["rtl"]
+
+
+def test_debouncer_template():
+    spec = """# btn_debounce: button debouncer
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low synchronous reset
+- din: input, 1-bit
+- dout: output, 1-bit
+Requirements:
+1. Debounce din for 32 cycles with a 2-FF synchronizer.
+"""
+    hit = match_block_rtl_template(contract_from_spec(spec))
+    assert hit is not None and hit["template"] == "debouncer"
+    assert "DEBOUNCE_MAX = 5'd31" in hit["rtl"]
+    assert "sync_0 <= din;" in hit["rtl"]
+    assert "always_ff @(posedge clk)" in hit["rtl"]
+
+
+def test_pipeline_reg_template_plain_and_enabled():
+    plain_spec = """# pipe_reg16: 16-bit pipeline register
+Ports:
+- clk: input, 1-bit clock
+- rst: input, 1-bit active-high synchronous reset
+- d: input, 16-bit
+- q: output, 16-bit
+Requirements:
+1. Single pipeline register stage capturing d on rising clk.
+"""
+    plain = match_block_rtl_template(contract_from_spec(plain_spec))
+    assert plain is not None and plain["template"] == "pipeline_reg"
+    assert "if (rst) begin" in plain["rtl"]
+    assert "q <= d;" in plain["rtl"]
+
+    en_spec = """# pipe_reg8_en: 8-bit enabled pipeline register
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low asynchronous reset
+- en: input, 1-bit
+- d: input, 8-bit
+- q: output, 8-bit
+Requirements:
+1. Register stage capturing d when en is high.
+"""
+    en = match_block_rtl_template(contract_from_spec(en_spec))
+    assert en is not None and en["template"] == "pipeline_reg"
+    assert "always_ff @(posedge clk or negedge rst_n)" in en["rtl"]
+    assert "end else if (en) begin" in en["rtl"]
