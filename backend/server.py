@@ -9023,11 +9023,19 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
     )
 
     async def _rtl_llm_fn(prompt_or_spec: str, spec_contract) -> str:
+        from hsir import build_hsir, hsir_prompt_block
         from rtlgen.shell import shell_prompt_block
         from tb_lint import extract_sv
 
         shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
-        full_prompt = f"{shell_hint}\n\n{prompt_or_spec}" if shell_hint and "module " not in prompt_or_spec else prompt_or_spec
+        hsir_hint = ""
+        if spec_contract is not None and "module " not in prompt_or_spec:
+            try:
+                hsir_hint = hsir_prompt_block(build_hsir(prompt_or_spec, contract=spec_contract).to_dict())
+            except Exception:
+                hsir_hint = ""
+        parts = [p for p in (hsir_hint, shell_hint, prompt_or_spec) if p]
+        full_prompt = "\n\n".join(parts) if "module " not in prompt_or_spec else prompt_or_spec
         async with acquire_compute_slot("llm", user_id=user["id"]):
             raw, _mod = await _llm_complete_once(
                 full_prompt,
@@ -9078,6 +9086,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                 await q.put(_sse({
                     "type": "done",
                     "result": res.to_dict(),
+                    "manifest": res.manifest,
                     "promotion": promotion,
                     "rtl": res.rtl,
                     "tb_sv": res.tb_sv,

@@ -22,6 +22,9 @@ _SAT_ADD_RE = re.compile(r"\bsaturat(?:ing|e|ion)\s+add(?:er)?\b|(?<![A-Za-z0-9]
 _MUX2_RE = re.compile(r"\b2\s*[:to]+\s*1\s*mux\b|(?<![A-Za-z0-9])mux\s*2(?![A-Za-z0-9])|\bmultiplexer\b", re.I)
 _SHIFT_REG_RE = re.compile(r"(?<![A-Za-z0-9])shift\s*(?:_|\s)?reg(?:ister)?(?![A-Za-z0-9])|\bshifts?\s+in\b", re.I)
 _ADDER_RE = re.compile(r"\b(?:n-?bit\s+)?(?<![A-Za-z0-9])adder(?![A-Za-z0-9])|\bsum\s+(?:of|is|equals)\b", re.I)
+_EDGE_DET_RE = re.compile(r"(?<![A-Za-z0-9])edge[-_ ]?det(?:ector)?(?![A-Za-z0-9])", re.I)
+_PWM_RE = re.compile(r"(?<![A-Za-z0-9])pwm(?![A-Za-z0-9])|\bpulse[- ]width\s+modulat", re.I)
+_FIFO_SYNC_RE = re.compile(r"(?<![A-Za-z0-9])fifo(?:[-_ ]?sync)?(?![A-Za-z0-9])", re.I)
 
 
 def _bits(p: Port) -> int:
@@ -387,6 +390,198 @@ def _match_counter_up_down_load(c: Contract) -> Optional[Tuple[str, str]]:
     return "counter_up_down_load", "\n".join(lines)
 
 
+def _match_edge_det(c: Contract) -> Optional[Tuple[str, str]]:
+    """Synchronous rising/falling edge detector."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    if not _EDGE_DET_RE.search(_req_blob(c)):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    data_ins = [p for p in ins if p.name not in {clk, rst.name}]
+    if len(data_ins) != 1 or _bits(data_ins[0]) != 1:
+        return None
+    sig = data_ins[0].name
+    rise_p = next((p for p in outs if _bits(p) == 1 and p.name.lower() in {"rise", "rising", "posedge_det", "rise_pulse"}), None)
+    fall_p = next((p for p in outs if _bits(p) == 1 and p.name.lower() in {"fall", "falling", "negedge_det", "fall_pulse"}), None)
+    if not (rise_p or fall_p):
+        return None
+    if len(outs) != (int(rise_p is not None) + int(fall_p is not None)):
+        return None
+
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+
+    head = rtl_header(c, name=module_name(c, "edge_det"))
+    lines = [
+        head,
+        "  logic sig_d;",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        "      sig_d <= 1'b0;",
+    ]
+    if rise_p:
+        lines.append(f"      {rise_p.name} <= 1'b0;")
+    if fall_p:
+        lines.append(f"      {fall_p.name} <= 1'b0;")
+    lines += [
+        "    end else begin",
+        f"      sig_d <= {sig};",
+    ]
+    if rise_p:
+        lines.append(f"      {rise_p.name} <= {sig} & ~sig_d;")
+    if fall_p:
+        lines.append(f"      {fall_p.name} <= ~{sig} & sig_d;")
+    lines += ["    end", "  end", "endmodule", ""]
+    return "edge_det", "\n".join(lines)
+
+
+def _match_pwm(c: Contract) -> Optional[Tuple[str, str]]:
+    """Programmable N-bit PWM generator with duty, period, and optional enable."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    if not _PWM_RE.search(_req_blob(c)):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    if len(outs) != 1 or _bits(outs[0]) != 1:
+        return None
+    out = outs[0].name
+    other_ins = [p for p in ins if p.name not in {clk, rst.name}]
+    duty_p = next((p for p in other_ins if p.name.lower() in {"duty", "duty_cycle", "compare", "cmp"}), None)
+    period_p = next((p for p in other_ins if p.name.lower() in {"period", "top", "max_cnt"}), None)
+    en_p = next((p for p in other_ins if _bits(p) == 1 and p.name.lower() in {"en", "enable", "ce"}), None)
+    if duty_p is None or _bits(duty_p) < 2:
+        return None
+    w = _bits(duty_p)
+    if period_p is not None and _bits(period_p) != w:
+        return None
+    expected_n = 1 + int(period_p is not None) + int(en_p is not None)
+    if len(other_ins) != expected_n:
+        return None
+
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+    zero_lit = f"{w}'d0"
+    one_lit = f"{w}'d1"
+
+    head = rtl_header(c, name=module_name(c, "pwm"))
+    lines = [
+        head,
+        f"  logic [{w - 1}:0] cnt_q;",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        f"      cnt_q <= {zero_lit};",
+        f"      {out} <= 1'b0;",
+    ]
+    if en_p:
+        lines.append(f"    end else if ({en_p.name}) begin")
+    else:
+        lines.append("    end else begin")
+    if period_p:
+        lines += [
+            f"      cnt_q <= (cnt_q >= {period_p.name}) ? {zero_lit} : (cnt_q + {one_lit});",
+        ]
+    else:
+        lines.append(f"      cnt_q <= cnt_q + {one_lit};")
+    lines.append(f"      {out} <= (cnt_q < {duty_p.name});")
+    if en_p:
+        lines += [
+            "    end else begin",
+            f"      cnt_q <= {zero_lit};",
+            f"      {out} <= 1'b0;",
+            "    end",
+        ]
+    else:
+        lines.append("    end")
+    lines += ["  end", "endmodule", ""]
+    return "pwm", "\n".join(lines)
+
+
+def _match_fifo_sync(c: Contract) -> Optional[Tuple[str, str]]:
+    """Synchronous single-clock FIFO (power-of-two depth, default 16)."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    blob = _req_blob(c)
+    if not _FIFO_SYNC_RE.search(blob):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    other_ins = [p for p in ins if p.name not in {clk, rst.name}]
+
+    wr_en = next((p for p in other_ins if _bits(p) == 1 and p.name.lower() in {"wr_en", "push", "we", "wr"}), None)
+    rd_en = next((p for p in other_ins if _bits(p) == 1 and p.name.lower() in {"rd_en", "pop", "re", "rd"}), None)
+    din = next((p for p in other_ins if p.name.lower() in {"din", "wr_data", "data_in", "d_in", "wdata"}), None)
+    dout = next((p for p in outs if p.name.lower() in {"dout", "rd_data", "data_out", "d_out", "rdata"}), None)
+    full = next((p for p in outs if _bits(p) == 1 and p.name.lower() in {"full", "is_full"}), None)
+    empty = next((p for p in outs if _bits(p) == 1 and p.name.lower() in {"empty", "is_empty"}), None)
+    if not (wr_en and rd_en and din and dout and full and empty):
+        return None
+    if len(other_ins) != 3 or len(outs) != 3:
+        return None
+    w = _bits(din)
+    if w < 1 or _bits(dout) != w:
+        return None
+
+    m = re.search(r"x\s*(\d+)|\b(\d+)[- ]deep\b", blob, re.I)
+    depth = int(m.group(1) or m.group(2)) if m else 16
+    if depth < 2:
+        depth = 16
+    # Round up to next power of 2 for clean pointer arithmetic
+    addr_w = (depth - 1).bit_length()
+    depth_p2 = 1 << addr_w
+
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+
+    head = rtl_header(c, name=module_name(c, "fifo_sync"))
+    lines = [
+        head,
+        f"  localparam int DEPTH = {depth_p2};",
+        f"  localparam int ADDR_W = {addr_w};",
+        f"  logic [{w - 1}:0] mem [0:DEPTH-1];",
+        "  logic [ADDR_W:0] wr_ptr, rd_ptr;",
+        "  logic do_wr, do_rd;",
+        f"  assign {empty.name} = (wr_ptr == rd_ptr);",
+        f"  assign {full.name}  = (wr_ptr[ADDR_W] != rd_ptr[ADDR_W]) && (wr_ptr[ADDR_W-1:0] == rd_ptr[ADDR_W-1:0]);",
+        f"  assign do_wr = {wr_en.name} && !{full.name};",
+        f"  assign do_rd = {rd_en.name} && !{empty.name};",
+        f"  assign {dout.name} = mem[rd_ptr[ADDR_W-1:0]];",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        "      wr_ptr <= '0;",
+        "      rd_ptr <= '0;",
+        "    end else begin",
+        "      if (do_wr) begin",
+        f"        mem[wr_ptr[ADDR_W-1:0]] <= {din.name};",
+        "        wr_ptr <= wr_ptr + 1'b1;",
+        "      end",
+        "      if (do_rd) begin",
+        "        rd_ptr <= rd_ptr + 1'b1;",
+        "      end",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "fifo_sync", "\n".join(lines)
+
+
 def match_block_rtl_template(c: Optional[Contract]) -> Optional[Dict[str, str]]:
     """Return ``{"template": id, "rtl": sv}`` on an exact deterministic match, else ``None``."""
     if c is None or not c.ports:
@@ -397,6 +592,9 @@ def match_block_rtl_template(c: Optional[Contract]) -> Optional[Dict[str, str]]:
         _match_adder,
         _match_counter_en,
         _match_counter_up_down_load,
+        _match_edge_det,
+        _match_pwm,
+        _match_fifo_sync,
         _match_shift_reg,
     ):
         hit = matcher(c)
