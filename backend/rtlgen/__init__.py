@@ -17,11 +17,8 @@ from rtlgen.shell import restore_header, rtl_header, shell_prompt_block
 from rtlgen.templates import match_block_rtl_template
 
 __all__ = [
-<<<<<<< HEAD
     "ComplexityReport",
-=======
     "DecompPlan",
->>>>>>> c55fe1c (feat(rtlgen): add hierarchical decomposition planner and clk_div/cdc_sync templates)
     "RTL_LABELS",
     "SubBlock",
     "check_rtl",

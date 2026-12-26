@@ -22,6 +22,7 @@ from dv.contract.schema import Contract
 from rtlgen import (
     check_rtl,
     match_block_rtl_template,
+    plan_decomposition,
     refine_rtl,
     rtl_summary,
     score_spec_complexity,
@@ -58,6 +59,7 @@ class AgentResult:
     rtl_summary: Dict[str, Any] = field(default_factory=dict)
     rtl_route: Dict[str, Any] = field(default_factory=dict)
     escalation_reason: Optional[str] = None
+    decomp_plan: Optional[Dict[str, Any]] = None
     spec_kg: Dict[str, Any] = field(default_factory=dict)
     invariants: List[Dict[str, Any]] = field(default_factory=list)
     invariant_sva: List[str] = field(default_factory=list)
@@ -81,6 +83,7 @@ class AgentResult:
             "rtl_summary": self.rtl_summary,
             "rtl_route": self.rtl_route,
             "escalation_reason": self.escalation_reason,
+            "decomp_plan": self.decomp_plan,
             "spec_kg": self.spec_kg,
             "invariants": self.invariants,
             "invariant_sva": self.invariant_sva,
@@ -215,6 +218,16 @@ async def run_agentic_pipeline(
         res.rtl_summary = rtl_summary(rtl_check, rounds=0, header_restored=False)
         await emit("spec2rtl", "ok", f"Deterministic block template `{tpl['template']}` (0 LLM tokens)", label=res.rtl_summary.get("label"))
     else:
+        plan = plan_decomposition(spec, spec_text)
+        if plan.should_decompose:
+            res.decomp_plan = plan.to_dict()
+            await emit(
+                "spec2rtl",
+                "decompose",
+                f"Decomposed `{top}` into {len(plan.sub_blocks)} sub-block(s) ({plan.template_count} template, {plan.llm_count} LLM)",
+                decomp_plan=res.decomp_plan,
+            )
+
         async def _run_llm_lane(fn: Spec2RtlFn, engine_base: str) -> None:
             res.llm_calls += 1
             draft = await fn(spec_text, spec)
