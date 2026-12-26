@@ -59,8 +59,8 @@ def test_spi_spec_decomposes_into_templates_and_small_llm_blocks():
     assert plan.should_decompose is True
     ids = [b.id for b in plan.sub_blocks]
     assert ids == ["clk_div", "cdc_sync", "shift_reg", "fsm_ctrl", "top_wrapper"]
-    assert plan.template_count == 2
-    assert plan.llm_count == 3
+    assert plan.template_count == 3
+    assert plan.llm_count == 2
 
     clk_blk = next(b for b in plan.sub_blocks if b.id == "clk_div")
     assert "tick" in clk_blk.rtl and "negedge rst_n" in clk_blk.rtl
@@ -103,8 +103,9 @@ def test_synthesize_sub_blocks_lints_templates_and_runs_bounded_llm():
     by_id = {r["id"]: r for r in out["results"]}
     assert by_id["clk_div"]["status"] == "template_ok"
     assert by_id["cdc_sync"]["status"] == "template_ok"
-    assert by_id["shift_reg"]["status"] == "llm_generated"
+    assert by_id["shift_reg"]["status"] == "template_ok"
     assert by_id["fsm_ctrl"]["status"] == "llm_generated"
-    assert by_id["top_wrapper"]["status"] == "pending_llm"
+    assert by_id["top_wrapper"]["status"] == "llm_generated"
     assert "module dut_clk_div" in out["leaf_rtl"]
     assert "module dut_cdc_sync" in out["leaf_rtl"]
+    assert "module dut_shift_reg" in out["leaf_rtl"]
