@@ -271,7 +271,8 @@ async def run_agentic_pipeline(
                 if r.get("status") == "template_ok"
             ]
             hdr = (
-                "VERIFIED SUB-BLOCKS (already lint-checked; reuse/instantiate these exact modules "
+                "VERIFIED SUB-BLOCKS (already lint-checked; reuse/instantiate these exact modules, "
+                "declare every internal `logic` wire explicitly before instantiating them, "
                 "and keep their ports consistent): " + ", ".join(ok_names)
             )
             rtl_prompt_input = f"{spec_text}\n\n{hdr}\n```systemverilog\n{leaf_rtl_ctx}\n```"
