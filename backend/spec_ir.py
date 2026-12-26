@@ -17,7 +17,7 @@ _PORT_LINE = re.compile(
 # Line-leading `[^\S\n]*` (not `\s*`): `^\s*` under re.M rescans every blank-line run.
 _PORT_KV = re.compile(
     r"(?im)^[^\S\n]*(?:[-*•]\s+)?([A-Za-z_]\w*)\s*[:—-]\s*(input|output|inout|clock|reset)\b"
-    r"(?:\s*(?:,\s*)?(\[[^\]]+\]|\d+\s*(?:-\s*)?bit))?",
+    r"(?:\s*(?:,\s*)?(\[[^\]]+\]|\d+\s*(?:-\s*)?bit|[A-Z][A-Za-z0-9_]*\s*(?:-\s*)?bit))?",
 )
 # Markdown / ASCII table row: | name | input | 8-bit | ...   (also "in"/"out")
 _PORT_TABLE = re.compile(
@@ -273,7 +273,13 @@ def extract_spec_ir(text: str = "", *, prompt: str = "") -> Dict[str, Any]:
             direction = "input"
         if direction in ("reset",):
             direction = "input"
-        _add(m.group(1), direction, m.group(3) or "")
+        w = m.group(3) or ""
+        if w:
+            sm = re.fullmatch(r"([A-Z][A-Za-z0-9_]*)\s*(?:-\s*)?bit", w, re.I)
+            if sm and not sm.group(1).isdigit():
+                symbolic_widths[m.group(1)] = sm.group(1)
+                w = ""
+        _add(m.group(1), direction, w)
     # Inline prose: "input enable, output count[7:0]" — same line only, and never
     # an English word that happens to follow "output" ("the output shall ...").
     for m in re.finditer(
