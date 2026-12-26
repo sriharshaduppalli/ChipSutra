@@ -258,3 +258,95 @@ def plan_decomposition(spec: Optional[Contract], spec_text: str = "") -> DecompP
         template_count=tpl_n if should else 0,
         llm_count=llm_n if should else 0,
     )
+
+
+async def synthesize_sub_blocks(
+    plan: DecompPlan,
+    *,
+    check_fn: Optional[Any] = None,
+    llm_fn: Optional[Any] = None,
+    spec: Optional[Contract] = None,
+    max_llm_calls: int = 0,
+) -> Dict[str, Any]:
+    """Execute leaf sub-blocks in DAG order (0-token templates first, then bounded LLM).
+
+    Returns a compact summary dict containing per-block status, combined template RTL
+    for verified leaf modules, and the number of LLM calls consumed.
+    """
+    results: List[Dict[str, Any]] = []
+    leaf_rtl_parts: List[str] = []
+    llm_used = 0
+
+    for blk in plan.sub_blocks:
+        if blk.kind == "template" and blk.rtl:
+            lint_ok: Optional[bool] = None
+            if check_fn is not None:
+                try:
+                    chk = check_fn(blk.rtl, None)
+                    gates = chk.get("gates") or []
+                    lint_gate = next((g for g in gates if g.get("id") == "lint"), None)
+                    if lint_gate is not None:
+                        lint_ok = lint_gate.get("status") == "pass"
+                    elif chk.get("label"):
+                        lint_ok = str(chk["label"]).lower() in ("lint_clean", "synth_clean", "pass")
+                except Exception:
+                    lint_ok = False
+            status = "template_fail" if lint_ok is False else ("template_ok" if lint_ok is True else "template_ready")
+            if lint_ok is not False:
+                leaf_rtl_parts.append(blk.rtl.strip())
+            results.append({
+                "id": blk.id,
+                "name": blk.name,
+                "kind": blk.kind,
+                "engine": blk.engine_hint,
+                "status": status,
+                "lint_ok": lint_ok,
+                "has_rtl": True,
+            })
+        elif blk.kind in ("llm", "wrapper") and llm_fn is not None and spec is not None and llm_used < max_llm_calls:
+            llm_used += 1
+            deps_note = f"Available verified sub-modules: {', '.join(blk.depends_on)}." if blk.depends_on else ""
+            states_note = f"States: {' -> '.join(blk.states)}." if blk.states else ""
+            prompt = (
+                f"Generate synthesizable SystemVerilog module `{blk.name}`.\n"
+                f"Role: {blk.summary}.\n{states_note}\n{deps_note}\n"
+            ).strip()
+            try:
+                rtl_out = await llm_fn(prompt, spec)
+                blk.rtl = str(rtl_out or "").strip()
+                results.append({
+                    "id": blk.id,
+                    "name": blk.name,
+                    "kind": blk.kind,
+                    "engine": blk.engine_hint,
+                    "status": "llm_generated" if blk.rtl else "llm_empty",
+                    "lint_ok": None,
+                    "has_rtl": bool(blk.rtl),
+                })
+            except Exception as exc:
+                results.append({
+                    "id": blk.id,
+                    "name": blk.name,
+                    "kind": blk.kind,
+                    "engine": blk.engine_hint,
+                    "status": "llm_error",
+                    "error": str(exc)[:120],
+                    "lint_ok": None,
+                    "has_rtl": False,
+                })
+        else:
+            results.append({
+                "id": blk.id,
+                "name": blk.name,
+                "kind": blk.kind,
+                "engine": blk.engine_hint,
+                "status": "pending_llm",
+                "lint_ok": None,
+                "has_rtl": bool(blk.rtl),
+            })
+
+    return {
+        "results": results,
+        "llm_calls": llm_used,
+        "leaf_rtl": "\n\n".join(leaf_rtl_parts),
+    }

@@ -1,8 +1,15 @@
 """Tests for pure-stdlib hierarchical decomposition planner and sub-block RTL."""
 from __future__ import annotations
 
+import asyncio
+
 from dv.contract import contract_from_spec
-from rtlgen.decompose import plan_decomposition, render_cdc_sync_sv, render_clk_div_sv
+from rtlgen.decompose import (
+    plan_decomposition,
+    render_cdc_sync_sv,
+    render_clk_div_sv,
+    synthesize_sub_blocks,
+)
 
 SIMPLE_SPEC = """# mux2
 Ports:
@@ -74,3 +81,30 @@ def test_render_sub_block_active_high_reset():
     assert "posedge rst" in cd and "parameter int DIV_W = 6" in cd
     cs = render_cdc_sync_sv("my_sync", stages=2, active_low_rst=False)
     assert "posedge rst" in cs and "parameter int STAGES = 2" in cs
+
+
+def test_synthesize_sub_blocks_lints_templates_and_runs_bounded_llm():
+    c = contract_from_spec(SPI_SPEC)
+    plan = plan_decomposition(c, SPI_SPEC)
+    seen = []
+
+    def fake_check(rtl, spec):
+        return {"gates": [{"id": "lint", "status": "pass"}], "label": "lint_clean"}
+
+    async def fake_llm(prompt, spec):
+        seen.append(prompt)
+        return "module sub; endmodule"
+
+    out = asyncio.run(
+        synthesize_sub_blocks(plan, check_fn=fake_check, llm_fn=fake_llm, spec=c, max_llm_calls=2)
+    )
+    assert out["llm_calls"] == 2
+    assert len(seen) == 2
+    by_id = {r["id"]: r for r in out["results"]}
+    assert by_id["clk_div"]["status"] == "template_ok"
+    assert by_id["cdc_sync"]["status"] == "template_ok"
+    assert by_id["shift_reg"]["status"] == "llm_generated"
+    assert by_id["fsm_ctrl"]["status"] == "llm_generated"
+    assert by_id["top_wrapper"]["status"] == "pending_llm"
+    assert "module dut_clk_div" in out["leaf_rtl"]
+    assert "module dut_cdc_sync" in out["leaf_rtl"]

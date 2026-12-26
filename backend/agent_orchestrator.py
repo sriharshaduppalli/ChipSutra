@@ -28,6 +28,7 @@ from rtlgen import (
     rtl_summary,
     score_spec_complexity,
     should_escalate_after_round,
+    synthesize_sub_blocks,
 )
 from spec_kg import build_spec_kg, spec_kg_summary
 from tb_spec_fill import detect_spec_invariants, render_spec_invariant_sva
@@ -61,6 +62,7 @@ class AgentResult:
     rtl_route: Dict[str, Any] = field(default_factory=dict)
     escalation_reason: Optional[str] = None
     decomp_plan: Optional[Dict[str, Any]] = None
+    sub_block_results: List[Dict[str, Any]] = field(default_factory=list)
     hsir: Dict[str, Any] = field(default_factory=dict)
     hsir_validation: Dict[str, Any] = field(default_factory=dict)
     manifest: Dict[str, Any] = field(default_factory=dict)
@@ -88,6 +90,7 @@ class AgentResult:
             "rtl_route": self.rtl_route,
             "escalation_reason": self.escalation_reason,
             "decomp_plan": self.decomp_plan,
+            "sub_block_results": self.sub_block_results,
             "hsir": self.hsir,
             "hsir_validation": self.hsir_validation,
             "manifest": self.manifest,
@@ -235,11 +238,20 @@ async def run_agentic_pipeline(
         plan = plan_decomposition(spec, spec_text)
         if plan.should_decompose:
             res.decomp_plan = plan.to_dict()
+            sub_out = await synthesize_sub_blocks(
+                plan,
+                check_fn=check_fn,
+                llm_fn=None,
+                spec=spec,
+                max_llm_calls=0,
+            )
+            res.sub_block_results = sub_out["results"]
             await emit(
                 "spec2rtl",
                 "decompose",
                 f"Decomposed `{top}` into {len(plan.sub_blocks)} sub-block(s) ({plan.template_count} template, {plan.llm_count} LLM)",
                 decomp_plan=res.decomp_plan,
+                sub_block_results=res.sub_block_results,
             )
 
         async def _run_llm_lane(fn: Spec2RtlFn, engine_base: str) -> None:
