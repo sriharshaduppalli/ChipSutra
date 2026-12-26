@@ -9,6 +9,7 @@ from rtlgen.decompose import (
     plan_decomposition,
     render_cdc_sync_sv,
     render_clk_div_sv,
+    render_fsm_skeleton_sv,
     render_shift_reg_sv,
     synthesize_sub_blocks,
 )

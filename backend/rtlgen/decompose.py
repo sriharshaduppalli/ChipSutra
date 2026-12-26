@@ -180,6 +180,49 @@ def render_shift_reg_sv(module_name: str, *, width: int = 8, active_low_rst: boo
     ])
 
 
+def render_fsm_skeleton_sv(module_name: str, states: List[str], *, active_low_rst: bool = True) -> str:
+    """Emit a lint-clean typedef-enum FSM skeleton for LLM completion."""
+    clean = [re.sub(r"[^A-Za-z0-9_]", "_", s.upper()).strip("_") for s in states if s.strip()]
+    clean = list(dict.fromkeys(s for s in clean if s))
+    if len(clean) < 2:
+        clean = ["IDLE", "RUN", "DONE"]
+    sw = max((len(clean) - 1).bit_length(), 1)
+    rst = "rst_n" if active_low_rst else "rst"
+    edge = f"negedge {rst}" if active_low_rst else f"posedge {rst}"
+    rst_cond = f"!{rst}" if active_low_rst else rst
+    enum_body = ",\n".join(f"    S_{s}" for s in clean)
+    cases = []
+    for idx, s in enumerate(clean):
+        nxt = clean[(idx + 1) % len(clean)]
+        cases.append(f"      S_{s}: if (step) state_n = S_{nxt};")
+    return "\n".join([
+        f"module {module_name} (",
+        "  input  logic clk,",
+        f"  input  logic {rst},",
+        "  input  logic step,",
+        "  output logic done",
+        ");",
+        f"  typedef enum logic [{sw - 1}:0] {{",
+        enum_body,
+        "  } state_t;",
+        "  state_t state_q, state_n;",
+        f"  always_ff @(posedge clk or {edge}) begin",
+        f"    if ({rst_cond}) state_q <= S_{clean[0]};",
+        "    else            state_q <= state_n;",
+        "  end",
+        "  always_comb begin",
+        "    state_n = state_q;",
+        f"    done    = (state_q == S_{clean[-1]});",
+        "    unique case (state_q)",
+        *cases,
+        f"      default: state_n = S_{clean[0]};",
+        "    endcase",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
 def _extract_states(blob: str) -> List[str]:
     lines = blob.splitlines()
     fsm_lines = [ln for ln in lines if _FSM_RE.search(ln) or "->" in ln or "\u2192" in ln]
@@ -261,15 +304,17 @@ def plan_decomposition(spec: Optional[Contract], spec_text: str = "") -> DecompP
     states = _extract_states(spec_text or blob)
     if _FSM_RE.search(blob) or len(states) >= 2:
         bid = "fsm_ctrl"
+        bname = f"{top}_fsm"
         blocks.append(
             SubBlock(
                 id=bid,
-                name=f"{top}_fsm",
+                name=bname,
                 kind="llm",
                 engine_hint="llm_tier1" if len(states) <= 4 else "llm_tier2",
                 summary=f"Control FSM ({' -> '.join(states) if states else 'states from spec'})",
                 depends_on=[d for d in leaf_ids if d in ("clk_div", "cdc_sync")],
                 states=states,
+                rtl=render_fsm_skeleton_sv(bname, states, active_low_rst=active_low) if len(states) >= 2 else "",
             )
         )
         leaf_ids.append(bid)

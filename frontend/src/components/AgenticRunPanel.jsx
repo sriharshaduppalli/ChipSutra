@@ -210,10 +210,13 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
             </div>
           )}
 
-          <div className="flex gap-2 text-xs">
+          <div className="flex flex-wrap gap-2 text-xs">
             {[
               { id: "rtl", label: "Generated RTL" },
               { id: "tb_sv", label: "Independent spec2tb" },
+              ...(donePayload?.leaf_rtl || result?.leaf_rtl
+                ? [{ id: "leaf_rtl", label: "Sub-blocks" }]
+                : []),
               { id: "hsir", label: "HSIR / Manifest" },
             ].map((tab) => (
               <button
@@ -232,7 +235,9 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
               ? donePayload?.rtl || "// Empty"
               : activeTab === "tb_sv"
                 ? donePayload?.tb_sv || "// Empty"
-                : JSON.stringify({ hsir, hsir_validation: hsirVal, manifest }, null, 2)}
+                : activeTab === "leaf_rtl"
+                  ? donePayload?.leaf_rtl || result?.leaf_rtl || "// Empty"
+                  : JSON.stringify({ hsir, hsir_validation: hsirVal, manifest }, null, 2)}
           </pre>
         </div>
       )}
