@@ -11,6 +11,7 @@ substitutions:
   _MODEL_TAG: 3b
   _TARGET: cpu
   _SERVICE: chipsutra-llm
+  _GGUF_GCS_URI: ""
   _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/chipsutra-vlsi-${_MODEL_TAG}-${_TARGET}
 
 serviceAccount: projects/${PROJECT_ID}/serviceAccounts/chipsutra-deployer@${PROJECT_ID}.iam.gserviceaccount.com
@@ -20,15 +21,34 @@ options:
   dynamicSubstitutions: true
 
 steps:
+  - id: fetch-gguf
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -euc
+      - |
+        if [ -n "${_GGUF_GCS_URI}" ]; then
+          gcloud storage cp "${_GGUF_GCS_URI}" .custom.gguf
+          ls -lh .custom.gguf
+        else
+          : > .custom.gguf
+        fi
+
   - id: build
     name: gcr.io/cloud-builders/docker
+    entrypoint: bash
     args:
-      - build
-      - --file=deploy/gcp/llm.Dockerfile
-      - --target=${_TARGET}
-      - --build-arg=MODEL_TAG=${_MODEL_TAG}
-      - --tag=${_IMAGE}:${BUILD_ID}
-      - .
+      - -euc
+      - |
+        use_custom=0
+        [ -s .custom.gguf ] && use_custom=1
+        docker build \
+          --file=deploy/gcp/llm.Dockerfile \
+          --target="${_TARGET}" \
+          --build-arg="MODEL_TAG=${_MODEL_TAG}" \
+          --build-arg="USE_CUSTOM_GGUF=$$use_custom" \
+          --tag="${_IMAGE}:${BUILD_ID}" \
+          .
 
   - id: push
     name: gcr.io/cloud-builders/docker
