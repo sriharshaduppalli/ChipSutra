@@ -37,6 +37,22 @@ def test_auto_declare_implicit_signals_noop_without_matches():
     assert added == []
 
 
+def test_auto_declare_implicit_signals_skips_all_caps_enum_states():
+    rtl = "module fsm(\n  input logic clk,\n  output logic done\n);\n  assign done = sync_start;\nendmodule\n"
+    issues = [
+        "%Error: /tmp/fsm.sv:1:1: Can't find definition of variable: 'IDLE'",
+        "%Error: /tmp/fsm.sv:1:1: Can't find definition of variable: 'LOAD'",
+        "%Error: /tmp/fsm.sv:1:1: Can't find definition of variable: 'SHIFT'",
+        "%Error: /tmp/fsm.sv:1:1: Can't find definition of variable: 'DONE'",
+        "%Warning-IMPLICIT: /tmp/fsm.sv:1:1: Signal definition not found, creating implicitly: 'sync_start'",
+    ]
+    out, added = auto_declare_implicit_signals(rtl, issues)
+    assert added == ["sync_start"]
+    assert "logic sync_start;" in out
+    assert "logic IDLE;" not in out
+    assert "logic DONE;" not in out
+
+
 def test_agentic_pipeline_passes_leaf_rtl_and_updates_manifest_vplan():
     spec = """# spi_top: simple dual-clock SPI TX wrapper
 Ports:

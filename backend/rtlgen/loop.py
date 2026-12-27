@@ -109,6 +109,9 @@ def auto_declare_implicit_signals(rtl: str, issues: list) -> Tuple[str, list]:
     for raw in issues:
         for m in _IMPLICIT_SIG_RE.finditer(str(raw)):
             name = m.group(1)
+            # Skip ALL_CAPS identifiers (FSM enum states / parameters like IDLE, LOAD, SHIFT, DONE).
+            if name.isupper() and len(name) >= 2:
+                continue
             if name not in found:
                 found.append(name)
     if not found:
