@@ -1,0 +1,31 @@
+## USB 2.0 / USB 3.x / USB4 Verification
+
+Architecture & layers:
+- USB 2.0: half-duplex `D+`/`D-`, NRZI encoding with bit-stuffing, packet types (`TOKEN`: IN/OUT/SETUP, `DATA0`/`DATA1`, `HANDSHAKE`: ACK/NAK/STALL/NYET), SOF every 1 ms / 125 us.
+- USB 3.x: dual-simplex SuperSpeed TX/RX lanes, `8b/10b` (Gen1) or `128b/132b` (Gen2), link training LTSSM (`Rx.Detect`, `Polling`, `U0`..`U3`, `Recovery`, `Compliance`), credit-based flow control.
+- USB4: tunneled PCIe, DisplayPort, and USB3 packets over high-speed lanes using router/adapter abstraction.
+- Key DV checks: PID/CRC5/CRC16 integrity, `DATA0`/`DATA1` toggle sequence errors, SETUP control transfer state machine, LTSSM legal transitions + `U0->U1/U2/U3` power wake latency, and NAK/STALL recovery.
+
+## MIPI CSI-2 / DSI (D-PHY & C-PHY)
+
+Architecture:
+- `D-PHY`: 1 clock lane + N data lanes switching dynamically between Low-Power (`LP`: 1.2V single-ended) and High-Speed (`HS`: low-voltage differential).
+- `C-PHY`: 3-wire trio encoding (no separate clock lane) with embedded clock.
+- `CSI-2` (camera) / `DSI` (display) packet layer: Short packets (Frame Start/End, Line Start/End) and Long packets (Packet Header with VC/DT/WC/ECC + Payload + 16-bit CRC).
+- Key DV checks: `LP-11 -> LP-01 -> LP-00 -> HS` entry (`T_LPX`, `T_HS-PREPARE`, `T_HS-ZERO`) and exit (`T_HS-TRAIL`, `T_HS-EXIT`) timing, multi-lane deskew, header ECC single-bit fix / double-bit flag, and virtual-channel interleaving.
+
+## SerDes / High-Speed Serial Links
+
+Core blocks & checks:
+- PCS/PMA split: line coding (`8b/10b`, `64b/66b`, `128b/130b`, `256B` FLIT), scrambler/descrambler, comma/block alignment, elastic buffer (clock tolerance `+/- 300 ppm` SKP ordered sets), gearbox, serializer/deserializer, CDR, and Tx FFE / Rx CTLE+DFE equalization.
+- Built-in diagnostics: `PRBS7/15/23/31` generators & checkers, near-end/far-end loopback, BER monitoring.
+- Key DV checks: lock acquisition time, SKP add/delete without underflow/overflow across max ppm offset, running disparity balance in `8b/10b`, bit-slip/word-alignment recovery after injected burst errors, and lane-to-lane deskew.
+
+## PCIe Gen4 / Gen5 / Gen6 Link & Transaction Layers
+
+Layered stack:
+- Transaction Layer (`TLP`): Memory/IO/Config reads & writes, Completions (`Cpl`/`CplD`), ordering rules (Posted vs Non-Posted vs Completion), Relaxed Ordering, `Max_Payload_Size` and `Max_Read_Request_Size`.
+- Data Link Layer (`DLLP`): `ACK`/`NAK` sequence replay buffer, `InitFC1/InitFC2/UpdateFC` posted/non-posted/completion credits.
+- Physical Layer (`LTSSM`): `Detect` -> `Polling` -> `Configuration` -> `L0` (+ `L0s`/`L1`/`L2`, `Recovery`, `Hot Reset`, `Disabled`, `Loopback`).
+- Gen6 additions: `PAM4` signaling, `256B` FLIT mode, lightweight FEC + CRC, fixed-size flit pacing.
+- Key DV checks: TLP credit conservation (never transmit without FC credit), `ACK`/`NAK` replay preserves exact sequence order, completion timeout handling, split-completion byte-count/lower-address accuracy, and legal LTSSM recovery on injected framing errors.
