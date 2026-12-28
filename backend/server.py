@@ -9061,13 +9061,15 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         return extract_sv(raw) or raw
 
     async def _rtl_llm_fn(prompt_or_spec: str, spec_contract) -> str:
+        n_ports = len(getattr(spec_contract, "ports", None) or [])
+        np_budget = 2048 if n_ports >= 10 else 1536
         return await _call_spec2rtl_llm(
             prompt_or_spec,
             spec_contract,
             provider=inp.model_provider or "ollama",
             model=inp.model_name or "",
             tier="3b",
-            num_predict=1024,
+            num_predict=np_budget,
         )
 
     _tier2_model = (os.environ.get("CHIPSUTRA_TIER2_MODEL") or "").strip()
