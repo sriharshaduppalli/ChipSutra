@@ -4,7 +4,11 @@ from __future__ import annotations
 import asyncio
 
 from agent_orchestrator import AgentBudget, run_agentic_pipeline
-from rtlgen.loop import auto_declare_implicit_signals
+from rtlgen.loop import (
+    auto_declare_implicit_signals,
+    auto_fix_illegal_binary_literals,
+    auto_rename_reserved_reg_signal,
+)
 
 
 def test_auto_declare_implicit_signals_inserts_missing_only():
@@ -35,6 +39,49 @@ def test_auto_declare_implicit_signals_noop_without_matches():
     out, added = auto_declare_implicit_signals(rtl, ["%Warning-WIDTH: mismatch"])
     assert out == rtl
     assert added == []
+
+
+def test_auto_fix_illegal_binary_literals_rewrites_invalid_digits_only():
+    rtl = (
+        "module spi_top(input logic [2:0] state, output logic y);\n"
+        "  assign y = (state == 3'b0) || (state == 3'b1) || (state == 3'b2) || (state == 3'b3) || (state == 3'b4);\n"
+        "endmodule\n"
+    )
+    out, fixes = auto_fix_illegal_binary_literals(rtl)
+    assert "3'b0" in out and "3'b1" in out
+    assert "3'd2" in out and "3'd3" in out and "3'd4" in out
+    assert "3'b2" not in out and "3'b3" not in out and "3'b4" not in out
+    assert fixes == ["3'b2->3'd2", "3'b3->3'd3", "3'b4->3'd4"]
+
+
+def test_auto_rename_reserved_reg_signal_preserves_type_keywords():
+    rtl = (
+        "module axi4_lite_reg(\n"
+        "  input logic clk,\n"
+        "  input logic [3:0] wstrb,\n"
+        "  input logic [31:0] wdata,\n"
+        "  output logic [31:0] rdata\n"
+        ");\n"
+        "  logic [31:0] reg; // shadow reg comment\n"
+        "  always_ff @(posedge clk) begin\n"
+        "    if (wstrb[0]) reg[7:0] <= wdata[7:0];\n"
+        "    rdata <= reg;\n"
+        "  end\n"
+        "endmodule\n"
+    )
+    out, target = auto_rename_reserved_reg_signal(rtl, ["syntax error, unexpected reg"])
+    assert target == "reg_val"
+    assert "logic [31:0] reg_val;" in out
+    assert "reg_val[7:0] <= wdata[7:0];" in out
+    assert "rdata <= reg_val;" in out
+    assert "// shadow reg comment" in out
+
+
+def test_auto_rename_reserved_reg_signal_noop_on_valid_verilog():
+    rtl = "module m(input logic clk, output reg [3:0] q); always_ff @(posedge clk) q <= 4'd0; endmodule\n"
+    out, target = auto_rename_reserved_reg_signal(rtl, [])
+    assert out == rtl
+    assert target is None
 
 
 def test_auto_declare_implicit_signals_skips_all_caps_enum_states():
