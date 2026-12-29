@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Tupl
 
 from dv.contract.schema import Contract
 from failfix_log import retrieve_failfix_hint
+from knowledge_graph import get_default_graph
 from rtlgen.gates import check_rtl
 from rtlgen.shell import restore_header, rtl_header
 from tb_lint import extract_sv
@@ -59,6 +60,11 @@ def _targeted_repair_hints(issues: list) -> list:
             "Assign a default value to every signal at the top of always_comb so all branches are covered."
         )
     codes = sorted(set(_VERILATOR_CODE_RE.findall(blob)))
+    kg = get_default_graph()
+    for code in codes:
+        kg_fix = kg.lookup_verilator_fix(code)
+        if kg_fix and kg_fix not in hints:
+            hints.append(kg_fix)
     mem_hint = retrieve_failfix_hint(codes) if codes else None
     if mem_hint:
         hints.append(f"Verified prior fix: {mem_hint}")
