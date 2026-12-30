@@ -612,6 +612,12 @@ def default_user_prompt(
         return "Generate compact covergroups for the attached RTL using only its real ports/behavior."
     if module == "checkers":
         return "Generate a compact reference-model checker for the attached RTL."
+    if module == "spec2rtl":
+        return (
+            "Generate synthesizable SystemVerilog RTL module code (`module ... endmodule`) "
+            "implementing the attached specification with exact ports, widths, reset polarity, "
+            "and behavior. Do NOT generate a testbench, interface, class, mailbox, or delay-based clock."
+        )
     return "Please generate the requested artifact based on the attached files."
 
 
