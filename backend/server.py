@@ -9024,19 +9024,26 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
 
     def _build_spec2rtl_prompt(prompt_or_spec: str, spec_contract) -> str:
         from hsir import build_hsir, hsir_prompt_block
+        from rtlgen.rag_hint import rag_spec2rtl_hint
         from rtlgen.shell import shell_prompt_block
 
         if "module " in prompt_or_spec and "VERIFIED SUB-BLOCKS" not in prompt_or_spec:
             return prompt_or_spec
         shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
         hsir_hint = ""
+        rag_hint = ""
         if spec_contract is not None:
+            spec_only = prompt_or_spec.split("\n\nVERIFIED SUB-BLOCKS", 1)[0]
             try:
-                spec_only = prompt_or_spec.split("\n\nVERIFIED SUB-BLOCKS", 1)[0]
                 hsir_hint = hsir_prompt_block(build_hsir(spec_only, contract=spec_contract).to_dict())
             except Exception:
                 hsir_hint = ""
-        return "\n\n".join(p for p in (hsir_hint, shell_hint, prompt_or_spec) if p)
+            try:
+                proto = str(getattr(getattr(spec_contract, "design", None), "protocol", "") or "")
+                rag_hint = rag_spec2rtl_hint(spec_only, protocol=proto)
+            except Exception:
+                rag_hint = ""
+        return "\n\n".join(p for p in (hsir_hint, rag_hint, shell_hint, prompt_or_spec) if p)
 
     async def _call_spec2rtl_llm(prompt_or_spec: str, spec_contract, *, provider: str, model: str, tier: str, num_predict: int) -> str:
         from tb_lint import extract_sv
