@@ -2,7 +2,7 @@
 # One-time, idempotent Workload Identity Federation setup so GitHub Actions on
 # `main` can trigger Cloud Build deploys without any service-account key files.
 #
-#   PROJECT_ID=sage-now-506408-n3 REPO=sriharshaduppalli/ChipSutra bash deploy/gcp/setup-wif.sh
+#   PROJECT_ID=<YOUR_GCP_PROJECT_ID> REPO=sriharshaduppalli/ChipSutra bash deploy/gcp/setup-wif.sh
 set -euo pipefail
 
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null)}"
