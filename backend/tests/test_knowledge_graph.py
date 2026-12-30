@@ -55,3 +55,32 @@ def test_format_context_is_compact_and_high_signal():
 def test_loop_targeted_repair_hints_uses_knowledge_graph():
     hints = _targeted_repair_hints(["%Warning-CASEINCOMPLETE: missing default branch"])
     assert any("default" in h for h in hints)
+
+
+def test_detect_spec_invariants_covers_axi_handshakes_resp_and_rlast():
+    from tb_spec_fill import detect_spec_invariants
+
+    mod = {
+        "name": "axi_slave",
+        "ports": [
+            {"name": "aclk", "direction": "input", "width": ""},
+            {"name": "aresetn", "direction": "input", "width": ""},
+            {"name": "bvalid", "direction": "output", "width": ""},
+            {"name": "bready", "direction": "input", "width": ""},
+            {"name": "bresp", "direction": "output", "width": "[1:0]"},
+            {"name": "rvalid", "direction": "output", "width": ""},
+            {"name": "rready", "direction": "input", "width": ""},
+            {"name": "rdata", "direction": "output", "width": "[31:0]"},
+            {"name": "rresp", "direction": "output", "width": "[1:0]"},
+            {"name": "rlast", "direction": "output", "width": ""},
+        ],
+    }
+    kinds = {inv["kind"] for inv in detect_spec_invariants(mod, [])}
+    assert {
+        "axi_b_handshake",
+        "axi_r_handshake",
+        "axi_bresp_legal",
+        "axi_rresp_legal",
+        "axi_rlast_handshake",
+    } <= kinds
+

@@ -4,7 +4,7 @@ name: Deploy to Google Cloud Run
 # or on manual dispatch. Uses Workload Identity Federation (zero service-account keys).
 #
 # Required repository variables (see deploy/gcp/README.md):
-#   GCP_PROJECT_ID    e.g. sage-now-506408-n3
+#   GCP_PROJECT_ID    e.g. <YOUR_GCP_PROJECT_ID>
 #   GCP_WIF_PROVIDER  projects/<num>/locations/global/workloadIdentityPools/github-actions/providers/github-oidc
 #   GCP_DEPLOYER_SA   chipsutra-deployer@<project>.iam.gserviceaccount.com
 # Optional repository variables:
