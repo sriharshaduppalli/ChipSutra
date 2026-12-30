@@ -230,3 +230,102 @@ Requirements:
     assert "localparam int DEPTH = 8;" in hit["rtl"]
     assert "assign rdata = mem[raddr];" in hit["rtl"]
     assert "mem[waddr] <= wdata;" in hit["rtl"]
+
+
+def test_axis_reg_template():
+    spec = """# axis_reg: 1-stage AXI-Stream registered slice
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low asynchronous reset
+- s_tvalid: input, 1-bit
+- s_tready: output, 1-bit
+- s_tdata: input, 8-bit
+- m_tvalid: output, 1-bit
+- m_tready: input, 1-bit
+- m_tdata: output, 8-bit
+Requirements:
+1. Full backpressure ready/valid slice with no data loss.
+"""
+    hit = match_block_rtl_template(contract_from_spec(spec), spec_text=spec)
+    assert hit is not None and hit["template"] == "axis_reg"
+    assert "assign s_tready = !m_tvalid || m_tready;" in hit["rtl"]
+    assert "m_tdata <= s_tdata;" in hit["rtl"]
+
+
+def test_apb_slave_template():
+    spec = """# apb_csr: APB3 CSR slave
+Ports:
+- pclk: input, 1-bit clock
+- presetn: input, 1-bit active-low asynchronous reset
+- psel: input, 1-bit
+- penable: input, 1-bit
+- pwrite: input, 1-bit
+- paddr: input, 4-bit
+- pwdata: input, 32-bit
+- prdata: output, 32-bit
+- pready: output, 1-bit
+- pslverr: output, 1-bit
+Requirements:
+1. Two 32-bit RW registers at offset 0x0 and 0x4. Always ready, pslverr on invalid offset.
+"""
+    hit = match_block_rtl_template(contract_from_spec(spec), spec_text=spec)
+    assert hit is not None and hit["template"] == "apb_slave"
+    assert "logic [31:0] csr_q [0:1];" in hit["rtl"]
+    assert "assign pready = 1'b1;" in hit["rtl"]
+    assert "assign pslverr = apb_access && !addr_valid;" in hit["rtl"]
+
+
+def test_axi_lite_slave_template():
+    spec = """# axi4_lite_reg: AXI4-Lite single register slave
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low asynchronous reset
+- awaddr: input, 4-bit
+- awvalid: input, 1-bit
+- awready: output, 1-bit
+- wdata: input, 32-bit
+- wstrb: input, 4-bit
+- wvalid: input, 1-bit
+- wready: output, 1-bit
+- bresp: output, 2-bit
+- bvalid: output, 1-bit
+- bready: input, 1-bit
+- araddr: input, 4-bit
+- arvalid: input, 1-bit
+- arready: output, 1-bit
+- rdata: output, 32-bit
+- rresp: output, 2-bit
+- rvalid: output, 1-bit
+- rready: input, 1-bit
+Requirements:
+1. Single 32-bit RW register at offset 0x0 with byte write strobes and OKAY/SLVERR response.
+"""
+    hit = match_block_rtl_template(contract_from_spec(spec), spec_text=spec)
+    assert hit is not None and hit["template"] == "axi_lite_slave"
+    assert "logic [31:0] csr_q;" in hit["rtl"]
+    assert "wstrb[0]" in hit["rtl"] and "wstrb[3]" in hit["rtl"]
+    assert "bresp <= 2'b00;" in hit["rtl"]
+
+
+def test_spi_master_template():
+    spec = """# spi_top: Mode 0 SPI master
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low asynchronous reset
+- start: input, 1-bit
+- tx_data: input, 8-bit
+- miso: input, 1-bit
+- sclk: output, 1-bit
+- mosi: output, 1-bit
+- cs_n: output, 1-bit
+- rx_data: output, 8-bit
+- done: output, 1-bit
+- busy: output, 1-bit
+Requirements:
+1. Mode 0 SPI master (CPOL=0, CPHA=0), MSB first, clk/2 divider.
+"""
+    hit = match_block_rtl_template(contract_from_spec(spec), spec_text=spec)
+    assert hit is not None and hit["template"] == "spi_master"
+    assert "typedef enum logic [1:0] {IDLE, TRANSFER, FINISH} state_t;" in hit["rtl"]
+    assert "assign mosi = tx_shift_q[7];" in hit["rtl"]
+

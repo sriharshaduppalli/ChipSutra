@@ -13,13 +13,16 @@ Core invariants (non-negotiable):
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from dv.contract import contract_from_spec
 from dv.contract.schema import Contract
+from failfix_log import append_failfix
 from hsir import build_execution_manifest, build_hsir, validate_hsir
+from learning_loop import record_failfix_pair
 from vplan import build_vplan, update_vplan_status, vplan_trace_header
 from rtlgen import (
     check_rtl,
@@ -130,6 +133,54 @@ def _contract_to_module(c: Contract) -> Dict[str, Any]:
 
 def _contract_to_reqs(c: Contract) -> List[Dict[str, Any]]:
     return [{"id": r.id, "kind": r.kind, "text": r.text} for r in c.requirements]
+
+
+_ERR_CODE_RE = re.compile(r"%(?:Error|Warning)-[A-Z0-9_]+")
+
+
+def _record_verified_repair(
+    *,
+    dut_name: str,
+    stage: str,
+    before_sv: str,
+    after_sv: str,
+    errors: List[str],
+    fixed_by: str,
+    verified: bool,
+    fix_summary: str = "",
+) -> None:
+    """Best-effort: feed agentic RTL repairs into QLoRA pairs and verified fail->fix hints."""
+    b = (before_sv or "").strip()
+    a = (after_sv or "").strip()
+    if not b or not a or b == a:
+        return
+    try:
+        record_failfix_pair(
+            dut_name=dut_name,
+            stage=stage,
+            before_sv=b,
+            after_sv=a,
+            errors=errors,
+            fixed_by=fixed_by,
+            verified=verified,
+        )
+    except Exception:
+        pass
+    if verified:
+        codes = sorted(set(_ERR_CODE_RE.findall("\n".join(str(e) for e in (errors or [])))))
+        try:
+            append_failfix(
+                {
+                    "dut": dut_name,
+                    "stage": stage,
+                    "error_code": ",".join(codes) if codes else stage,
+                    "error": "; ".join(str(e)[:120] for e in (errors or [])[:3]),
+                    "fix_summary": (fix_summary or f"Verified {stage} repair for {dut_name}")[:320],
+                    "verified": True,
+                }
+            )
+        except Exception:
+            pass
 
 
 def _default_check(rtl: str, spec: Optional[Contract]) -> Dict[str, Any]:
@@ -288,6 +339,7 @@ async def run_agentic_pipeline(
                 return await fn(prompt_txt, spec)
 
             refined = None
+            draft_issues: List[str] = []
             async for ev in refine_rtl(
                 draft,
                 spec=spec,
@@ -296,6 +348,8 @@ async def run_agentic_pipeline(
                 check=check_fn,
             ):
                 if ev["type"] == "round":
+                    if ev.get("round") == 0 and ev.get("result"):
+                        draft_issues = list(ev["result"].get("issues") or [])
                     await emit(
                         "spec2rtl",
                         "round",
@@ -313,6 +367,17 @@ async def run_agentic_pipeline(
                     rounds=refined["rounds"],
                     header_restored=refined["header_restored"],
                 )
+                if refined["rounds"] > 0 and refined["rtl"].strip() != draft.strip():
+                    _record_verified_repair(
+                        dut_name=top,
+                        stage="compile_repair",
+                        before_sv=draft,
+                        after_sv=refined["rtl"],
+                        errors=draft_issues,
+                        fixed_by="model",
+                        verified=bool((refined["result"] or {}).get("ok")),
+                        fix_summary=f"Repaired {top} RTL in {refined['rounds']} round(s) ({engine_base})",
+                    )
 
         if route.tier >= 2 and escalate_llm_fn is not None and res.llm_calls < cfg.max_llm_calls:
             res.escalation_reason = "complexity:" + ",".join(route.reasons)
@@ -378,10 +443,23 @@ async def run_agentic_pipeline(
         dbg = await debug_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top, res.sim)
         res.debug = dbg
         if dbg.get("patched") and dbg.get("rtl"):
+            prev_rtl = res.rtl
+            prev_sim = dict(res.sim)
             res.rtl = dbg["rtl"]
             res.rtl_engine = f"{res.rtl_engine}+debug_patched"
             if sim_fn is not None:
                 res.sim = await sim_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
+            sim_errs = [str(prev_sim.get("summary") or prev_sim.get("error") or "simulation failure")]
+            _record_verified_repair(
+                dut_name=top,
+                stage="sim_repair",
+                before_sv=prev_rtl,
+                after_sv=res.rtl,
+                errors=sim_errs,
+                fixed_by=str(dbg.get("fixed_by") or "model"),
+                verified=res.sim.get("sim_pass") is True,
+                fix_summary=str(dbg.get("summary") or f"Verified sim_repair patch for {top}"),
+            )
         mark("debug", s_t0)
         await emit("debug", "ok" if dbg.get("patched") else "unchanged", "Debug agent finished")
 
