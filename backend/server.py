@@ -1830,7 +1830,26 @@ async def generate_stream(
             if fid not in found_ids:
                 missing_content.append(f"unknown-id:{fid}")
 
-    # Stale UI selections (deleted/re-uploaded files) → fall back to project RTL.
+    # Stale UI selections (deleted/re-uploaded files) → fall back to project spec/RTL.
+    if inp.module == "spec2rtl" and not fdocs:
+        fdocs = await db.files.find(
+            {
+                "project_id": inp.project_id,
+                "is_deleted": {"$ne": True},
+                "$or": [
+                    {"kind": "spec"},
+                    {"ext": {"$in": ["md", "txt", "pdf", "docx", "markdown", "rst"]}},
+                    {"original_filename": {"$regex": r"\.(md|txt|pdf|docx|markdown|rst)$", "$options": "i"}},
+                ],
+            },
+            {"_id": 0},
+        ).to_list(10)
+        if fdocs:
+            missing_content = []
+            logger.info(
+                "generate: spec2rtl no file_ids selected; falling back to %d project spec file(s)",
+                len(fdocs),
+            )
     if inp.module in ("testbench", "assertions", "covergroups", "checkers", "spec2rtl", "formal_hints") and not fdocs:
         fdocs = await db.files.find(
             {

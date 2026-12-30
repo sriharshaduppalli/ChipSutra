@@ -201,3 +201,22 @@ Ports:
     assert "protocol:axi3" in rep.reasons
     assert "protocol:axi4" not in rep.reasons
 
+
+def test_score_spec_complexity_routes_ethernet_mac_to_tier2_decompose():
+    spec = """# ethernet_mac: 1G Ethernet MAC with RGMII and AXI4-Stream
+Ports:
+- sys_clk: input, 1-bit clock
+- sys_rst_n: input, 1-bit active-low reset
+- rgmii_rxc: input, 1-bit clock
+- rgmii_rxd: input, 4-bit
+- rgmii_txd: output, 4-bit
+- s_axis_tx_tdata: input, 32-bit
+- m_axis_rx_tdata: output, 32-bit
+- irq: output, 1-bit
+"""
+    rep = score_spec_complexity(contract_from_spec(spec), spec)
+    assert rep.tier == 2
+    assert rep.decompose_suggested is True
+    assert "multi_block:ethernet_mac" in rep.reasons
+    assert "tx_mac_crc32" in rep.suggested_subblocks
+

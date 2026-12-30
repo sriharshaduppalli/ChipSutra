@@ -4,7 +4,7 @@ import { api, API, getToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import Editor from "@monaco-editor/react";
-import { Upload, FileText, Cpu, Zap, Download, Loader2, X, ArrowLeft, Play, Users, Shield, GitBranch, Grid3X3, FlaskConical, Timer, Rocket, Package, Award, Bot } from "lucide-react";
+import { Upload, FileText, Cpu, Zap, Download, Loader2, Square, X, ArrowLeft, Play, Users, Shield, GitBranch, Grid3X3, FlaskConical, Timer, Rocket, Package, Award, Bot } from "lucide-react";
 import ShareModal from "@/components/ShareModal";
 import SimulationPanel from "@/components/SimulationPanel";
 import CommentsPanel from "@/components/CommentsPanel";
@@ -330,8 +330,19 @@ export default function ProjectDetail() {
     setSelectedFileIds((prev) => prev.includes(fid) ? prev.filter(x => x !== fid) : [...prev, fid]);
   };
 
+  const genAbortRef = useRef(null);
+  const genCancelledRef = useRef(false);
+
+  const stopGeneration = () => {
+    genCancelledRef.current = true;
+    try { genAbortRef.current?.abort(); } catch {}
+    setStreamStatus("Generation stopped");
+  };
+
   const generate = async (overrides = {}) => {
     if (streaming) return;
+    genCancelledRef.current = false;
+    genAbortRef.current = new AbortController();
     setOutput("");
     setEditedOutput(null);
     setCurrentGenId(null);
@@ -420,6 +431,7 @@ export default function ProjectDetail() {
           : "llm";
       const res = await fetch(`${API}/generate/stream`, {
         method: "POST",
+        signal: genAbortRef.current?.signal,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${getToken()}`,
@@ -577,11 +589,13 @@ export default function ProjectDetail() {
       await pumpStream(res);
 
       // Durable SSE auto-resume if stream dropped before terminal done/error/cancelled
-      for (let attempt = 1; attempt <= 3 && !sawTerminal && activeGenId; attempt += 1) {
+      for (let attempt = 1; attempt <= 3 && !sawTerminal && activeGenId && !genCancelledRef.current; attempt += 1) {
         setStreamStatus(`Reconnecting to durable stream (${attempt}/3, after seq ${lastSeq})...`);
         await new Promise((r) => setTimeout(r, 1500 * attempt));
+        if (genCancelledRef.current) break;
         try {
           const resumeRes = await fetch(`${API}/generations/${activeGenId}/stream?after=${lastSeq}`, {
+            signal: genAbortRef.current?.signal,
             headers: { Authorization: `Bearer ${getToken()}` },
           });
           if (!resumeRes.ok || !resumeRes.body) break;
@@ -589,8 +603,11 @@ export default function ProjectDetail() {
         } catch {}
       }
     } catch (e) {
-      if (activeGenId && !sawTerminal) {
-        for (let attempt = 1; attempt <= 3 && !sawTerminal; attempt += 1) {
+      if (genCancelledRef.current || e?.name === "AbortError") {
+        sawTerminal = true;
+        toast.info("Generation stopped");
+      } else if (activeGenId && !sawTerminal) {
+        for (let attempt = 1; attempt <= 3 && !sawTerminal && !genCancelledRef.current; attempt += 1) {
           setStreamStatus(`Connection interrupted — resuming stream (${attempt}/3)...`);
           await new Promise((r) => setTimeout(r, 1500 * attempt));
           try {
@@ -623,8 +640,9 @@ export default function ProjectDetail() {
           } catch {}
         }
       }
-      if (!sawTerminal) toast.error(e?.message || "Generation failed");
+      if (!sawTerminal && !genCancelledRef.current) toast.error(e?.message || "Generation failed");
     } finally {
+      genAbortRef.current = null;
       setStreaming(false);
       setStreamStatus("");
       load();
@@ -1087,9 +1105,25 @@ export default function ProjectDetail() {
                 )}
                 <div className="font-mono text-[10px] text-slate-500 mt-1">Simulate auto-fills this field when a run finishes.</div>
               </div>
-              <button onClick={generate} disabled={streaming} className="btn-neon w-full inline-flex items-center justify-center gap-2" data-testid="generate-btn">
-                {streaming ? <><Loader2 size={14} className="animate-spin" /> Generating...</> : <><Cpu size={14} /> Generate ({selectedFileIds.length} files)</>}
-              </button>
+              {streaming ? (
+                <div className="flex gap-2">
+                  <button disabled className="btn-neon flex-1 inline-flex items-center justify-center gap-2 opacity-80" data-testid="generate-btn">
+                    <Loader2 size={14} className="animate-spin" /> Generating...
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopGeneration}
+                    className="px-4 py-2 rounded font-mono text-xs uppercase tracking-wider border border-rose-500/50 text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 inline-flex items-center justify-center gap-1.5 transition"
+                    data-testid="stop-generate-btn"
+                  >
+                    <Square size={12} className="fill-current" /> Stop
+                  </button>
+                </div>
+              ) : (
+                <button onClick={generate} className="btn-neon w-full inline-flex items-center justify-center gap-2" data-testid="generate-btn">
+                  <Cpu size={14} /> Generate ({selectedFileIds.length} files)
+                </button>
+              )}
             </div>
           </div>
         </div>

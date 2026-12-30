@@ -22,8 +22,34 @@ _CDC_RE = re.compile(
     re.I,
 )
 _COMPLEX_PROTOCOLS = frozenset(
-    {"spi", "uart", "i2c", "i3c", "axi", "axi_lite", "axi3", "axi4", "ahb", "apb", "wishbone", "can"}
+    {
+        "spi",
+        "uart",
+        "i2c",
+        "i3c",
+        "axi",
+        "axi_lite",
+        "axi3",
+        "axi4",
+        "ahb",
+        "apb",
+        "wishbone",
+        "can",
+        "ethernet",
+        "eth",
+        "mac",
+        "rgmii",
+        "gmii",
+        "sgmii",
+        "pcie",
+        "usb",
+        "ddr",
+        "lpddr",
+        "hbm",
+    }
 )
+_ETHERNET_MAC_RE = re.compile(r"\b(?:ethernet|rgmii|gmii|sgmii|mdio|eth_mac|mac_rx|mac_tx)\b", re.I)
+_ETHERNET_SUBBLOCKS = ["tx_mac_crc32", "rx_mac_crc32", "async_cdc_fifo", "rgmii_bridge", "csr_irq"]
 
 
 def _is_axi3_contract(spec: Contract) -> bool:
@@ -48,6 +74,7 @@ class ComplexityReport:
     reasons: List[str] = field(default_factory=list)
     recommended_model_tier: str = "fast"
     decompose_suggested: bool = False
+    suggested_subblocks: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -56,6 +83,7 @@ class ComplexityReport:
             "reasons": list(self.reasons),
             "recommended_model_tier": self.recommended_model_tier,
             "decompose_suggested": self.decompose_suggested,
+            "suggested_subblocks": list(self.suggested_subblocks),
         }
 
 
@@ -87,15 +115,27 @@ def score_spec_complexity(spec: Optional[Contract], spec_text: str = "") -> Comp
     if proto in _COMPLEX_PROTOCOLS:
         reasons.append(f"protocol:{proto}")
 
+    port_blob = " ".join(p.name for p in spec.ports)
+    is_eth_mac = proto in {"ethernet", "eth", "mac", "rgmii", "gmii", "sgmii"} or bool(
+        _ETHERNET_MAC_RE.search(f"{req_blob} {port_blob}")
+    )
+    suggested_subblocks: List[str] = []
+    if is_eth_mac:
+        if f"protocol:{proto}" not in reasons:
+            reasons.append("protocol:ethernet")
+        reasons.append("multi_block:ethernet_mac")
+        suggested_subblocks = list(_ETHERNET_SUBBLOCKS)
+
     score = len(reasons)
-    tier = 2 if score >= 2 else 1
-    decompose_suggested = score >= 3 or (has_fsm and has_cdc) or n_ports >= 10
+    tier = 2 if score >= 2 or is_eth_mac else 1
+    decompose_suggested = score >= 3 or (has_fsm and has_cdc) or n_ports >= 10 or is_eth_mac
     return ComplexityReport(
         score=score,
         tier=tier,
         reasons=reasons,
         recommended_model_tier="default" if tier >= 2 else "fast",
         decompose_suggested=decompose_suggested,
+        suggested_subblocks=suggested_subblocks,
     )
 
 
