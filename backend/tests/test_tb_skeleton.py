@@ -422,3 +422,42 @@ def test_prefer_known_golden_for_counter_unless_forced_llm():
     assert prefer_known_golden_skeleton(gen_mode="auto", parsed_module=mod)
     assert not prefer_known_golden_skeleton(gen_mode="llm", parsed_module=mod)
 
+
+def test_detect_counter_model_rejects_single_bit_pwm_output():
+    mod = extract_modules(
+        """
+        module pwm_led(
+          input clk, input rst_n, input en, input [7:0] duty, input [7:0] period, output pwm_out
+        ); endmodule
+        """
+    )[0]
+    sv = render_class_sv_tb(mod, cycles=8, seed=1)
+    assert "expected = expected + 1'b1" not in sv
+    assert "output_not_x" in sv
+
+
+def test_detect_axi_lite_model_supports_unprefixed_ports():
+    mod = extract_modules(
+        """
+        module axi4_lite_reg(
+          input clk, input rst_n,
+          input [3:0] awaddr, input awvalid, output awready,
+          input [31:0] wdata, input [3:0] wstrb, input wvalid, output wready,
+          output [1:0] bresp, output bvalid, input bready,
+          input [3:0] araddr, input arvalid, output arready,
+          output [31:0] rdata, output [1:0] rresp, output rvalid, input rready
+        ); endmodule
+        """
+    )[0]
+    assert module_has_known_golden(mod)
+    sv = render_randomized_tb(mod, cycles=16, seed=1)
+    assert "Model: axi_lite" in sv
+    assert "model_reg" in sv
+    assert "s_axi_" not in sv
+    assert "awprot" not in sv
+    assert "arprot" not in sv
+    assert "bresp !== 2'b00" in sv
+    assert "rresp !== 2'b00" in sv
+
+
+

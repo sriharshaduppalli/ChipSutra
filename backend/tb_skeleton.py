@@ -106,16 +106,38 @@ def detect_parity_model(roles: Dict[str, Any]) -> Optional[dict]:
 
 
 def detect_axi_lite_model(roles: Dict[str, Any]) -> Optional[dict]:
-    """Detect AXI4-Lite slave port set (s_axi_* or aw/ar/w/b/r)."""
+    """Detect AXI4-Lite slave port set (s_axi_* or unprefixed aw/ar/w/b/r)."""
     names_in = {p["name"].lower() for p in roles["inputs"]}
     names_out = {p["name"].lower() for p in roles["outputs"]}
-    need_in = {"s_axi_awvalid", "s_axi_wvalid", "s_axi_arvalid", "s_axi_bready", "s_axi_rready"}
-    need_out = {"s_axi_awready", "s_axi_wready", "s_axi_bvalid", "s_axi_arready", "s_axi_rvalid"}
     burst = names_in | names_out
     if burst & {"awlen", "s_axi_awlen", "arlen", "s_axi_arlen"}:
         return None
-    if need_in.issubset(names_in) and need_out.issubset(names_out):
-        return {"style": "s_axi", "num_regs": 4}
+    for style, prefix in (("s_axi", "s_axi_"), ("bare", "")):
+        need_in = {
+            f"{prefix}awvalid",
+            f"{prefix}wvalid",
+            f"{prefix}arvalid",
+            f"{prefix}bready",
+            f"{prefix}rready",
+        }
+        need_out = {
+            f"{prefix}awready",
+            f"{prefix}wready",
+            f"{prefix}bvalid",
+            f"{prefix}arready",
+            f"{prefix}rvalid",
+        }
+        if need_in.issubset(names_in) and need_out.issubset(names_out):
+            return {
+                "style": style,
+                "prefix": prefix,
+                "num_regs": 4,
+                "has_awprot": f"{prefix}awprot" in names_in,
+                "has_arprot": f"{prefix}arprot" in names_in,
+                "has_wstrb": f"{prefix}wstrb" in names_in,
+                "has_bresp": f"{prefix}bresp" in names_out,
+                "has_rresp": f"{prefix}rresp" in names_out,
+            }
     return None
 
 
@@ -474,7 +496,11 @@ def detect_counter_model(roles: Dict[str, Any]) -> Optional[Tuple[Optional[dict]
             count = p
             break
     if count is None and len(roles["outputs"]) == 1:
-        count = roles["outputs"][0]
+        cand = roles["outputs"][0]
+        # Only fall back to an unnamed single output when it is multi-bit (>= 2 bits);
+        # a 1-bit output like `pwm_out` or `done` is never a counter.
+        if width_bits(cand.get("width", ""), cand) >= 2 and "pwm" not in cand["name"].lower():
+            count = cand
     if not count:
         return None
 
@@ -747,8 +773,17 @@ def _emit_axi_lite_loop(
     *,
     rst_name: Optional[str] = None,
     active_low: bool = True,
+    axi: Optional[dict] = None,
 ) -> Tuple[List[str], List[str]]:
     """Directed + light-random AXI4-Lite smoke with 4-word regfile golden."""
+    axi = axi or {}
+    p = str(axi.get("prefix", "s_axi_"))
+    has_awprot = bool(axi.get("has_awprot", True))
+    has_arprot = bool(axi.get("has_arprot", True))
+    has_wstrb = bool(axi.get("has_wstrb", True))
+    has_bresp = bool(axi.get("has_bresp", True))
+    has_rresp = bool(axi.get("has_rresp", True))
+
     n_txn = max(4, min(cycles // 4, 16))
     decls = [
         "  // AXI4-Lite scoreboard: 4 x 32-bit registers (addr[3:2])",
@@ -756,129 +791,139 @@ def _emit_axi_lite_loop(
         "  logic [1:0]  axi_sel;",
         "  integer timeout;",
     ]
+    prot_init = []
+    if has_awprot:
+        prot_init.append(f"{p}awprot = 3'b0;")
+    if has_arprot:
+        prot_init.append(f"{p}arprot = 3'b0;")
+    wstrb_init = f"    {p}wstrb = 4'hF;" if has_wstrb else "    // (no wstrb port)"
+    rresp_cond = f" || {p}rresp !== 2'b00" if has_rresp else ""
+    bresp_cond = f" || {p}bresp !== 2'b00" if has_bresp else ""
+    wstrb_set = f" {p}wstrb = 4'hF;" if has_wstrb else ""
+
     loop = [
         "    for (timeout = 0; timeout < 4; timeout = timeout + 1) model_reg[timeout] = 32'h0;",
-        "    s_axi_awprot = 3'b0; s_axi_arprot = 3'b0;",
-        "    s_axi_awvalid = 1'b0; s_axi_wvalid = 1'b0; s_axi_arvalid = 1'b0;",
-        "    s_axi_bready = 1'b0; s_axi_rready = 1'b0;",
-        "    s_axi_wstrb = 4'hF;",
+        *([f"    {' '.join(prot_init)}"] if prot_init else []),
+        f"    {p}awvalid = 1'b0; {p}wvalid = 1'b0; {p}arvalid = 1'b0;",
+        f"    {p}bready = 1'b0; {p}rready = 1'b0;",
+        wstrb_init,
         "    // Post-reset: every register must read 0 (kills drop_reset mutants)",
         "    for (i = 0; i < 4; i = i + 1) begin",
         "      axi_sel = i[1:0];",
-        "      s_axi_araddr = {axi_sel, 2'b00};",
-        "      s_axi_arvalid = 1'b1;",
+        f"      {p}araddr = {{axi_sel, 2'b00}};",
+        f"      {p}arvalid = 1'b1;",
         "      timeout = 0;",
         f"      @(posedge {clk_name});",
-        f"      while (!s_axi_arready && timeout < 40) begin",
+        f"      while (!{p}arready && timeout < 40) begin",
         f"        @(posedge {clk_name}); timeout = timeout + 1;",
         "      end",
         f"      @(posedge {clk_name});",
-        "      s_axi_arvalid = 1'b0; s_axi_rready = 1'b1;",
+        f"      {p}arvalid = 1'b0; {p}rready = 1'b1;",
         "      timeout = 0;",
-        f"      while (!s_axi_rvalid && timeout < 40) begin",
+        f"      while (!{p}rvalid && timeout < 40) begin",
         f"        @(posedge {clk_name}); timeout = timeout + 1;",
         "      end",
-        "      if (!s_axi_rvalid || s_axi_rdata !== 32'h0 || s_axi_rresp !== 2'b00) begin",
-        f'        $error("[%0t] AXI post-reset reg[%0d] not zero got=%0h", $time, axi_sel, s_axi_rdata);',
+        f"      if (!{p}rvalid || {p}rdata !== 32'h0{rresp_cond}) begin",
+        f'        $error("[%0t] AXI post-reset reg[%0d] not zero got=%0h", $time, axi_sel, {p}rdata);',
         "        errors = errors + 1;",
         "      end",
         f"      @(posedge {clk_name});",
-        "      s_axi_rready = 1'b0;",
+        f"      {p}rready = 1'b0;",
         "    end",
         "    // AWVALID without WVALID must not commit (kills wr_start=aw||w mutants)",
-        "    s_axi_awaddr = 4'h0; s_axi_wdata = 32'hFFFF_FFFF; s_axi_wstrb = 4'hF;",
-        "    s_axi_awvalid = 1'b1; s_axi_wvalid = 1'b0; s_axi_bready = 1'b1;",
+        f"    {p}awaddr = 4'h0; {p}wdata = 32'hFFFF_FFFF;{wstrb_set}",
+        f"    {p}awvalid = 1'b1; {p}wvalid = 1'b0; {p}bready = 1'b1;",
         f"    repeat (6) @(posedge {clk_name});",
-        "    s_axi_awvalid = 1'b0; s_axi_bready = 1'b0;",
+        f"    {p}awvalid = 1'b0; {p}bready = 1'b0;",
         f"    @(posedge {clk_name});",
-        "    s_axi_araddr = 4'h0; s_axi_arvalid = 1'b1;",
+        f"    {p}araddr = 4'h0; {p}arvalid = 1'b1;",
         "    timeout = 0;",
         f"    @(posedge {clk_name});",
-        f"    while (!s_axi_arready && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
+        f"    while (!{p}arready && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
         f"    @(posedge {clk_name});",
-        "    s_axi_arvalid = 1'b0; s_axi_rready = 1'b1;",
+        f"    {p}arvalid = 1'b0; {p}rready = 1'b1;",
         "    timeout = 0;",
-        f"    while (!s_axi_rvalid && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
-        "    if (s_axi_rdata !== 32'h0) begin",
-        f'      $error("[%0t] AXI AW-only ghost write rdata=%0h", $time, s_axi_rdata);',
+        f"    while (!{p}rvalid && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
+        f"    if ({p}rdata !== 32'h0) begin",
+        f'      $error("[%0t] AXI AW-only ghost write rdata=%0h", $time, {p}rdata);',
         "      errors = errors + 1;",
         "    end",
-        f"    @(posedge {clk_name}); s_axi_rready = 1'b0;",
+        f"    @(posedge {clk_name}); {p}rready = 1'b0;",
         "    // WVALID without AWVALID must not commit (kills wr_hs ... || wvalid mutants)",
-        "    s_axi_awvalid = 1'b0; s_axi_wvalid = 1'b1;",
-        "    s_axi_wdata = 32'hFFFF_FFFF; s_axi_wstrb = 4'hF; s_axi_awaddr = 4'h0;",
+        f"    {p}awvalid = 1'b0; {p}wvalid = 1'b1;",
+        f"    {p}wdata = 32'hFFFF_FFFF;{wstrb_set} {p}awaddr = 4'h0;",
         f"    repeat (6) @(posedge {clk_name});",
-        "    s_axi_wvalid = 1'b0;",
+        f"    {p}wvalid = 1'b0;",
         f"    @(posedge {clk_name});",
-        "    s_axi_araddr = 4'h0; s_axi_arvalid = 1'b1;",
+        f"    {p}araddr = 4'h0; {p}arvalid = 1'b1;",
         "    timeout = 0;",
         f"    @(posedge {clk_name});",
-        f"    while (!s_axi_arready && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
+        f"    while (!{p}arready && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
         f"    @(posedge {clk_name});",
-        "    s_axi_arvalid = 1'b0; s_axi_rready = 1'b1;",
+        f"    {p}arvalid = 1'b0; {p}rready = 1'b1;",
         "    timeout = 0;",
-        f"    while (!s_axi_rvalid && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
-        "    if (s_axi_rdata !== 32'h0) begin",
-        f'      $error("[%0t] AXI W-only ghost write rdata=%0h", $time, s_axi_rdata);',
+        f"    while (!{p}rvalid && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
+        f"    if ({p}rdata !== 32'h0) begin",
+        f'      $error("[%0t] AXI W-only ghost write rdata=%0h", $time, {p}rdata);',
         "      errors = errors + 1;",
         "    end",
-        f"    @(posedge {clk_name}); s_axi_rready = 1'b0;",
+        f"    @(posedge {clk_name}); {p}rready = 1'b0;",
         f"    // AXI-Lite smoke: {n_txn} write-then-read transactions",
         f"    for (i = 0; i < {n_txn}; i = i + 1) begin",
         "      axi_sel = $urandom_range(0, 3);",
-        "      s_axi_awaddr = {axi_sel, 2'b00};",
-        "      s_axi_araddr = {axi_sel, 2'b00};",
-        "      s_axi_wdata  = $urandom();",
+        f"      {p}awaddr = {{axi_sel, 2'b00}};",
+        f"      {p}araddr = {{axi_sel, 2'b00}};",
+        f"      {p}wdata  = $urandom();",
         "      // Write address + data",
-        "      s_axi_awvalid = 1'b1;",
-        "      s_axi_wvalid  = 1'b1;",
+        f"      {p}awvalid = 1'b1;",
+        f"      {p}wvalid  = 1'b1;",
         "      timeout = 0;",
         f"      @(posedge {clk_name});",
-        f"      while (!(s_axi_awready && s_axi_wready) && timeout < 40) begin",
+        f"      while (!({p}awready && {p}wready) && timeout < 40) begin",
         f"        @(posedge {clk_name}); timeout = timeout + 1;",
         "      end",
-        "      if (!(s_axi_awready && s_axi_wready)) begin",
+        f"      if (!({p}awready && {p}wready)) begin",
         '        $error("AXI write handshake timeout");',
         "        errors = errors + 1;",
-        "        s_axi_awvalid = 1'b0; s_axi_wvalid = 1'b0;",
+        f"        {p}awvalid = 1'b0; {p}wvalid = 1'b0;",
         "      end else begin",
-        "        model_reg[axi_sel] = s_axi_wdata;",
+        f"        model_reg[axi_sel] = {p}wdata;",
         f"        @(posedge {clk_name});",
-        "        s_axi_awvalid = 1'b0;",
-        "        s_axi_wvalid  = 1'b0;",
+        f"        {p}awvalid = 1'b0;",
+        f"        {p}wvalid  = 1'b0;",
         "        // Wait write response",
-        "        s_axi_bready = 1'b1;",
+        f"        {p}bready = 1'b1;",
         "        timeout = 0;",
-        f"        while (!s_axi_bvalid && timeout < 40) begin",
+        f"        while (!{p}bvalid && timeout < 40) begin",
         f"          @(posedge {clk_name}); timeout = timeout + 1;",
         "        end",
-        "        if (!s_axi_bvalid || s_axi_bresp !== 2'b00) begin",
+        f"        if (!{p}bvalid{bresp_cond}) begin",
         '          $error("AXI BRESP fail");',
         "          errors = errors + 1;",
         "        end",
         f"        @(posedge {clk_name});",
-        "        s_axi_bready = 1'b0;",
+        f"        {p}bready = 1'b0;",
         "      end",
         "      // Read address",
-        "      s_axi_arvalid = 1'b1;",
+        f"      {p}arvalid = 1'b1;",
         "      timeout = 0;",
         f"      @(posedge {clk_name});",
-        f"      while (!s_axi_arready && timeout < 40) begin",
+        f"      while (!{p}arready && timeout < 40) begin",
         f"        @(posedge {clk_name}); timeout = timeout + 1;",
         "      end",
         f"      @(posedge {clk_name});",
-        "      s_axi_arvalid = 1'b0;",
-        "      s_axi_rready = 1'b1;",
+        f"      {p}arvalid = 1'b0;",
+        f"      {p}rready = 1'b1;",
         "      timeout = 0;",
-        f"      while (!s_axi_rvalid && timeout < 40) begin",
+        f"      while (!{p}rvalid && timeout < 40) begin",
         f"        @(posedge {clk_name}); timeout = timeout + 1;",
         "      end",
-        "      if (!s_axi_rvalid || s_axi_rdata !== model_reg[axi_sel] || s_axi_rresp !== 2'b00) begin",
-        f'        $error("[%0t] AXI RDATA mismatch sel=%0d got=%0h exp=%0h", $time, axi_sel, s_axi_rdata, model_reg[axi_sel]);',
+        f"      if (!{p}rvalid || {p}rdata !== model_reg[axi_sel]{rresp_cond}) begin",
+        f'        $error("[%0t] AXI RDATA mismatch sel=%0d got=%0h exp=%0h", $time, axi_sel, {p}rdata, model_reg[axi_sel]);',
         "        errors = errors + 1;",
         "      end",
         f"      @(posedge {clk_name});",
-        "      s_axi_rready = 1'b0;",
+        f"      {p}rready = 1'b0;",
         "    end",
     ]
     if rst_name:
@@ -886,7 +931,7 @@ def _emit_axi_lite_loop(
         assert_r = "1'b0" if active_low else "1'b1"
         loop += [
             "    // Mid-test reset then read all regs (kills drop_reset)",
-            "    s_axi_awvalid = 1'b0; s_axi_wvalid = 1'b0; s_axi_arvalid = 1'b0;",
+            f"    {p}awvalid = 1'b0; {p}wvalid = 1'b0; {p}arvalid = 1'b0;",
             f"    {rst_name} = {assert_r};",
             f"    repeat (4) @(posedge {clk_name});",
             f"    {rst_name} = {deassert};",
@@ -894,20 +939,20 @@ def _emit_axi_lite_loop(
             "    for (timeout = 0; timeout < 4; timeout = timeout + 1) model_reg[timeout] = 32'h0;",
             "    for (i = 0; i < 4; i = i + 1) begin",
             "      axi_sel = i[1:0];",
-            "      s_axi_araddr = {axi_sel, 2'b00};",
-            "      s_axi_arvalid = 1'b1;",
+            f"      {p}araddr = {{axi_sel, 2'b00}};",
+            f"      {p}arvalid = 1'b1;",
             "      timeout = 0;",
             f"      @(posedge {clk_name});",
-            f"      while (!s_axi_arready && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
+            f"      while (!{p}arready && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
             f"      @(posedge {clk_name});",
-            "      s_axi_arvalid = 1'b0; s_axi_rready = 1'b1;",
+            f"      {p}arvalid = 1'b0; {p}rready = 1'b1;",
             "      timeout = 0;",
-            f"      while (!s_axi_rvalid && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
-            "      if (!s_axi_rvalid || s_axi_rdata !== 32'h0) begin",
-            f'        $error("[%0t] AXI post-reset reg[%0d] not zero got=%0h", $time, axi_sel, s_axi_rdata);',
+            f"      while (!{p}rvalid && timeout < 40) begin @(posedge {clk_name}); timeout = timeout + 1; end",
+            f"      if (!{p}rvalid || {p}rdata !== 32'h0) begin",
+            f'        $error("[%0t] AXI post-reset reg[%0d] not zero got=%0h", $time, axi_sel, {p}rdata);',
             "        errors = errors + 1;",
             "      end",
-            f"      @(posedge {clk_name}); s_axi_rready = 1'b0;",
+            f"      @(posedge {clk_name}); {p}rready = 1'b0;",
             "    end",
         ]
     return decls, loop
@@ -1251,7 +1296,7 @@ def render_randomized_tb(
         extra_decls = fifo_decls
     elif axi:
         axi_decls, axi_loop = _emit_axi_lite_loop(
-            clk_name, cycles, rst_name=rst_name, active_low=active_low
+            clk_name, cycles, rst_name=rst_name, active_low=active_low, axi=axi
         )
         extra_decls = axi_decls
     elif apb:
