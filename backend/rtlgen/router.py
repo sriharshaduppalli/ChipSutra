@@ -22,8 +22,22 @@ _CDC_RE = re.compile(
     re.I,
 )
 _COMPLEX_PROTOCOLS = frozenset(
-    {"spi", "uart", "i2c", "i3c", "axi", "axi_lite", "axi4", "ahb", "apb", "wishbone", "can"}
+    {"spi", "uart", "i2c", "i3c", "axi", "axi_lite", "axi3", "axi4", "ahb", "apb", "wishbone", "can"}
 )
+
+
+def _is_axi3_contract(spec: Contract) -> bool:
+    """Distinguish AXI3 (WID or 4-bit AWLEN/ARLEN) from AXI4."""
+    ports = {p.name.lower(): p for p in spec.ports}
+    if any(k == "wid" or k.endswith("_wid") for k in ports):
+        return True
+    for k, p in ports.items():
+        if k in {"awlen", "arlen"} or k.endswith(("_awlen", "_arlen")):
+            if isinstance(p.bits, int) and p.bits == 4:
+                return True
+            if (p.width or "").replace(" ", "") == "[3:0]":
+                return True
+    return False
 _PASSING_LABELS = frozenset({"lint_clean", "synth_clean", "pass", "verified"})
 
 
@@ -68,6 +82,8 @@ def score_spec_complexity(spec: Optional[Contract], spec_text: str = "") -> Comp
         reasons.append("blocking_ambiguity")
 
     proto = (spec.design.protocol or "").strip().lower()
+    if proto in {"axi", "axi4", "generic", ""} and _is_axi3_contract(spec):
+        proto = "axi3"
     if proto in _COMPLEX_PROTOCOLS:
         reasons.append(f"protocol:{proto}")
 

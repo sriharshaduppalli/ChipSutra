@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Tupl
 
 from dv.contract.schema import Contract
 from failfix_log import retrieve_failfix_hint
+from knowledge_graph import get_default_graph
 from rtlgen.gates import check_rtl
 from rtlgen.shell import restore_header, rtl_header
 from tb_lint import extract_sv
@@ -59,6 +60,11 @@ def _targeted_repair_hints(issues: list) -> list:
             "Assign a default value to every signal at the top of always_comb so all branches are covered."
         )
     codes = sorted(set(_VERILATOR_CODE_RE.findall(blob)))
+    kg = get_default_graph()
+    for code in codes:
+        kg_fix = kg.lookup_verilator_fix(code)
+        if kg_fix and kg_fix not in hints:
+            hints.append(kg_fix)
     mem_hint = retrieve_failfix_hint(codes) if codes else None
     if mem_hint:
         hints.append(f"Verified prior fix: {mem_hint}")
@@ -95,6 +101,85 @@ _IMPLICIT_SIG_RE = re.compile(
     r"(?:Warning-IMPLICIT.*?(?:creating implicitly|implicit wire)|Can't find definition of variable):\s*['`]?([A-Za-z_][A-Za-z0-9_]*)['`]?",
     re.IGNORECASE,
 )
+_BIN_LIT_RE = re.compile(r"\b(\d+'[sS]?)[bB]([0-9_]+)\b")
+_ILLEGAL_LOGIC_REG_RE = re.compile(r"\blogic\s+(?:signed\s+)?(?:\[[^\]]+\]\s+)?reg(?=\s*[;,=\[])")
+_REG_TOKEN_RE = re.compile(r"\breg\b")
+_REG_DECL_TYPE_AFTER_RE = re.compile(r"^\s*(?:\[[^\]]+\]\s+)?[A-Za-z_]")
+_REG_IO_BEFORE_RE = re.compile(r"\b(?:input|output|inout)\s+$")
+
+
+def auto_fix_illegal_binary_literals(rtl: str) -> Tuple[str, list]:
+    """Rewrite illegal binary literals like ``3'b2`` -> ``3'd2``.
+
+    Small RTL models occasionally emit decimal digits (2-9) after a ``'b``
+    prefix, which Verilator rejects as ``Illegal character in binary constant``.
+    Returns ``(new_rtl, replacements)``.
+    """
+    if not rtl or "'b" not in rtl.lower():
+        return rtl, []
+    fixes: list = []
+
+    def _repl(m: re.Match[str]) -> str:
+        prefix, digits = m.group(1), m.group(2)
+        if not any(ch in "23456789" for ch in digits):
+            return m.group(0)
+        fixed = f"{prefix}d{digits}"
+        entry = f"{m.group(0)}->{fixed}"
+        if entry not in fixes:
+            fixes.append(entry)
+        return fixed
+
+    return _BIN_LIT_RE.sub(_repl, rtl), fixes
+
+
+def auto_rename_reserved_reg_signal(rtl: str, issues: Optional[list] = None) -> Tuple[str, Optional[str]]:
+    """Rename an illegally declared internal signal named ``reg`` (SV keyword).
+
+    Only triggers when ``rtl`` declares ``logic ... reg`` (or Verilator flags
+    ``unexpected reg`` alongside such a declaration). Leaves valid Verilog
+    ``reg`` data-type declarations (``reg [7:0] q;``, ``output reg y``) intact.
+    Returns ``(new_rtl, new_name_or_none)``.
+    """
+    if not rtl or "reg" not in rtl:
+        return rtl, None
+    has_decl = any(_ILLEGAL_LOGIC_REG_RE.search(ln) for ln in rtl.splitlines())
+    if not has_decl:
+        return rtl, None
+    if issues is not None and issues and not any("unexpected reg" in str(i).lower() for i in issues):
+        # Even if Verilator surfaced a cascading error first, the `logic ... reg` declaration is never legal SV.
+        pass
+
+    target = "reg_val"
+    for cand in ("reg_val", "reg_q", "reg_data", "cs_reg_val"):
+        if not re.search(rf"\b{cand}\b", rtl):
+            target = cand
+            break
+
+    changed = False
+    out_lines: list = []
+    for ln in rtl.splitlines():
+        code_part, sep, comment_part = ln.partition("//")
+        if "reg" not in code_part:
+            out_lines.append(ln)
+            continue
+        pieces: list = []
+        pos = 0
+        for m in _REG_TOKEN_RE.finditer(code_part):
+            before = code_part[: m.start()]
+            after = code_part[m.end() :]
+            # Preserve Verilog `reg` data type keywords: `output reg y`, `reg [7:0] foo`.
+            if _REG_IO_BEFORE_RE.search(before) or _REG_DECL_TYPE_AFTER_RE.match(after):
+                pieces.append(code_part[pos : m.end()])
+            else:
+                pieces.append(code_part[pos : m.start()] + target)
+                changed = True
+            pos = m.end()
+        pieces.append(code_part[pos:])
+        out_lines.append("".join(pieces) + sep + comment_part)
+    if not changed:
+        return rtl, None
+    trailing = "\n" if rtl.endswith("\n") else ""
+    return "\n".join(out_lines) + trailing, target
 
 
 def auto_declare_implicit_signals(rtl: str, issues: list) -> Tuple[str, list]:
@@ -164,9 +249,19 @@ async def refine_rtl(
     best, restored = restore_header(extract_sv(rtl) or rtl, spec)
     best_res = await asyncio.to_thread(run_check, best, spec)
     best_restored = restored
-    # Deterministic 0-token fix: declare any signals flagged by Verilator %Warning-IMPLICIT.
-    patched_rtl, added_sigs = auto_declare_implicit_signals(best, best_res.get("issues") or [])
+    # Deterministic 0-token fixes: binary literal typos, reserved `reg` signal name, implicit signals.
+    patched_rtl = best
+    patched_any = False
+    patched_rtl, fixed_lits = auto_fix_illegal_binary_literals(patched_rtl)
+    if fixed_lits:
+        patched_any = True
+    patched_rtl, renamed_reg = auto_rename_reserved_reg_signal(patched_rtl, best_res.get("issues") or [])
+    if renamed_reg:
+        patched_any = True
+    patched_rtl, added_sigs = auto_declare_implicit_signals(patched_rtl, best_res.get("issues") or [])
     if added_sigs:
+        patched_any = True
+    if patched_any:
         patched_res = await asyncio.to_thread(run_check, patched_rtl, spec)
         if _score(patched_res) >= _score(best_res):
             best, best_res = patched_rtl, patched_res

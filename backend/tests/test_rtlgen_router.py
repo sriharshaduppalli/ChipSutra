@@ -186,3 +186,18 @@ def test_pipeline_records_tier2_unavailable_honestly():
     )
     assert res.rtl_engine == "llm"
     assert res.escalation_reason == "recommended_tier2_unavailable"
+
+
+def test_score_spec_complexity_detects_axi3_by_wid_or_4bit_awlen():
+    spec = """# axi3_slave: AXI3 slave with WID
+Ports:
+- aclk: input, 1-bit clock
+- aresetn: input, 1-bit active-low asynchronous reset
+- awlen: input, 4-bit
+- wid: input, 4-bit
+- arlen: input, 4-bit
+"""
+    rep = score_spec_complexity(contract_from_spec(spec), spec)
+    assert "protocol:axi3" in rep.reasons
+    assert "protocol:axi4" not in rep.reasons
+
