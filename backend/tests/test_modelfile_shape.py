@@ -28,10 +28,23 @@ def test_version_is_1110():
     assert (MF / "VERSION").read_text(encoding="utf-8").strip() == "1.11.0"
 
 
-def test_3b_7b_14b_share_layered_fewshot():
+def test_3b_has_no_baked_counter_rtl_fewshot():
+    text = (MF / "Modelfile.3b").read_text(encoding="utf-8")
+    body = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    assert "MESSAGE user" not in body
+    assert "MESSAGE assistant" not in body
+    assert "counter_rtl" not in body
+    sys_p = _system(body)
+    assert "verification-only" in sys_p
+    assert "Spec->RTL" in sys_p
+    assert "Formal SVA" in sys_p
+    assert len(sys_p) < 1800, f"3b SYSTEM still {len(sys_p)} chars"
+
+
+def test_7b_14b_share_layered_fewshot():
     bodies = {
         name: (MF / f"Modelfile.{name}").read_text(encoding="utf-8")
-        for name in ("3b", "7b", "14b")
+        for name in ("7b", "14b")
     }
     for name, text in bodies.items():
         for needle in LAYERED:

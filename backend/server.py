@@ -704,7 +704,7 @@ MODULE_PROMPTS = {
     ),
     "spec2rtl": (
         "You are an expert RTL designer. Given the specification below, generate ONLY synthesizable RTL module code in {language}. "
-        "STRICTLY DO NOT generate a testbench, counter_rtl_tb, interface, class, mailbox, $dumpfile, $finish, or `always #5` clock generator. "
+        "Do NOT generate a testbench, interface, class, mailbox, $dumpfile, $finish, or delay-based clock generator. "
         "Output only synthesizable `module ... endmodule` code with brief comments."
     ),
     "rtl2spec": "You are a technical writer + verification expert. Given the RTL below, produce a detailed specification document in Markdown covering: overview, interface signals, functional behavior, timing, corner cases, and verification hints.",
@@ -9074,12 +9074,11 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         from tb_lint import extract_sv
 
         full_prompt = _build_spec2rtl_prompt(prompt_or_spec, spec_contract)
-        # ALWAYS override Ollama's baked-in Modelfile SYSTEM prompt (which biases toward TB/counter_rtl_tb)
-        # with an explicit synthesizable-RTL-only system prompt for spec2rtl.
+        # ALWAYS override Ollama's Modelfile SYSTEM prompt with an explicit RTL-only prompt for spec2rtl.
         sys_prompt = (
             "You are ChipSutra-VLSI, a principal SystemVerilog RTL engineer. "
             "Given the specification, generate ONLY synthesizable `module ... endmodule` RTL code that is Verilator -Wall clean. "
-            "STRICTLY DO NOT emit a testbench, counter_rtl_tb, interface, class, mailbox, $dumpfile, $finish, or `always #5` clock generator."
+            "Do NOT emit a testbench, interface, class, mailbox, $dumpfile, $finish, or delay-based clock generator."
         )
         async with acquire_compute_slot("llm", user_id=user["id"]):
             raw, _mod = await _llm_complete_once(
