@@ -33,6 +33,10 @@ _DEBOUNCER_RE = re.compile(r"\bdebounc(?:er|e|ing)\b", re.I)
 _PIPELINE_REG_RE = re.compile(r"\b(?:pipeline|data|input|output|sync)\s+reg(?:ister)?\b|(?<![A-Za-z0-9])(?:pipe|d)[-_ ]?reg(?![A-Za-z0-9])|\bregister\s+stage\b", re.I)
 _GRAY_COUNTER_RE = re.compile(r"\bgray[-_ ]?(?:code\s+)?counter\b|(?<![A-Za-z0-9])gray[-_ ]?cnt(?![A-Za-z0-9])", re.I)
 _REGFILE_RE = re.compile(r"\breg(?:ister)?[-_ ]?file\b|(?<![A-Za-z0-9])regfile(?![A-Za-z0-9])", re.I)
+_AXIS_REG_RE = re.compile(r"\baxi[-_ ]?s(?:tream)?\b|\bs_tvalid\b|\bm_tvalid\b|\bskid\s+buffer\b|\bregistered\s+slice\b", re.I)
+_APB_SLAVE_RE = re.compile(r"\bapb[34]?\b|\bpsel\b|\bpenable\b", re.I)
+_AXI_LITE_RE = re.compile(r"\baxi[34]?[-_ ]?lite\b|\bawvalid\b|\barvalid\b", re.I)
+_SPI_MASTER_RE = re.compile(r"\bspi\b", re.I)
 
 
 def _bits(p: Port) -> int:
@@ -854,6 +858,358 @@ def _match_regfile(c: Contract) -> Optional[Tuple[str, str]]:
     return "regfile", "\n".join(lines)
 
 
+def _reset_clause(clk: str, rst) -> Tuple[str, str]:
+    if rst.style == "async":
+        edge = "negedge" if rst.active == "low" else "posedge"
+        sens = f"posedge {clk} or {edge} {rst.name}"
+    else:
+        sens = f"posedge {clk}"
+    rst_cond = f"!{rst.name}" if rst.active == "low" else rst.name
+    return sens, rst_cond
+
+
+def _find_port(ports: List[Port], *names: str) -> Optional[Port]:
+    low_map = {p.name.lower(): p for p in ports}
+    for n in names:
+        if n in low_map:
+            return low_map[n]
+    return None
+
+
+def _match_axis_reg(c: Contract) -> Optional[Tuple[str, str]]:
+    """1-stage AXI-Stream registered slice with full ready/valid backpressure."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    if not _AXIS_REG_RE.search(_req_blob(c)):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    s_tvalid = _find_port(ins, "s_tvalid", "s_axis_tvalid")
+    s_tready = _find_port(outs, "s_tready", "s_axis_tready")
+    s_tdata = _find_port(ins, "s_tdata", "s_axis_tdata")
+    m_tvalid = _find_port(outs, "m_tvalid", "m_axis_tvalid")
+    m_tready = _find_port(ins, "m_tready", "m_axis_tready")
+    m_tdata = _find_port(outs, "m_tdata", "m_axis_tdata")
+    if not (s_tvalid and s_tready and s_tdata and m_tvalid and m_tready and m_tdata):
+        return None
+    dw = _bits(s_tdata)
+    if dw < 1 or _bits(m_tdata) != dw:
+        return None
+    s_tlast = _find_port(ins, "s_tlast", "s_axis_tlast")
+    m_tlast = _find_port(outs, "m_tlast", "m_axis_tlast")
+    s_tkeep = _find_port(ins, "s_tkeep", "s_axis_tkeep")
+    m_tkeep = _find_port(outs, "m_tkeep", "m_axis_tkeep")
+    if (s_tlast is None) != (m_tlast is None):
+        return None
+    if (s_tkeep is None) != (m_tkeep is None):
+        return None
+    if s_tkeep and _bits(s_tkeep) != _bits(m_tkeep):
+        return None
+
+    handled = {clk, rst.name, s_tvalid.name, s_tready.name, s_tdata.name, m_tvalid.name, m_tready.name, m_tdata.name}
+    if s_tlast and m_tlast:
+        handled.update({s_tlast.name, m_tlast.name})
+    if s_tkeep and m_tkeep:
+        handled.update({s_tkeep.name, m_tkeep.name})
+    if any(p.name not in handled for p in c.ports):
+        return None
+
+    sens, rst_cond = _reset_clause(clk, rst)
+    head = rtl_header(c, name=module_name(c, "axis_reg"))
+    lines = [
+        head,
+        f"  assign {s_tready.name} = !{m_tvalid.name} || {m_tready.name};",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        f"      {m_tvalid.name} <= 1'b0;",
+        f"      {m_tdata.name} <= '0;",
+    ]
+    if m_tlast:
+        lines.append(f"      {m_tlast.name} <= 1'b0;")
+    if m_tkeep:
+        lines.append(f"      {m_tkeep.name} <= '0;")
+    lines += [
+        f"    end else if ({s_tready.name}) begin",
+        f"      {m_tvalid.name} <= {s_tvalid.name};",
+        f"      if ({s_tvalid.name}) begin",
+        f"        {m_tdata.name} <= {s_tdata.name};",
+    ]
+    if s_tlast and m_tlast:
+        lines.append(f"        {m_tlast.name} <= {s_tlast.name};")
+    if s_tkeep and m_tkeep:
+        lines.append(f"        {m_tkeep.name} <= {s_tkeep.name};")
+    lines += [
+        "      end",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "axis_reg", "\n".join(lines)
+
+
+def _match_apb_slave(c: Contract) -> Optional[Tuple[str, str]]:
+    """APB3/4 CSR slave with word-aligned RW registers."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    blob = _req_blob(c)
+    if not _APB_SLAVE_RE.search(blob):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    psel = _find_port(ins, "psel", "pselx")
+    penable = _find_port(ins, "penable")
+    pwrite = _find_port(ins, "pwrite")
+    paddr = _find_port(ins, "paddr")
+    pwdata = _find_port(ins, "pwdata")
+    prdata = _find_port(outs, "prdata")
+    pready = _find_port(outs, "pready")
+    pslverr = _find_port(outs, "pslverr")
+    if not (psel and penable and pwrite and paddr and pwdata and prdata and pready):
+        return None
+    aw = _bits(paddr)
+    dw = _bits(pwdata)
+    if aw < 3 or dw < 8 or _bits(prdata) != dw:
+        return None
+    handled = {clk, rst.name, psel.name, penable.name, pwrite.name, paddr.name, pwdata.name, prdata.name, pready.name}
+    if pslverr:
+        handled.add(pslverr.name)
+    if any(p.name not in handled for p in c.ports):
+        return None
+
+    # Default register count covers address space capped at 4 (or explicit 1/2/4/8 from spec).
+    num_regs = min(4, max(1, 1 << max(0, aw - 2)))
+    if re.search(r"\b(?:two|2)\s+(?:32-bit\s+)?(?:rw\s+)?reg", blob, re.I):
+        num_regs = 2
+    elif re.search(r"\b(?:one|1|single)\s+(?:32-bit\s+)?(?:rw\s+)?reg", blob, re.I):
+        num_regs = 1
+
+    sens, rst_cond = _reset_clause(clk, rst)
+    head = rtl_header(c, name=module_name(c, "apb_csr"))
+    lines = [
+        head,
+        f"  logic [{dw - 1}:0] csr_q [0:{num_regs - 1}];",
+        "  logic apb_access, addr_valid;",
+        f"  assign apb_access = {psel.name} && {penable.name};",
+        f"  assign {pready.name} = 1'b1;",
+    ]
+    valid_terms = " || ".join(f"({paddr.name} == {aw}'h{i * (dw // 8):X})" for i in range(num_regs))
+    lines.append(f"  assign addr_valid = {valid_terms};")
+    if pslverr:
+        lines.append(f"  assign {pslverr.name} = apb_access && !addr_valid;")
+
+    lines += [
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        *[f"      csr_q[{i}] <= '0;" for i in range(num_regs)],
+        f"    end else if (apb_access && {pwrite.name} && addr_valid) begin",
+        f"      case ({paddr.name})",
+        *[f"        {aw}'h{i * (dw // 8):X}: csr_q[{i}] <= {pwdata.name};" for i in range(num_regs)],
+        "        default: ;",
+        "      endcase",
+        "    end",
+        "  end",
+        "  always_comb begin",
+        f"    {prdata.name} = '0;",
+        f"    if ({psel.name} && !{pwrite.name}) begin",
+        f"      case ({paddr.name})",
+        *[f"        {aw}'h{i * (dw // 8):X}: {prdata.name} = csr_q[{i}];" for i in range(num_regs)],
+        "        default: ;",
+        "      endcase",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "apb_slave", "\n".join(lines)
+
+
+def _match_axi_lite_slave(c: Contract) -> Optional[Tuple[str, str]]:
+    """AXI4-Lite / AXI3-Lite single-register or small CSR slave (zero BLKANDNBLK)."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    if not _AXI_LITE_RE.search(_req_blob(c)):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    awaddr = _find_port(ins, "awaddr", "s_axi_awaddr")
+    awvalid = _find_port(ins, "awvalid", "s_axi_awvalid")
+    awready = _find_port(outs, "awready", "s_axi_awready")
+    wdata = _find_port(ins, "wdata", "s_axi_wdata")
+    wstrb = _find_port(ins, "wstrb", "s_axi_wstrb")
+    wvalid = _find_port(ins, "wvalid", "s_axi_wvalid")
+    wready = _find_port(outs, "wready", "s_axi_wready")
+    bresp = _find_port(outs, "bresp", "s_axi_bresp")
+    bvalid = _find_port(outs, "bvalid", "s_axi_bvalid")
+    bready = _find_port(ins, "bready", "s_axi_bready")
+    araddr = _find_port(ins, "araddr", "s_axi_araddr")
+    arvalid = _find_port(ins, "arvalid", "s_axi_arvalid")
+    arready = _find_port(outs, "arready", "s_axi_arready")
+    rdata = _find_port(outs, "rdata", "s_axi_rdata")
+    rresp = _find_port(outs, "rresp", "s_axi_rresp")
+    rvalid = _find_port(outs, "rvalid", "s_axi_rvalid")
+    rready = _find_port(ins, "rready", "s_axi_rready")
+    req_ports = [awaddr, awvalid, awready, wdata, wstrb, wvalid, wready, bresp, bvalid, bready,
+                 araddr, arvalid, arready, rdata, rresp, rvalid, rready]
+    if any(p is None for p in req_ports):
+        return None
+    handled = {clk, rst.name, *(p.name for p in req_ports if p is not None)}
+    # Ensure this is AXI-Lite (no burst ports like awlen/arlen/wid).
+    if any(p.name not in handled for p in c.ports):
+        return None
+
+    aw = _bits(awaddr)
+    dw = _bits(wdata)
+    sw = _bits(wstrb)
+    if aw < 2 or dw < 8 or _bits(rdata) != dw or _bits(araddr) != aw or sw * 8 != dw:
+        return None
+
+    sens, rst_cond = _reset_clause(clk, rst)
+    head = rtl_header(c, name=module_name(c, "axi_lite_slave"))
+    lines = [
+        head,
+        f"  logic [{dw - 1}:0] csr_q;",
+        "  logic wr_fire, rd_fire;",
+        f"  assign {awready.name} = !{bvalid.name} && {awvalid.name} && {wvalid.name};",
+        f"  assign {wready.name}  = !{bvalid.name} && {awvalid.name} && {wvalid.name};",
+        f"  assign wr_fire = {awready.name};",
+        f"  assign {arready.name} = !{rvalid.name} && {arvalid.name};",
+        f"  assign rd_fire = {arready.name};",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        "      csr_q <= '0;",
+        f"      {bvalid.name} <= 1'b0;",
+        f"      {bresp.name} <= 2'b00;",
+        f"      {rvalid.name} <= 1'b0;",
+        f"      {rresp.name} <= 2'b00;",
+        f"      {rdata.name} <= '0;",
+        "    end else begin",
+        f"      if ({bvalid.name} && {bready.name}) begin",
+        f"        {bvalid.name} <= 1'b0;",
+        "      end",
+        "      if (wr_fire) begin",
+        f"        {bvalid.name} <= 1'b1;",
+        f"        if ({awaddr.name} == {aw}'d0) begin",
+        f"          {bresp.name} <= 2'b00;",
+        *[f"          if ({wstrb.name}[{b}]) csr_q[{b * 8 + 7}:{b * 8}] <= {wdata.name}[{b * 8 + 7}:{b * 8}];" for b in range(sw)],
+        "        end else begin",
+        f"          {bresp.name} <= 2'b10;",
+        "        end",
+        "      end",
+        f"      if ({rvalid.name} && {rready.name}) begin",
+        f"        {rvalid.name} <= 1'b0;",
+        "      end",
+        "      if (rd_fire) begin",
+        f"        {rvalid.name} <= 1'b1;",
+        f"        if ({araddr.name} == {aw}'d0) begin",
+        f"          {rresp.name} <= 2'b00;",
+        f"          {rdata.name} <= csr_q;",
+        "        end else begin",
+        f"          {rresp.name} <= 2'b10;",
+        f"          {rdata.name} <= '0;",
+        "        end",
+        "      end",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "axi_lite_slave", "\n".join(lines)
+
+
+def _match_spi_master(c: Contract) -> Optional[Tuple[str, str]]:
+    """Mode 0 (CPOL=0, CPHA=0) MSB-first SPI master with clk/2 SCLK."""
+    if len(c.clocks) != 1 or len(c.resets) != 1:
+        return None
+    if not _SPI_MASTER_RE.search(_req_blob(c)):
+        return None
+    clk = c.clocks[0].name
+    rst = c.resets[0]
+    ins, outs = _by_dir(c)
+    start = _find_port(ins, "start")
+    tx_data = _find_port(ins, "tx_data", "data_in")
+    miso = _find_port(ins, "miso")
+    sclk = _find_port(outs, "sclk")
+    mosi = _find_port(outs, "mosi")
+    cs_n = _find_port(outs, "cs_n")
+    rx_data = _find_port(outs, "rx_data", "data_out")
+    done = _find_port(outs, "done")
+    busy = _find_port(outs, "busy")
+    if not (start and tx_data and miso and sclk and mosi and cs_n and rx_data and done and busy):
+        return None
+    dw = _bits(tx_data)
+    if dw < 2 or _bits(rx_data) != dw:
+        return None
+    handled = {clk, rst.name, start.name, tx_data.name, miso.name, sclk.name, mosi.name, cs_n.name, rx_data.name, done.name, busy.name}
+    if any(p.name not in handled for p in c.ports):
+        return None
+    cnt_w = max(1, (dw - 1).bit_length())
+    sens, rst_cond = _reset_clause(clk, rst)
+    head = rtl_header(c, name=module_name(c, "spi_master"))
+    lines = [
+        head,
+        "  typedef enum logic [1:0] {IDLE, TRANSFER, FINISH} state_t;",
+        "  state_t state_q;",
+        f"  logic [{dw - 1}:0] tx_shift_q, rx_shift_q;",
+        f"  logic [{cnt_w - 1}:0] bit_cnt_q;",
+        "  logic sclk_q;",
+        f"  assign {sclk.name} = sclk_q;",
+        f"  assign {mosi.name} = tx_shift_q[{dw - 1}];",
+        f"  assign {cs_n.name} = (state_q == IDLE);",
+        f"  assign {busy.name} = (state_q != IDLE);",
+        f"  always_ff @({sens}) begin",
+        f"    if ({rst_cond}) begin",
+        "      state_q <= IDLE;",
+        "      tx_shift_q <= '0;",
+        "      rx_shift_q <= '0;",
+        "      bit_cnt_q <= '0;",
+        "      sclk_q <= 1'b0;",
+        f"      {rx_data.name} <= '0;",
+        f"      {done.name} <= 1'b0;",
+        "    end else begin",
+        f"      {done.name} <= 1'b0;",
+        "      case (state_q)",
+        "        IDLE: begin",
+        "          sclk_q <= 1'b0;",
+        f"          if ({start.name}) begin",
+        f"            tx_shift_q <= {tx_data.name};",
+        "            rx_shift_q <= '0;",
+        f"            bit_cnt_q <= {cnt_w}'d{dw - 1};",
+        "            state_q <= TRANSFER;",
+        "          end",
+        "        end",
+        "        TRANSFER: begin",
+        "          sclk_q <= ~sclk_q;",
+        "          if (!sclk_q) begin",
+        f"            rx_shift_q <= {{rx_shift_q[{dw - 2}:0], {miso.name}}};",
+        "          end else begin",
+        f"            tx_shift_q <= {{tx_shift_q[{dw - 2}:0], 1'b0}};",
+        "            if (bit_cnt_q == '0) begin",
+        "              state_q <= FINISH;",
+        "            end else begin",
+        f"              bit_cnt_q <= bit_cnt_q - {cnt_w}'d1;",
+        "            end",
+        "          end",
+        "        end",
+        "        FINISH: begin",
+        "          sclk_q <= 1'b0;",
+        f"          {rx_data.name} <= rx_shift_q;",
+        f"          {done.name} <= 1'b1;",
+        "          state_q <= IDLE;",
+        "        end",
+        "        default: state_q <= IDLE;",
+        "      endcase",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ]
+    return "spi_master", "\n".join(lines)
+
+
 def match_block_rtl_template(c: Optional[Contract], *, spec_text: str = "") -> Optional[Dict[str, str]]:
     """Return ``{"template": id, "rtl": sv}`` on an exact deterministic match, else ``None``."""
     if c is None or not c.ports:
@@ -861,6 +1217,10 @@ def match_block_rtl_template(c: Optional[Contract], *, spec_text: str = "") -> O
     tok = _CURRENT_SPEC_TEXT.set(spec_text or "")
     try:
         for matcher in (
+            _match_axi_lite_slave,
+            _match_apb_slave,
+            _match_axis_reg,
+            _match_spi_master,
             _match_sat_add,
             _match_mux2,
             _match_adder,
