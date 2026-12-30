@@ -2132,11 +2132,11 @@ async def generate_stream(
 
     spec_analysis = None
     spec2rtl_contract = None
-    spec_blob = (inp.prompt or "") + "\n" + file_context[:8000]
+    spec_blob = (inp.prompt or "") + "\n" + file_context[:16000]
     debug_analysis = None
     _spec_kg_learning: dict = {}
     if inp.module == "spec2rtl":
-        spec_blob = (inp.prompt or "") + "\n" + file_context[:8000]
+        spec_blob = (inp.prompt or "") + "\n" + file_context[:16000]
         spec_analysis = analyze_spec(spec_blob, prompt=inp.prompt or "")
         spec_ir = extract_spec_ir(spec_blob, prompt=inp.prompt or "")
         try:

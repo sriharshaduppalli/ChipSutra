@@ -423,7 +423,7 @@ _MODULE_NUM_PREDICT = {
     "debug": 720,
     "rtl2spec": 900,
     "testplan": 900,
-    "spec2rtl": 900,
+    "spec2rtl": 2048,
 }
 
 
