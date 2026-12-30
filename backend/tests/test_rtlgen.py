@@ -127,7 +127,7 @@ def test_clean_rtl_is_draft_and_synthesis_not_run_is_reported():
     res = _check(ADDER_RTL, ADDER)
     assert res["label"] == "draft" and res["ok"]
     gates = {g["id"]: g["status"] for g in res["gates"]}
-    assert gates == {"parse": "pass", "contract": "pass", "lint": "pass", "synth": "not_run", "rules": "pass"}
+    assert gates == {"parse": "pass", "contract": "pass", "lint": "pass", "synth": "not_run", "rules": "pass", "substance": "pass"}
 
 
 def test_interface_drift_fails_the_contract_gate():
@@ -177,7 +177,7 @@ def test_blocking_ambiguity_caps_the_label():
 def test_summary_is_never_signoff():
     s = rtl_summary(_check(ADDER_RTL, ADDER), rounds=1, header_restored=True)
     assert s["is_signoff"] is False and s["repair_rounds"] == 1 and s["header_restored"] is True
-    assert [g["id"] for g in s["gates"]] == ["parse", "contract", "lint", "synth", "rules"]
+    assert [g["id"] for g in s["gates"]] == ["parse", "contract", "lint", "synth", "rules", "substance"]
 
 
 @needs_verilator
@@ -319,3 +319,33 @@ def test_auto_strip_tb_clock_gen_removes_non_synth_clock():
     assert removed == ["always #5 clk = ~clk;"]
     assert "always #5" not in cleaned
     assert "assign q = 1'b0;" in cleaned
+
+
+def test_check_rtl_substance_flags_todo_nba_in_comb_and_tied_stubs():
+    from rtlgen.gates import check_rtl_substance
+
+    mac_bad = """module chipsutra_mac(input wire clk, input wire rst_n, output reg [31:0] d);
+      always_comb begin
+        // TODO Implement the MAC logic here
+        d <= 32'b0;
+      end
+    endmodule"""
+    notes = check_rtl_substance(mac_bad)
+    assert "todo_placeholder" in notes
+    assert "nba_in_always_comb" in notes
+
+    stub = """module dut(output logic a, output logic b, output logic c);
+      assign a = 1'b0;
+      assign b = 1'b0;
+      assign c = 1'b0;
+    endmodule"""
+    ports = [{"name": "a", "direction": "output"}, {"name": "b", "direction": "output"}, {"name": "c", "direction": "output"}]
+    assert "stub_tied_outputs" in check_rtl_substance(stub, ports)
+
+    good = """module ok(input logic clk, input logic rst_n, input logic en, output logic [3:0] q);
+      always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) q <= 4'd0;
+        else if (en) q <= q + 4'd1;
+      end
+    endmodule"""
+    assert check_rtl_substance(good, [{"name": "q", "direction": "output"}]) == []

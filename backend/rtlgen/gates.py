@@ -206,7 +206,64 @@ def check_rtl(
     gates.append(_gate("rules", "fail" if rule_notes else "pass", ", ".join(rule_notes) or "no rule findings", blocking=False))
     warnings.extend(rule_notes)
 
+    sub_notes = check_rtl_substance(rtl, module.get("ports"))
+    if sub_notes:
+        gates.append(_gate("substance", "fail", ", ".join(sub_notes), blocking=True))
+        issues.extend(f"Substance: {n}" for n in sub_notes)
+    else:
+        gates.append(_gate("substance", "pass", "no TODO/stub/always_comb-NBA findings", blocking=True))
+
     return _result(gates, issues, warnings, findings, top=top, spec=spec)
+
+
+_TODO_RE = re.compile(r"(?://|/\*)\s*(?:TODO|FIXME|XXX)\b", re.I)
+_CONST_ASSIGN_RE = re.compile(r"^\s*assign\s+(\w+)\s*=\s*(?:\d+'[bhdoBHDO][0-9a-fA-F_xzXZ]+|'[01xzXZ]|\d+)\s*;\s*$")
+_ALWAYS_RE = re.compile(r"\balways(?:_ff|_comb|_latch|\s*@)\b")
+
+
+def check_rtl_substance(rtl: str, ports: Optional[List[dict]] = None) -> List[str]:
+    """Detect non-substantive RTL stubs and common LLM synthesis bugs (linear scan, no ReDoS)."""
+    text = rtl or ""
+    notes: List[str] = []
+    if _TODO_RE.search(text):
+        notes.append("todo_placeholder")
+
+    # Detect non-blocking assignment `<=` inside an `always_comb` block (between `always_comb` and `end`).
+    in_comb = False
+    comb_depth = 0
+    for raw in text.splitlines():
+        line = raw.split("//", 1)[0]
+        if re.search(r"\balways_comb\b", line):
+            in_comb = True
+            comb_depth = 0
+        if in_comb:
+            comb_depth += len(re.findall(r"\bbegin\b", line))
+            if "<=" in line and not re.search(r"\b(?:if|while)\s*\(", line):
+                if "nba_in_always_comb" not in notes:
+                    notes.append("nba_in_always_comb")
+            comb_depth -= len(re.findall(r"\bend\b", line))
+            if comb_depth <= 0 and ("end" in line or ";" in line):
+                in_comb = False
+
+    # Flag pure constant-tied output shells (no always block, >= 2 outputs all tied to literals).
+    if not _ALWAYS_RE.search(text):
+        out_names = {
+            str(p.get("name") or "")
+            for p in (ports or [])
+            if str(p.get("direction") or "").lower() == "output" and p.get("name")
+        }
+        const_driven = set()
+        for raw in text.splitlines():
+            line = raw.split("//", 1)[0]
+            m = _CONST_ASSIGN_RE.match(line)
+            if m:
+                const_driven.add(m.group(1))
+        if len(out_names) >= 2 and out_names.issubset(const_driven):
+            notes.append("stub_tied_outputs")
+        elif not out_names and len(const_driven) >= 3:
+            notes.append("stub_tied_outputs")
+
+    return notes
 
 
 def _result(gates, issues, warnings, findings, *, top: str, spec: Optional[Contract]) -> Dict[str, Any]:
