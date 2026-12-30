@@ -702,7 +702,11 @@ MODULE_PROMPTS = {
         "You are a coverage expert. Generate covergroups in {language} for the provided RTL. "
         "Include bins/crosses matching real ports and DUT behavior. Output only code."
     ),
-    "spec2rtl": "You are an expert RTL designer. Given the specification below, generate synthesizable RTL code in {language}. Output only code with brief comments.",
+    "spec2rtl": (
+        "You are an expert RTL designer. Given the specification below, generate ONLY synthesizable RTL module code in {language}. "
+        "STRICTLY DO NOT generate a testbench, counter_rtl_tb, interface, class, mailbox, $dumpfile, $finish, or `always #5` clock generator. "
+        "Output only synthesizable `module ... endmodule` code with brief comments."
+    ),
     "rtl2spec": "You are a technical writer + verification expert. Given the RTL below, produce a detailed specification document in Markdown covering: overview, interface signals, functional behavior, timing, corner cases, and verification hints.",
     "testplan": "You are a verification lead. Given the RTL/spec below, produce a comprehensive testplan in Markdown covering: features, scenarios, corner cases, coverage goals, and assertion goals. Structure with sections and tables.",
     "coverage_holes": "You are a coverage closure expert. Given the coverage report / RTL below, identify coverage holes and generate additional {language} tests / sequences to close them. Output actionable test code and short rationale for each.",
@@ -9070,11 +9074,12 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         from tb_lint import extract_sv
 
         full_prompt = _build_spec2rtl_prompt(prompt_or_spec, spec_contract)
-        prov_norm = (provider or "ollama").lower().strip()
-        # Leave system empty for Ollama/ChipSutra so the Modelfile's baked-in SYSTEM prompt (Rules 1-9) applies.
-        sys_prompt = "" if prov_norm in ("ollama", "chipsutra", "chipsutra-vlsi", "") else (
+        # ALWAYS override Ollama's baked-in Modelfile SYSTEM prompt (which biases toward TB/counter_rtl_tb)
+        # with an explicit synthesizable-RTL-only system prompt for spec2rtl.
+        sys_prompt = (
             "You are ChipSutra-VLSI, a principal SystemVerilog RTL engineer. "
-            "Return ONLY syntactically valid, Verilator -Wall clean SystemVerilog module code."
+            "Given the specification, generate ONLY synthesizable `module ... endmodule` RTL code that is Verilator -Wall clean. "
+            "STRICTLY DO NOT emit a testbench, counter_rtl_tb, interface, class, mailbox, $dumpfile, $finish, or `always #5` clock generator."
         )
         async with acquire_compute_slot("llm", user_id=user["id"]):
             raw, _mod = await _llm_complete_once(
