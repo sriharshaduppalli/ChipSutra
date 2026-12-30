@@ -108,6 +108,23 @@ _REG_DECL_TYPE_AFTER_RE = re.compile(r"^\s*(?:\[[^\]]+\]\s+)?[A-Za-z_]")
 _REG_IO_BEFORE_RE = re.compile(r"\b(?:input|output|inout)\s+$")
 
 
+_TB_CLK_GEN_RE = re.compile(
+    r"^[ \t]*always[ \t]+#[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|ps|us|ms|s)?[ \t]+(\w+)[ \t]*=[ \t]*~\1[ \t]*;[ \t]*\r?\n?",
+    re.MULTILINE,
+)
+
+
+def auto_strip_tb_clock_gen(rtl: str) -> Tuple[str, list]:
+    """Strip non-synthesizable testbench clock generators like `always #5 clk = ~clk;`."""
+    removed: list = []
+
+    def _repl(m: re.Match[str]) -> str:
+        removed.append(m.group(0).strip())
+        return ""
+
+    return _TB_CLK_GEN_RE.sub(_repl, rtl), removed
+
+
 def auto_fix_illegal_binary_literals(rtl: str) -> Tuple[str, list]:
     """Rewrite illegal binary literals like ``3'b2`` -> ``3'd2``.
 
@@ -249,9 +266,12 @@ async def refine_rtl(
     best, restored = restore_header(extract_sv(rtl) or rtl, spec)
     best_res = await asyncio.to_thread(run_check, best, spec)
     best_restored = restored
-    # Deterministic 0-token fixes: binary literal typos, reserved `reg` signal name, implicit signals.
+    # Deterministic 0-token fixes: TB clock gen, binary literal typos, reserved `reg` signal name, implicit signals.
     patched_rtl = best
     patched_any = False
+    patched_rtl, stripped_clk = auto_strip_tb_clock_gen(patched_rtl)
+    if stripped_clk:
+        patched_any = True
     patched_rtl, fixed_lits = auto_fix_illegal_binary_literals(patched_rtl)
     if fixed_lits:
         patched_any = True
@@ -284,6 +304,7 @@ async def refine_rtl(
         if not cand.strip():
             yield {"type": "round", "round": n, "label": "failing", "kept_previous": True, "result": None}
             continue
+        cand, _ = auto_strip_tb_clock_gen(cand)
         res = await asyncio.to_thread(run_check, cand, spec)
         better = _score(res) > _score(best_res)
         stagnant = (not better) and prev_sig != ((), ()) and _blocking_sig(res) == prev_sig

@@ -309,3 +309,13 @@ def test_refine_early_exits_on_repeated_blocking_error_signature():
     assert calls["n"] == 1
     assert evs[-1]["rounds"] == 1
     assert any(e.get("early_exit") is True for e in evs)
+
+
+def test_auto_strip_tb_clock_gen_removes_non_synth_clock():
+    from rtlgen.loop import auto_strip_tb_clock_gen
+
+    rtl = "module dut(input logic clk, output logic q);\n  always #5 clk = ~clk;\n  assign q = 1'b0;\nendmodule\n"
+    cleaned, removed = auto_strip_tb_clock_gen(rtl)
+    assert removed == ["always #5 clk = ~clk;"]
+    assert "always #5" not in cleaned
+    assert "assign q = 1'b0;" in cleaned
