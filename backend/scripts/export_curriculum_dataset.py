@@ -12,10 +12,15 @@ from collections import Counter
 from pathlib import Path
 from typing import Dict, List
 
-BACKEND_DIR = Path(__file__).resolve().parent.parent
-REPO_ROOT = BACKEND_DIR.parent
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
+try:
+    from core.layout import BACKEND_DIR, REPO_DIR as REPO_ROOT
+except ModuleNotFoundError:
+    import os
+
+    BACKEND_DIR = Path(os.environ.get("CHIPSUTRA_BACKEND_DIR") or Path.cwd())
+    REPO_ROOT = BACKEND_DIR.parent
+    if str(BACKEND_DIR) not in sys.path:
+        sys.path.insert(0, str(BACKEND_DIR))
 
 import rag  # noqa: E402
 
