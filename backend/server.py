@@ -1907,7 +1907,10 @@ async def generate_stream(
 
     lang = inp.language or proj.get("language", "systemverilog")
     system_msg = MODULE_PROMPTS[inp.module].format(language=lang)
-    system_msg += "\n\nYou are ChipSutra, an EDA verification assistant. Be concise, precise, and technical."
+    if inp.module == "spec2rtl":
+        system_msg += "\n\nYou are ChipSutra, an RTL design assistant. Be concise, precise, and technical."
+    else:
+        system_msg += "\n\nYou are ChipSutra, an EDA verification assistant. Be concise, precise, and technical."
     # RAG injected after DV plan (adaptive top_k for simple DUTs — G10 latency).
 
     port_block = extract_port_context_from_texts(file_bodies)

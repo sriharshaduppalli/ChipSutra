@@ -183,3 +183,10 @@ def test_sv_vs_uvm_brief_covers_phases_tlm_objections():
     assert "task reset/run/report" in sv or "no uvm phases" in sv.lower()
     assert "connect_phase" in uvm.lower()
     assert "class *_generator" in uvm or "no class *_generator" in uvm.lower() or "generator" in uvm.lower()
+
+
+def test_default_user_prompt_spec2rtl_explicitly_requests_rtl():
+    p = default_user_prompt("spec2rtl")
+    assert "synthesizable" in p.lower()
+    assert "module ... endmodule" in p.lower()
+    assert "requested artifact" not in p.lower()
