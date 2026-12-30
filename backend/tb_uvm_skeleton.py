@@ -764,6 +764,28 @@ def _scoreboard_body(
   endfunction"""
 
     if kind == "axi":
+        p = str(model.get("prefix", "s_axi_"))
+        has_wstrb = bool(model.get("has_wstrb", True))
+        has_bresp = bool(model.get("has_bresp", True))
+        has_rresp = bool(model.get("has_rresp", True))
+        if has_wstrb:
+            wr_body = (
+                f"      if (t.{p}wstrb[0]) model_reg[t.{p}awaddr[3:2]][7:0] = t.{p}wdata[7:0];\n"
+                f"      if (t.{p}wstrb[1]) model_reg[t.{p}awaddr[3:2]][15:8] = t.{p}wdata[15:8];\n"
+                f"      if (t.{p}wstrb[2]) model_reg[t.{p}awaddr[3:2]][23:16] = t.{p}wdata[23:16];\n"
+                f"      if (t.{p}wstrb[3]) model_reg[t.{p}awaddr[3:2]][31:24] = t.{p}wdata[31:24];"
+            )
+        else:
+            wr_body = f"      model_reg[t.{p}awaddr[3:2]] = t.{p}wdata;"
+        rresp_cond = f" || t.{p}rresp !== 2'b00" if has_rresp else ""
+        bresp_blk = (
+            f"\n    if (t.{p}bvalid && t.{p}bready && t.{p}bresp !== 2'b00) begin\n"
+            '      `uvm_error("SCB", "AXI BRESP mismatch")\n'
+            "      errors++;\n"
+            "    end"
+            if has_bresp
+            else ""
+        )
         return f"""  int unsigned errors;
   logic [31:0] model_reg [0:3];
   bit [1:0] pend_ar;
@@ -775,23 +797,16 @@ def _scoreboard_body(
     pend_ar = 0;
   endfunction
   function void write({txn} t);
-    if (t.s_axi_awvalid && t.s_axi_awready && t.s_axi_wvalid && t.s_axi_wready) begin
-      if (t.s_axi_wstrb[0]) model_reg[t.s_axi_awaddr[3:2]][7:0] = t.s_axi_wdata[7:0];
-      if (t.s_axi_wstrb[1]) model_reg[t.s_axi_awaddr[3:2]][15:8] = t.s_axi_wdata[15:8];
-      if (t.s_axi_wstrb[2]) model_reg[t.s_axi_awaddr[3:2]][23:16] = t.s_axi_wdata[23:16];
-      if (t.s_axi_wstrb[3]) model_reg[t.s_axi_awaddr[3:2]][31:24] = t.s_axi_wdata[31:24];
+    if (t.{p}awvalid && t.{p}awready && t.{p}wvalid && t.{p}wready) begin
+{wr_body}
     end
-    if (t.s_axi_arvalid && t.s_axi_arready) pend_ar = t.s_axi_araddr[3:2];
-    if (t.s_axi_rvalid && t.s_axi_rready) begin
-      if (t.s_axi_rdata !== model_reg[pend_ar] || t.s_axi_rresp !== 2'b00) begin
+    if (t.{p}arvalid && t.{p}arready) pend_ar = t.{p}araddr[3:2];
+    if (t.{p}rvalid && t.{p}rready) begin
+      if (t.{p}rdata !== model_reg[pend_ar]{rresp_cond}) begin
         `uvm_error("SCB", "AXI RDATA mismatch")
         errors++;
       end
-    end
-    if (t.s_axi_bvalid && t.s_axi_bready && t.s_axi_bresp !== 2'b00) begin
-      `uvm_error("SCB", "AXI BRESP mismatch")
-      errors++;
-    end
+    end{bresp_blk}
   endfunction
   function void report_phase(uvm_phase phase);
     if (errors == 0) `uvm_info("SCB", "PASS: axi_lite golden OK", UVM_LOW)
@@ -1091,39 +1106,43 @@ def _protocol_driver_run(kind: str, model: dict, tb_clk: str, drive_block: str) 
     end
   endtask"""
     if kind == "axi":
+        p = str(model.get("prefix", "s_axi_"))
+        wstrb_init = f" vif.{p}wstrb = 4'hF;" if model.get("has_wstrb", True) else ""
+        awprot_init = f"vif.{p}awprot = '0; " if model.get("has_awprot", True) else ""
+        arprot_init = f"vif.{p}arprot = '0; " if model.get("has_arprot", True) else ""
         return f"""  task run_phase(uvm_phase phase);
     int timeout;
     bit [1:0] sel;
     logic [31:0] data;
     forever begin
       seq_item_port.get_next_item(req);
-      sel = req.s_axi_awaddr[3:2];
-      data = req.s_axi_wdata;
-      vif.s_axi_awvalid = 0; vif.s_axi_wvalid = 0; vif.s_axi_arvalid = 0;
-      vif.s_axi_bready = 0; vif.s_axi_rready = 0; vif.s_axi_wstrb = 4'hF;
-      vif.s_axi_awaddr = {{sel, 2'b00}}; vif.s_axi_wdata = data;
-      vif.s_axi_awprot = '0; vif.s_axi_awvalid = 1; vif.s_axi_wvalid = 1;
+      sel = req.{p}awaddr[3:2];
+      data = req.{p}wdata;
+      vif.{p}awvalid = 0; vif.{p}wvalid = 0; vif.{p}arvalid = 0;
+      vif.{p}bready = 0; vif.{p}rready = 0;{wstrb_init}
+      vif.{p}awaddr = {{sel, 2'b00}}; vif.{p}wdata = data;
+      {awprot_init}vif.{p}awvalid = 1; vif.{p}wvalid = 1;
       timeout = 0;
       @(posedge vif.{tb_clk});
-      while (!(vif.s_axi_awready && vif.s_axi_wready) && timeout < 40) begin
+      while (!(vif.{p}awready && vif.{p}wready) && timeout < 40) begin
         @(posedge vif.{tb_clk}); timeout++;
       end
       @(posedge vif.{tb_clk});
-      vif.s_axi_awvalid = 0; vif.s_axi_wvalid = 0; vif.s_axi_bready = 1;
+      vif.{p}awvalid = 0; vif.{p}wvalid = 0; vif.{p}bready = 1;
       timeout = 0;
-      while (!vif.s_axi_bvalid && timeout < 40) begin @(posedge vif.{tb_clk}); timeout++; end
+      while (!vif.{p}bvalid && timeout < 40) begin @(posedge vif.{tb_clk}); timeout++; end
       @(posedge vif.{tb_clk});
-      vif.s_axi_bready = 0;
-      vif.s_axi_araddr = {{sel, 2'b00}}; vif.s_axi_arprot = '0; vif.s_axi_arvalid = 1;
+      vif.{p}bready = 0;
+      vif.{p}araddr = {{sel, 2'b00}}; {arprot_init}vif.{p}arvalid = 1;
       timeout = 0;
       @(posedge vif.{tb_clk});
-      while (!vif.s_axi_arready && timeout < 40) begin @(posedge vif.{tb_clk}); timeout++; end
+      while (!vif.{p}arready && timeout < 40) begin @(posedge vif.{tb_clk}); timeout++; end
       @(posedge vif.{tb_clk});
-      vif.s_axi_arvalid = 0; vif.s_axi_rready = 1;
+      vif.{p}arvalid = 0; vif.{p}rready = 1;
       timeout = 0;
-      while (!vif.s_axi_rvalid && timeout < 40) begin @(posedge vif.{tb_clk}); timeout++; end
+      while (!vif.{p}rvalid && timeout < 40) begin @(posedge vif.{tb_clk}); timeout++; end
       @(posedge vif.{tb_clk});
-      vif.s_axi_rready = 0;
+      vif.{p}rready = 0;
       seq_item_port.item_done();
     end
   endtask"""

@@ -317,3 +317,26 @@ def test_uvm_axi_has_handshake_driver():
     assert "4'hF" in sv or "wstrb" in sv.lower()
     ok, issues = lint_uvm_tb(sv, port_specs=mods[0]["ports"])
     assert ok, issues
+
+
+def test_uvm_axi_unprefixed_ports_use_bare_signals():
+    rtl = """
+    module axi4_lite_reg(
+      input logic clk, input logic rst_n,
+      input logic [3:0] awaddr, input logic awvalid, output logic awready,
+      input logic [31:0] wdata, input logic [3:0] wstrb, input logic wvalid, output logic wready,
+      output logic [1:0] bresp, output logic bvalid, input logic bready,
+      input logic [3:0] araddr, input logic arvalid, output logic arready,
+      output logic [31:0] rdata, output logic [1:0] rresp, output logic rvalid, input logic rready
+    ); endmodule
+    """
+    mods = extract_modules(rtl)
+    sv = render_uvm_smoke_tb(mods[0], cycles=8)
+    assert "model_reg" in sv
+    assert "t.awvalid" in sv
+    assert "vif.awvalid" in sv
+    assert "s_axi_" not in sv
+    assert "awprot" not in sv
+    assert "arprot" not in sv
+    ok, issues = lint_uvm_tb(sv, port_specs=mods[0]["ports"])
+    assert ok, issues
