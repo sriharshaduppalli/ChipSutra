@@ -1,0 +1,27 @@
+## DDR4 / DDR5 Memory Controller & DFI Verification
+
+Architecture:
+- Channels: Command/Address (`CA`), Data (`DQ`), Data Strobe (`DQS`), Data Mask / DBI (`DM`/`DBI`), Chip Select (`CS_n`), Alert (`ALERT_n`).
+- DDR5 differences vs DDR4: dual 32-bit sub-channels per DIMM, on-die ECC (OD-ECC), same-bank refresh (`REFsb`), decision feedback equalization (`DFE`), and higher bank-group count (up to 32 banks).
+- Core timing parameters to assert:
+  - `tRCD` (ACT to READ/WRITE), `tRP` (PRE to ACT), `tRAS` (ACT to PRE), `tRC` (`tRAS + tRP`), `tCAS`/`CL` (READ to first data beat), `tWR` (write recovery), `tRTP` (read to precharge), `tRRD_S`/`tRRD_L` (ACT-to-ACT different/same bank group), `tFAW` (four-activate window), `tRFC`/`tREFI` (refresh latency and interval).
+- DFI interface (Controller <-> PHY): `dfi_init_start`/`dfi_init_complete`, `dfi_wrdata_en`, `dfi_rddata_en`/`dfi_rddata_valid`, `dfi_freq_change` handshake, and `dfi_lp_*` low-power entry/exit.
+- Essential SVA checks:
+  - No READ/WRITE command to a closed bank; no ACT to an already-open bank without PRE.
+  - `tFAW` window: at most 4 ACT commands within `tFAW` cycles.
+  - Refresh starvation guard: `tREFI` deadline respected even under continuous streaming traffic.
+  - Data integrity: address/byte-mask/ECC single-bit correction and double-bit detection (`SECDED`) scoreboard.
+
+## LPDDR5 / LPDDR5X Low-Power DRAM
+
+Key features & DV focus:
+- Split clock architecture: `CK` (command) vs `WCK` (high-speed data clock, 2:1 or 4:1 ratio).
+- `WCK2CK` sync/leveling commands, Link ECC, DVFSC (dynamic voltage/frequency scaling), and deep sleep / partial-array self-refresh (`PASR`).
+- DV checks: `WCK` start/stop timing margins, frequency set-point (`FSP`) switch sequences without corrupting retained banks, and self-refresh entry/exit data retention.
+
+## HBM3 (High Bandwidth Memory)
+
+Key features & DV focus:
+- Stacked DRAM dies connected via silicon interposer with wide 1024-bit interface divided into independent channels and pseudo-channels (`PC0`/`PC1`).
+- Per-row hammer mitigation (`RFM`), on-die ECC + channel ECC, temperature-compensated refresh, and built-in lane repair (`AWORD`/`DWORD` redundancy).
+- DV checks: pseudo-channel independence (no cross-PC ordering assumptions), bank-group interleaving throughput, lane-remapping BIST, thermal throttle / refresh rate transitions, and interposer power-gating sequences.
