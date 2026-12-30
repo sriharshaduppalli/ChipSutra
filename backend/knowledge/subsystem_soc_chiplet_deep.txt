@@ -1,0 +1,37 @@
+## Multi-IP Subsystem Integration Architecture
+
+Typical subsystem topology:
+- Initiators: CPU core / DMA engine / debug master connected to an AXI/AHB/TileLink crossbar fabric.
+- Targets: SRAM bank, CSR/regfile APB bridge, serial peripherals (SPI/I2C/UART/Timer/GPIO), interrupt controller (`PLIC`/`CLIC`).
+- Key subsystem integration contracts:
+  - Address map completeness: zero overlapping decode regions; unmapped accesses deterministically return `SLVERR`/`DECERR` and never hang the bus.
+  - Reset sequencing: fabric/interconnect holds peripherals in reset or gates requests until clocks lock; assert async, deassert sync per clock domain.
+  - Clock gating & CDC: every crossing between peripheral/bus/reference clocks uses a 2-FF synchronizer (single-bit control), handshake/pulse toggle (events), or Gray-coded async FIFO (multi-bit data).
+  - DMA & IRQ coherence: DMA write completion must be visible in SRAM before raising IRQ to CPU; write-back status bits clear cleanly on W1C CSR writes.
+  - Subsystem DV checklist: end-to-end address sweep, concurrent DMA + CPU contention, IRQ storm/masking, unmapped access error response, and clock-ratio stress.
+
+## SoC-Level Verification, DFT & Power Management (UPF)
+
+SoC architecture & sign-off concerns:
+- Boot flow: Boot ROM -> fuse/strap sampling -> PLL lock -> clock mux switch -> SRAM load -> JTAG/debug lock checks.
+- DFT: Scan chain stitch/shift/capture, ATPG coverage, LBIST, MBIST (march algorithms on SRAMs + repair fuse loading), boundary scan (`IEEE 1149.1` JTAG TAP: `TEST_LOGIC_RESET`, `RUN_TEST_IDLE`, `SHIFT_DR`, `UPDATE_DR`).
+- Power domains (`UPF` / `IEEE 1801`): always-on (`AON`), switchable domains, isolation cells (`ISO` clamp to 0/1/latch before power-off), level shifters (`LS` between voltage islands), state-retention flops (`RET` save/restore sequence).
+- Critical power sequence SVA:
+  1. Quiesce bus traffic and flush pending transactions.
+  2. Assert isolation (`iso_en`) BEFORE cutting domain power (`pwr_off`).
+  3. Restore power (`pwr_on`), wait for rail good, restore retention state (`restore`), THEN deassert isolation.
+  4. Reset or re-sync interfaces before resuming traffic.
+- SoC DV gates: GLS (gate-level sim with SDF timing), X-propagation checks on power-up/isolation, CDC/RDC structural sign-off, and coverage closure across boot/security/power modes.
+
+## Chiplet & Die-to-Die (UCIe / BoW / FDI / RDI) System Verification
+
+Architecture:
+- Standard chiplet stack: Protocol Layer (`PCIe`/`CXL`/`AXI`/`CHI`) <-> `FDI` (Flit-Aware Die-to-Die Interface) <-> Adapter (CRC, retry, arbitration, sideband) <-> `RDI` (Raw Die-to-Die Interface) <-> Physical Layer (parallel bumps, forwarded clock, redundant repair lanes).
+- `BoW` (Bunch of Wires): modular parallel D2D link using simple forwarded clock + data slices with low latency and scalable bandwidth.
+- `UCIe`: standardized packaging (`UCIe-S` standard organic, `UCIe-A` advanced silicon interposer/bridge), sideband register/mailbox channel, lane training, CRC-based retry, and dynamic lane repair/degradation.
+- Key Chiplet / D2D DV & System checks:
+  - End-to-end credit conservation across both dies (no deadlock between request, response, and snoop virtual channels).
+  - CRC error injection + retry replay: packets must arrive intact, in order, with zero duplication or silent drop.
+  - Lane repair / sparing: verify single-lane and multi-lane fault injection maps traffic cleanly onto redundant lanes during link training.
+  - Multi-die reset & bring-up: independent die power-on skew, sideband discovery handshake, clock-forwarding lock, and graceful degradation on thermal/power events.
+  - Cross-die latency & bandwidth scoreboard under asymmetric die clocks (`+/- ppm` drift).
