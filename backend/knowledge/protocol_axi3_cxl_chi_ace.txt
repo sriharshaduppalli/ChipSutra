@@ -1,0 +1,56 @@
+## AXI3 Protocol Rules (Distinct from AXI4)
+
+Key architectural differences from AXI4:
+- Burst length: `AWLEN` and `ARLEN` are 4-bit (1 to 16 beats), not 8-bit (1 to 256 beats).
+- Write data ID: AXI3 includes `WID` on the W channel for write interleaving (removed in AXI4).
+- Locked transactions: AXI3 supports `AWLOCK`/`ARLOCK` 2-bit encoding (`00` normal, `01` exclusive, `10` locked); AXI4 removed locked transfers and narrowed lock to 1-bit.
+- Write interleaving check: each accepted W beat must match an active outstanding `AWID` (`wid == active_awid`), and `WLAST` completes only that ID's oldest write burst.
+- Verification assertions:
+  ```systemverilog
+  property p_axi3_wid_valid;
+    @(posedge aclk) disable iff (!aresetn)
+      wvalid && !wready |=> wvalid && $stable({wid, wdata, wstrb, wlast});
+  endproperty
+  property p_axi3_len_range;
+    @(posedge aclk) disable iff (!aresetn)
+      awvalid |-> (awlen <= 4'hF);
+  endproperty
+  ```
+- Common DV traps: assuming 8-bit `AWLEN`, dropping `WID` during scoreboard matching, failing to handle interleaved W beats for different `AWID`s, and returning `BID` out of order for same-ID writes.
+
+## ACE Coherent Interconnect (AXI Coherency Extensions)
+
+Channels added on top of AXI4:
+- Snoop Address (`AC`), Snoop Response (`CR`), Snoop Data (`CD`), plus `RACK`/`WACK` completion acknowledgments.
+- Coherency states: Invalid (I), SharedClean (SC), SharedDirty (SD), UniqueClean (UC), UniqueDirty (UD) — MOESI-based.
+- Transaction groups: `Shareable` reads (`ReadShared`, `ReadUnique`, `ReadOnce`, `CleanUnique`), write-backs (`WriteBack`, `WriteClean`, `Evict`), and barrier transactions (`AWSBAR`/`ARSBAR` — `DMB`/`DSB`).
+- Verification checks:
+  - No deadlock between snoop (`AC`) and response (`R`/`B`) channels (snoop progress must never depend on `RACK`/`WACK` blocking).
+  - Dirty line ownership conservation: at most one master holds `UD` or `SD` for a cache line address at any cycle.
+  - `CRRESP` legality: `PassDirty`/`IsShared`/`DataTransfer` flags must match cache state transition.
+  - Cover all snoop hits, misses, simultaneous write-back + snoop races, and barrier draining.
+
+## CHI (Coherent Hub Interface)
+
+Architecture:
+- Layered flit/packet protocol connecting Request Nodes (`RN-F`/`RN-I`), Home Nodes (`HN-F`/`HN-I`), and Subordinate Nodes (`SN-F`/`SN-I`).
+- Link channels: `REQ`, `RSP`, `SNP`, `DAT` with independent **credit-based flow control** (`LCRDV`).
+- Retry protocol: target may reply `RetryAck` + issue `PCrdGrant` when internal buffers are full; RN must preserve `TxnID`, `SrcID`, and `TgtID` and re-issue with `AllowRetry=0`.
+- Key DV checks:
+  - Link-layer credit conservation: credits issued never exceed buffer depth; no flit sent without available credit.
+  - Ordering: preserve `RequestOrder` and `Comp`/`DBIDResp` handshake pairing (`CompDBIDResp` vs separate `Comp` + `DBIDResp`).
+  - Hazard detection: overlapping requests to the same cache line from multiple RNs must serialize cleanly at the HN point of coherency (`PoC`).
+  - Snoop filter consistency and `CompAck` completion before releasing `DBID` / `TxnID`.
+
+## CXL (Compute Express Link: CXL.io / CXL.cache / CXL.mem)
+
+Three multiplexed protocols over PCIe physical/electrical layers:
+- `CXL.io`: PCIe-compatible discovery, enumeration, configuration, DMA, and error reporting.
+- `CXL.cache`: Device-to-host coherent caching (`D2H Req/Resp/Data`, `H2D Req/Resp/Data`) for Type 1/Type 2 accelerators.
+- `CXL.mem`: Host-to-device memory semantics (`M2S Req/RwD`, `S2M NDR/DRS`) for Type 2/Type 3 memory expanders.
+- Flit modes: 68B flit (CXL 1.1/2.0) and 256B flit (CXL 3.0+) with CRC + Link-layer retry.
+- Key DV checks:
+  - Protocol mux/arbiter fairness and no head-of-line blocking between `CXL.io`, `CXL.cache`, and `CXL.mem`.
+  - Credit conservation per virtual channel and retry-buffer replay ordering on injected CRC errors.
+  - Device type legality (Type 3 devices must not emit `CXL.cache` requests).
+  - Hot-reset, surprise link-down, and poison/metadata propagation end-to-end.

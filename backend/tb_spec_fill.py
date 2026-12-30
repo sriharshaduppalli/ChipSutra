@@ -396,6 +396,36 @@ def detect_spec_invariants(module: Dict[str, Any], requirements: List[dict]) -> 
             entry["valid_signal"] = valid_out
         invariants.append(entry)
 
+    # 3) AXI / AXI-Stream / AXI-Lite protocol invariants (only on real declared ports)
+    in_names_lc = {p["name"].lower(): p["name"] for p in ports if (p.get("direction") or "").lower() == "input"}
+    for v_key, r_key, d_key, label in (
+        ("bvalid", "bready", "bresp", "axi_b_handshake"),
+        ("rvalid", "rready", "rdata", "axi_r_handshake"),
+        ("m_tvalid", "m_tready", "m_tdata", "axis_m_handshake"),
+    ):
+        v_sig = out_names_lc.get(v_key)
+        r_sig = in_names_lc.get(r_key)
+        d_sig = out_names_lc.get(d_key)
+        if v_sig and r_sig:
+            expr = f"({v_sig} && !{r_sig}) |=> ({v_sig} && $stable({d_sig}))" if d_sig else f"({v_sig} && !{r_sig}) |=> {v_sig}"
+            sigs = [s for s in (v_sig, r_sig, d_sig) if s]
+            invariants.append({"kind": label, "signals": sigs, "expr": expr})
+    for resp_key in ("bresp", "rresp"):
+        resp_sig = out_names_lc.get(resp_key)
+        if resp_sig:
+            invariants.append({
+                "kind": f"axi_{resp_key}_legal",
+                "signals": [resp_sig],
+                "expr": f"{resp_sig} inside {{2'b00, 2'b10}}",
+            })
+    rlast_sig = out_names_lc.get("rlast")
+    if rlast_sig and out_names_lc.get("rvalid") and in_names_lc.get("rready"):
+        invariants.append({
+            "kind": "axi_rlast_handshake",
+            "signals": [rlast_sig, out_names_lc["rvalid"], in_names_lc["rready"]],
+            "expr": f"{rlast_sig} |-> {out_names_lc['rvalid']}",
+        })
+
     return invariants
 
 
