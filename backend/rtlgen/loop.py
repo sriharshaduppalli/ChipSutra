@@ -108,21 +108,22 @@ _REG_DECL_TYPE_AFTER_RE = re.compile(r"^\s*(?:\[[^\]]+\]\s+)?[A-Za-z_]")
 _REG_IO_BEFORE_RE = re.compile(r"\b(?:input|output|inout)\s+$")
 
 
-_TB_CLK_GEN_RE = re.compile(
-    r"^[ \t]*always[ \t]+#[ \t]*\d+(?:\.\d+)?[ \t]*(?:ns|ps|us|ms|s)?[ \t]+(\w+)[ \t]*=[ \t]*~\1[ \t]*;[ \t]*\r?\n?",
-    re.MULTILINE,
+_TB_CLK_GEN_LINE_RE = re.compile(
+    r"^always #\s?\d+(?:\.\d+)?\s?(?:ns|ps|us|ms|s)? (\w+) = ~\1;$"
 )
 
 
 def auto_strip_tb_clock_gen(rtl: str) -> Tuple[str, list]:
     """Strip non-synthesizable testbench clock generators like `always #5 clk = ~clk;`."""
     removed: list = []
-
-    def _repl(m: re.Match[str]) -> str:
-        removed.append(m.group(0).strip())
-        return ""
-
-    return _TB_CLK_GEN_RE.sub(_repl, rtl), removed
+    kept: list = []
+    for line in rtl.splitlines(keepends=True):
+        norm = " ".join(line.split())
+        if _TB_CLK_GEN_LINE_RE.match(norm):
+            removed.append(norm)
+            continue
+        kept.append(line)
+    return "".join(kept), removed
 
 
 def auto_fix_illegal_binary_literals(rtl: str) -> Tuple[str, list]:
