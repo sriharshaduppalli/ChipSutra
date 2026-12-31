@@ -229,3 +229,59 @@ Requirements:
     assert "custom_spi_fsm_fsm" in res.leaf_rtl
     assert any(r.get("status") == "llm_ok" for r in res.sub_block_results)
 
+
+def test_agent_goal_blocks_verified_oss_when_kill_rate_below_bar():
+    from agent_orchestrator import AgentGoal
+
+    async def tb_fn(spec_text, spec, inv):
+        return "module sat_add_8_tb; endmodule"
+
+    async def sim_fn(rtl, tb_sv, top):
+        return {"ok": True, "sim_pass": True}
+
+    async def mut_fn(rtl, tb_sv, top):
+        return {"killed": 1, "total": 4, "kill_rate": 0.25}
+
+    res = asyncio.run(
+        run_agentic_pipeline(
+            SAT_ADD_SPEC,
+            goal=AgentGoal(target_verdict="verified_oss", min_mutation_kill_rate=0.60, require_formal_pass=True),
+            rtl_check_fn=_ok_check,
+            spec2tb_fn=tb_fn,
+            sim_fn=sim_fn,
+            mutate_fn=mut_fn,
+        )
+    )
+    assert res.goal_met is False
+    assert res.verdict == "sim_pass_unproven"
+    assert "mutation_kill_rate:0.25<0.60" in res.goal_gaps
+    assert "formal_not_passed" in res.goal_gaps
+
+
+def test_agent_goal_met_when_all_bars_pass():
+    from agent_orchestrator import AgentGoal
+
+    async def tb_fn(spec_text, spec, inv):
+        return "module sat_add_8_tb; endmodule"
+
+    async def sim_fn(rtl, tb_sv, top):
+        return {"ok": True, "sim_pass": True}
+
+    async def mut_fn(rtl, tb_sv, top):
+        return {"killed": 4, "total": 5, "kill_rate": 0.80}
+
+    res = asyncio.run(
+        run_agentic_pipeline(
+            SAT_ADD_SPEC,
+            goal=AgentGoal(target_verdict="verified_oss", min_mutation_kill_rate=0.60),
+            rtl_check_fn=_ok_check,
+            spec2tb_fn=tb_fn,
+            sim_fn=sim_fn,
+            mutate_fn=mut_fn,
+        )
+    )
+    assert res.goal_met is True
+    assert res.goal_gaps == []
+    assert res.verdict == "verified_oss"
+
+

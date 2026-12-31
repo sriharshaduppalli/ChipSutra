@@ -56,6 +56,28 @@ class AgentBudget:
 
 
 @dataclass
+class AgentGoal:
+    target_verdict: str = "verified_oss"  # "draft" | "sim_pass" | "verified_oss"
+    require_lint_clean: bool = True
+    require_sim_pass: bool = True
+    min_mutation_kill_rate: float = 0.0
+    require_formal_pass: bool = False
+    require_vplan_closed: bool = False
+    methodology: str = "pure_sv"  # "pure_sv" | "uvm"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "target_verdict": self.target_verdict,
+            "require_lint_clean": self.require_lint_clean,
+            "require_sim_pass": self.require_sim_pass,
+            "min_mutation_kill_rate": self.min_mutation_kill_rate,
+            "require_formal_pass": self.require_formal_pass,
+            "require_vplan_closed": self.require_vplan_closed,
+            "methodology": self.methodology,
+        }
+
+
+@dataclass
 class AgentResult:
     verdict: str
     is_tool_of_record: bool = False
@@ -86,12 +108,18 @@ class AgentResult:
     timings_ms: Dict[str, float] = field(default_factory=dict)
     events: List[Dict[str, Any]] = field(default_factory=list)
     stopped_reason: Optional[str] = None
+    goal: Dict[str, Any] = field(default_factory=dict)
+    goal_met: bool = False
+    goal_gaps: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "verdict": self.verdict,
             "is_tool_of_record": self.is_tool_of_record,
             "oracle_isolated": self.oracle_isolated,
+            "goal": self.goal,
+            "goal_met": self.goal_met,
+            "goal_gaps": self.goal_gaps,
             "rtl_engine": self.rtl_engine,
             "rtl_template": self.rtl_template,
             "rtl_summary": self.rtl_summary,
@@ -197,6 +225,31 @@ def _over_budget(t0: float, steps: int, budget: AgentBudget) -> Optional[str]:
     return None
 
 
+def evaluate_goal(res: AgentResult, goal: AgentGoal) -> Tuple[bool, List[str]]:
+    """Evaluate an explicit `AgentGoal` against tool-verified `AgentResult` evidence."""
+    gaps: List[str] = []
+    if goal.require_lint_clean:
+        lbl = str(res.rtl_summary.get("label") or "")
+        if lbl not in ("draft", "lint_clean"):
+            gaps.append(f"lint_not_clean:{lbl or 'missing'}")
+    if goal.require_sim_pass and goal.target_verdict != "draft":
+        if res.sim.get("sim_pass") is not True:
+            gaps.append("sim_not_passed")
+    if goal.min_mutation_kill_rate > 0 and goal.target_verdict == "verified_oss":
+        kr = float((res.mutation or {}).get("kill_rate") or 0.0)
+        if kr < goal.min_mutation_kill_rate:
+            gaps.append(f"mutation_kill_rate:{kr:.2f}<{goal.min_mutation_kill_rate:.2f}")
+    if goal.require_formal_pass and goal.target_verdict != "draft":
+        if (res.formal or {}).get("ok") is not True:
+            gaps.append("formal_not_passed")
+    if goal.require_vplan_closed and goal.target_verdict != "draft":
+        items = (res.vplan or {}).get("items") or []
+        open_items = [it for it in items if str(it.get("status") or "").lower() not in ("pass", "covered", "verified")]
+        if items and open_items:
+            gaps.append(f"vplan_open:{len(open_items)}/{len(items)}")
+    return (len(gaps) == 0), gaps
+
+
 def _compute_verdict(res: AgentResult) -> str:
     """Honest, tool-earned verdict — never upgraded by an LLM."""
     rtl_ok = res.rtl_summary.get("label") == "draft"
@@ -219,6 +272,7 @@ async def run_agentic_pipeline(
     spec_text: str,
     *,
     budget: Optional[AgentBudget] = None,
+    goal: Optional[AgentGoal] = None,
     contract: Optional[Contract] = None,
     rtl_llm_fn: Optional[Spec2RtlFn] = None,
     escalate_llm_fn: Optional[Spec2RtlFn] = None,
@@ -232,7 +286,8 @@ async def run_agentic_pipeline(
 ) -> AgentResult:
     """Execute the chained, bounded, tool-verified ChipSutra agentic flow."""
     cfg = budget or AgentBudget()
-    res = AgentResult(verdict="unproven")
+    active_goal = goal or AgentGoal()
+    res = AgentResult(verdict="unproven", goal=active_goal.to_dict())
     t0 = time.perf_counter()
     check_fn = rtl_check_fn or _default_check
 
@@ -519,6 +574,9 @@ async def run_agentic_pipeline(
 
     res.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 2)
     res.verdict = _compute_verdict(res)
+    res.goal_met, res.goal_gaps = evaluate_goal(res, active_goal)
+    if res.verdict == "verified_oss" and not res.goal_met and active_goal.min_mutation_kill_rate > 0:
+        res.verdict = "sim_pass_unproven"
     _pre_manifest = build_execution_manifest(res.to_dict())
     res.vplan = update_vplan_status(
         res.vplan,
@@ -528,7 +586,13 @@ async def run_agentic_pipeline(
         quality_tier=str(_pre_manifest.get("quality_tier") or "Q0"),
     )
     res.manifest = build_execution_manifest(res.to_dict())
-    await emit("verdict", "ok", f"Verdict={res.verdict} (tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})")
+    await emit(
+        "verdict",
+        "ok",
+        f"Verdict={res.verdict} (goal_met={res.goal_met}, tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})",
+        goal_met=res.goal_met,
+        goal_gaps=res.goal_gaps,
+    )
     return res
 
 

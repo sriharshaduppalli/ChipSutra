@@ -9029,13 +9029,16 @@ class AgentRunIn(BaseModel):
     max_repair_rounds: int = Field(2, ge=0, le=3)
     max_debug_rounds: int = Field(2, ge=1, le=3)
     enable_llm_subblocks: bool = Field(True)
+    target_verdict: str = Field("verified_oss")
+    min_mutation_kill_rate: float = Field(0.60, ge=0.0, le=1.0)
+    require_formal_pass: bool = Field(False)
     max_wall_s: float = Field(300.0, ge=5.0, le=600.0)
 
 
 @api.post("/agent/run")
 async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
     """Stream the bounded, tool-verified end-to-end Agentic AI pipeline over SSE."""
-    from agent_orchestrator import AgentBudget, run_agentic_pipeline
+    from agent_orchestrator import AgentBudget, AgentGoal, run_agentic_pipeline
 
     if inp.project_id:
         _agent_proj = await require_project(inp.project_id, user["id"], "viewer")
@@ -9050,6 +9053,11 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         max_debug_rounds=inp.max_debug_rounds,
         enable_llm_subblocks=inp.enable_llm_subblocks,
         max_wall_s=inp.max_wall_s,
+    )
+    goal = AgentGoal(
+        target_verdict=inp.target_verdict if inp.target_verdict in ("draft", "sim_pass", "verified_oss") else "verified_oss",
+        min_mutation_kill_rate=inp.min_mutation_kill_rate,
+        require_formal_pass=inp.require_formal_pass,
     )
 
     def _build_spec2rtl_prompt(prompt_or_spec: str, spec_contract) -> str:
@@ -9139,6 +9147,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                     res = await run_agentic_pipeline(
                         inp.spec_text,
                         budget=budget,
+                        goal=goal,
                         rtl_llm_fn=_rtl_llm_fn if inp.use_llm else None,
                         escalate_llm_fn=_escalate_llm_fn if (inp.use_llm and _tier2_model) else None,
                         on_event=_on_event,
