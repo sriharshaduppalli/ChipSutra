@@ -938,11 +938,12 @@ class DataflowGraph:
                 q1, q2, q3 = f"{n.id}_q1", f"{n.id}_q2", f"{n.id}_q3"
                 lines.append(f"  logic {tog}, {q1}, {q2}, {q3};")
                 lines.append(f"  always_ff @(posedge {src_clk}) begin")
+                d_sig = d_edge.src if d_edge else "1'b0"
                 if src_rst:
                     lines.append(f"    if (!{src_rst}) {tog} <= 1'b0;")
-                    lines.append(f"    else if ({d_edge.src if d_edge else '1\'b0'}) {tog} <= ~{tog};")
+                    lines.append(f"    else if ({d_sig}) {tog} <= ~{tog};")
                 else:
-                    lines.append(f"    if ({d_edge.src if d_edge else '1\'b0'}) {tog} <= ~{tog};")
+                    lines.append(f"    if ({d_sig}) {tog} <= ~{tog};")
                 lines.append("  end")
                 lines.append(f"  always_ff @(posedge {clk}) begin")
                 if rst:
@@ -965,17 +966,20 @@ class DataflowGraph:
                 d_edge = inc.get("wr_data", inc.get("in", [None]))[0]
                 wr_en_e = inc.get("wr_en", [None])[0]
                 rd_en_e = inc.get("rd_en", [None])[0]
+                wr_en_s = wr_en_e.src if wr_en_e else "1'b1"
+                rd_en_s = rd_en_e.src if rd_en_e else "1'b1"
+                d_s = d_edge.src if d_edge else f"{n.width}'d0"
                 lines.extend([
-                    f"  /* verilator lint_off PINCONNECTEMPTY */",
+                    "  /* verilator lint_off PINCONNECTEMPTY */",
                     f"  {lmod} u_{n.id} (",
                     f"    .wr_clk({wr_clk}), .wr_rst_n({wr_rst}),",
-                    f"    .wr_en({wr_en_e.src if wr_en_e else '1\'b1'}), .wr_data({d_edge.src if d_edge else f'{n.width}\'d0'}),",
+                    f"    .wr_en({wr_en_s}), .wr_data({d_s}),",
                     "    .full(),",
                     f"    .rd_clk({rd_clk}), .rd_rst_n({rd_rst}),",
-                    f"    .rd_en({rd_en_e.src if rd_en_e else '1\'b1'}), .rd_data({n.id}),",
+                    f"    .rd_en({rd_en_s}), .rd_data({n.id}),",
                     "    .empty()",
                     "  );",
-                    f"  /* verilator lint_on PINCONNECTEMPTY */",
+                    "  /* verilator lint_on PINCONNECTEMPTY */",
                 ])
             elif n.kind == "fifo_sync" and (inc or self.outgoing(n.id)):
                 clk = n.clock or "clk"
@@ -983,12 +987,15 @@ class DataflowGraph:
                 wr_en_e = inc.get("wr_en", [None])[0]
                 rd_en_e = inc.get("rd_en", [None])[0]
                 d_edge = inc.get("wr_data", inc.get("in", [None]))[0]
+                wr_en_s = wr_en_e.src if wr_en_e else "1'b1"
+                rd_en_s = rd_en_e.src if rd_en_e else "1'b1"
+                d_s = d_edge.src if d_edge else f"{n.width}'d0"
                 lines.extend([
                     "  /* verilator lint_off PINCONNECTEMPTY */",
                     f"  {lmod} u_{n.id} (",
                     f"    .clk({clk}), .rst_n({rst}),",
-                    f"    .wr_en({wr_en_e.src if wr_en_e else '1\'b1'}), .wr_data({d_edge.src if d_edge else f'{n.width}\'d0'}),",
-                    f"    .rd_en({rd_en_e.src if rd_en_e else '1\'b1'}), .rd_data({n.id}),",
+                    f"    .wr_en({wr_en_s}), .wr_data({d_s}),",
+                    f"    .rd_en({rd_en_s}), .rd_data({n.id}),",
                     "    .full(), .empty()",
                     "  );",
                     "  /* verilator lint_on PINCONNECTEMPTY */",
@@ -999,12 +1006,15 @@ class DataflowGraph:
                 sv_e = inc.get("s_tvalid", [None])[0]
                 mr_e = inc.get("m_tready", [None])[0]
                 d_edge = inc.get("s_tdata", inc.get("in", [None]))[0]
+                sv_s = sv_e.src if sv_e else "1'b1"
+                mr_s = mr_e.src if mr_e else "1'b1"
+                d_s = d_edge.src if d_edge else f"{n.width}'d0"
                 lines.extend([
                     "  /* verilator lint_off PINCONNECTEMPTY */",
                     f"  {lmod} u_{n.id} (",
                     f"    .clk({clk}), .rst_n({rst}),",
-                    f"    .s_tvalid({sv_e.src if sv_e else '1\'b1'}), .s_tready(), .s_tdata({d_edge.src if d_edge else f'{n.width}\'d0'}),",
-                    f"    .m_tvalid(), .m_tready({mr_e.src if mr_e else '1\'b1'}), .m_tdata({n.id})",
+                    f"    .s_tvalid({sv_s}), .s_tready(), .s_tdata({d_s}),",
+                    f"    .m_tvalid(), .m_tready({mr_s}), .m_tdata({n.id})",
                     "  );",
                     "  /* verilator lint_on PINCONNECTEMPTY */",
                 ])
@@ -1015,12 +1025,16 @@ class DataflowGraph:
                 en_e = inc.get("shift_en", inc.get("en", [None]))[0]
                 si_e = inc.get("ser_in", [None])[0]
                 pi_e = inc.get("par_in", inc.get("in", [None]))[0]
+                ld_s = ld_e.src if ld_e else "1'b0"
+                en_s = en_e.src if en_e else "1'b1"
+                si_s = si_e.src if si_e else "1'b0"
+                pi_s = pi_e.src if pi_e else f"{n.width}'d0"
                 lines.extend([
                     "  /* verilator lint_off PINCONNECTEMPTY */",
                     f"  {lmod} u_{n.id} (",
                     f"    .clk({clk}), .rst_n({rst}),",
-                    f"    .load({ld_e.src if ld_e else '1\'b0'}), .shift_en({en_e.src if en_e else '1\'b1'}),",
-                    f"    .ser_in({si_e.src if si_e else '1\'b0'}), .par_in({pi_e.src if pi_e else f'{n.width}\'d0'}),",
+                    f"    .load({ld_s}), .shift_en({en_s}),",
+                    f"    .ser_in({si_s}), .par_in({pi_s}),",
                     f"    .q({n.id}), .ser_out()",
                     "  );",
                     "  /* verilator lint_on PINCONNECTEMPTY */",
@@ -1029,17 +1043,20 @@ class DataflowGraph:
                 clk = n.clock or "clk"
                 rst = n.reset or "rst_n"
                 en_e = inc.get("en", inc.get("in", [None]))[0]
-                lines.append(f"  {lmod} u_{n.id} (.clk({clk}), .rst_n({rst}), .en({en_e.src if en_e else '1\'b1'}), .q({n.id}));")
+                en_s = en_e.src if en_e else "1'b1"
+                lines.append(f"  {lmod} u_{n.id} (.clk({clk}), .rst_n({rst}), .en({en_s}), .q({n.id}));")
             elif n.kind == "fsm" and (inc or self.outgoing(n.id)):
                 clk = n.clock or "clk"
                 rst = n.reset or "rst_n"
                 se_e = inc.get("step_en", inc.get("en", [None]))[0]
                 ab_e = inc.get("alt_branch", [None])[0]
+                se_s = se_e.src if se_e else "1'b1"
+                ab_s = ab_e.src if ab_e else "1'b0"
                 lines.extend([
                     "  /* verilator lint_off PINCONNECTEMPTY */",
                     f"  {lmod} u_{n.id} (",
                     f"    .clk({clk}), .rst_n({rst}),",
-                    f"    .step_en({se_e.src if se_e else '1\'b1'}), .alt_branch({ab_e.src if ab_e else '1\'b0'}),",
+                    f"    .step_en({se_s}), .alt_branch({ab_s}),",
                     f"    .state_out({n.id}), .at_init()",
                     "  );",
                     "  /* verilator lint_on PINCONNECTEMPTY */",
