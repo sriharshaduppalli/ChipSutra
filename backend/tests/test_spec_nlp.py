@@ -82,6 +82,8 @@ def test_soc_address_map_has_no_overlaps_and_detects_bad_overlap():
 def test_sub_block_slice_prioritizes_matching_sections():
     raw = (MAS_DIR / "02_ip_apb_spi_master_8.md").read_text(encoding="utf-8")
     doc = parse_spec_doc(raw)
+    full_rtl, _ = slice_spec_for_stage(doc, "rtl", include_ascii=False)
     txt, _ids = slice_spec_for_stage(doc, "rtl", sub_block="spi_shift_core", include_ascii=False)
     assert "spi_shift_core" in txt
     assert "ST_IDLE" in txt
+    assert len(txt) < len(full_rtl)

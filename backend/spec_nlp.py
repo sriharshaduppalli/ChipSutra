@@ -347,11 +347,21 @@ def slice_spec_for_stage(
     sub_pat = re.compile(re.escape(sub_block), re.I) if sub_block else None
 
     picked: List[SpecSection] = []
-    for sec in doc.sections:
-        if sub_pat is not None and sub_pat.search(sec.raw_text):
-            picked.append(sec)
-        elif sec.kind in wanted:
-            picked.append(sec)
+    if sub_pat is not None:
+        include_until_level: Optional[int] = None
+        for sec in doc.sections:
+            if include_until_level is not None and sec.level > include_until_level:
+                picked.append(sec)
+                continue
+            include_until_level = None
+            if sub_pat.search(sec.raw_text):
+                picked.append(sec)
+                if sub_pat.search(sec.title):
+                    include_until_level = sec.level
+        if not picked:
+            picked = [sec for sec in doc.sections if sec.kind in wanted]
+    else:
+        picked = [sec for sec in doc.sections if sec.kind in wanted]
     if not picked:
         picked = list(doc.sections)
 
