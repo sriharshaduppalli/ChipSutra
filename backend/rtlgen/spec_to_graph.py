@@ -357,6 +357,12 @@ def build_graph_from_spec(
         claimed_kinds.append("mdio_master")
         det_leaves.append(nm)
 
+    if any(k in low for k in ("rgmii v2.0 ddr", "rgmii_ddr_shim", "oddr / iddr", "oddr/iddr")):
+        nm = f"{base}_rgmii_ddr_shim"
+        g.add_node(nm, "rgmii_ddr_shim", width=8, clock=primary_clk, reset=primary_rst)
+        claimed_kinds.append("rgmii_ddr_shim")
+        det_leaves.append(nm)
+
     # 3. Auto-bind CSR sideband <-> FSM / IRQ
     bindings = auto_bind_csr_and_irq(g)
 
