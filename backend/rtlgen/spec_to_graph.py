@@ -327,6 +327,36 @@ def build_graph_from_spec(
         claimed_kinds.append("lfsr")
         det_leaves.append(nm)
 
+    if any(k in low for k in ("crc-32", "crc32", "0x04c11db7", "0xedb88320")):
+        nm = f"{base}_crc32"
+        g.add_node(nm, "crc32_eth", width=32, clock=primary_clk, reset=primary_rst)
+        claimed_kinds.append("crc32_eth")
+        det_leaves.append(nm)
+
+    if any(k in low for k in ("32-to-8", "32b -> 8b", "32b->8b", "tx gearbox")):
+        nm = f"{base}_tx_gearbox"
+        g.add_node(nm, "gearbox_down", width=8, in_width=32, out_width=8, clock=primary_clk, reset=primary_rst)
+        claimed_kinds.append("gearbox_down")
+        det_leaves.append(nm)
+
+    if any(k in low for k in ("8-to-32", "8b -> 32b", "8b->32b", "rx gearbox")):
+        nm = f"{base}_rx_gearbox"
+        g.add_node(nm, "gearbox_up", width=32, in_width=8, out_width=32, clock=primary_clk, reset=primary_rst)
+        claimed_kinds.append("gearbox_up")
+        det_leaves.append(nm)
+
+    if any(k in low for k in ("rst_sync", "reset synchronizer", "2-stage synchronizer")):
+        nm = f"{base}_rst_sync"
+        g.add_node(nm, "rst_sync", width=1, stages=2, clock=primary_clk, reset=primary_rst)
+        claimed_kinds.append("rst_sync")
+        det_leaves.append(nm)
+
+    if any(k in low for k in ("mdio master", "mdio_master", "clause-22", "phy management (mdio)")):
+        nm = f"{base}_mdio_master"
+        g.add_node(nm, "mdio_master", width=16, clk_div=25, clock=primary_clk, reset=primary_rst)
+        claimed_kinds.append("mdio_master")
+        det_leaves.append(nm)
+
     # 3. Auto-bind CSR sideband <-> FSM / IRQ
     bindings = auto_bind_csr_and_irq(g)
 

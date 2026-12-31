@@ -48,6 +48,11 @@ _LEAF_KINDS = {
     "skid_buf",
     "shift_reg",
     "lfsr",
+    "crc32_eth",
+    "gearbox_down",
+    "gearbox_up",
+    "rst_sync",
+    "mdio_master",
     "custom_op",
 }
 
@@ -371,10 +376,254 @@ def _render_leaf_sv(node: "DataflowNode") -> Optional[str]:
             taps=node.attrs.get("taps"),
             seed=int(node.attrs.get("seed", 1)),
         )
+    if k == "crc32_eth":
+        return render_crc32_eth_sv(mod)
+    if k == "gearbox_down":
+        return render_gearbox_down_sv(mod, in_width=int(node.attrs.get("in_width", 32)), out_width=int(node.attrs.get("out_width", 8)))
+    if k == "gearbox_up":
+        return render_gearbox_up_sv(mod, in_width=int(node.attrs.get("in_width", 8)), out_width=int(node.attrs.get("out_width", 32)))
+    if k == "rst_sync":
+        return render_rst_sync_sv(mod, stages=int(node.attrs.get("stages", 2)))
+    if k == "mdio_master":
+        return render_mdio_master_sv(mod, clk_div=int(node.attrs.get("clk_div", 25)))
     if k == "custom_op":
         sv = node.attrs.get("sv")
         return str(sv) if sv else None
     return None
+
+
+def render_crc32_eth_sv(module_name: str) -> str:
+    """Emit IEEE 802.3 byte-wise CRC-32 engine (reflected poly 32'hEDB88320)."""
+    mod = _clean_ident(module_name, "crc32_eth")
+    return "\n".join([
+        "// Generated deterministically by ChipSutra datapath_graph (IEEE 802.3 CRC-32).",
+        f"module {mod} (",
+        "  input  logic        clk,",
+        "  input  logic        rst_n,",
+        "  input  logic        init,",
+        "  input  logic        en,",
+        "  input  logic [7:0]  data_in,",
+        "  output logic [31:0] crc_out,",
+        "  output logic        crc_ok",
+        ");",
+        "  logic [31:0] crc_q, crc_next;",
+        "",
+        "  always_comb begin",
+        "    crc_next = crc_q;",
+        "    for (int i = 0; i < 8; i++) begin",
+        "      if (crc_next[0] ^ data_in[i]) crc_next = (crc_next >> 1) ^ 32'hEDB88320;",
+        "      else                          crc_next = (crc_next >> 1);",
+        "    end",
+        "  end",
+        "",
+        "  always_ff @(posedge clk) begin",
+        "    if (!rst_n || init) crc_q <= 32'hFFFFFFFF;",
+        "    else if (en)        crc_q <= crc_next;",
+        "  end",
+        "",
+        "  assign crc_out = ~crc_q;",
+        "  assign crc_ok  = (crc_q == 32'hDEBB20E3);",
+        "endmodule",
+        "",
+    ])
+
+
+def render_gearbox_down_sv(module_name: str, *, in_width: int = 32, out_width: int = 8) -> str:
+    """Emit ready/valid down-sizing gearbox (e.g. 32b -> 8b LSB-first)."""
+    mod = _clean_ident(module_name, "gearbox_down")
+    iw = max(2, int(in_width))
+    ow = max(1, int(out_width))
+    ratio = max(2, iw // ow)
+    cw = max(1, (ratio - 1).bit_length())
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (gearbox_down {iw}b->{ow}b).",
+        f"module {mod} (",
+        "  input  logic             clk,",
+        "  input  logic             rst_n,",
+        "  input  logic             in_valid,",
+        "  output logic             in_ready,",
+        f"  input  logic [{iw - 1}:0] in_data,",
+        "  output logic             out_valid,",
+        "  input  logic             out_ready,",
+        f"  output logic [{ow - 1}:0] out_data",
+        ");",
+        f"  logic [{iw - 1}:0] buf_q;",
+        f"  logic [{cw - 1}:0] idx_q;",
+        "  logic              active_q;",
+        "",
+        "  assign in_ready  = !active_q || (out_ready && (idx_q == " + f"{cw}'d{ratio - 1}));",
+        "  assign out_valid = active_q;",
+        f"  assign out_data  = buf_q[{ow - 1}:0];",
+        "",
+        "  always_ff @(posedge clk) begin",
+        "    if (!rst_n) begin",
+        f"      buf_q <= {iw}'d0; idx_q <= {cw}'d0; active_q <= 1'b0;",
+        "    end else if (active_q && out_ready) begin",
+        f"      if (idx_q == {cw}'d{ratio - 1}) begin",
+        "        if (in_valid) begin",
+        f"          buf_q <= in_data; idx_q <= {cw}'d0; active_q <= 1'b1;",
+        "        end else begin",
+        f"          idx_q <= {cw}'d0; active_q <= 1'b0;",
+        "        end",
+        "      end else begin",
+        f"        buf_q <= buf_q >> {ow};",
+        f"        idx_q <= idx_q + {cw}'d1;",
+        "      end",
+        "    end else if (!active_q && in_valid) begin",
+        f"      buf_q <= in_data; idx_q <= {cw}'d0; active_q <= 1'b1;",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_gearbox_up_sv(module_name: str, *, in_width: int = 8, out_width: int = 32) -> str:
+    """Emit byte-packing up-sizing gearbox (e.g. 8b -> 32b LSB-first)."""
+    mod = _clean_ident(module_name, "gearbox_up")
+    iw = max(1, int(in_width))
+    ow = max(iw * 2, int(out_width))
+    ratio = max(2, ow // iw)
+    cw = max(1, (ratio - 1).bit_length())
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (gearbox_up {iw}b->{ow}b).",
+        f"module {mod} (",
+        "  input  logic             clk,",
+        "  input  logic             rst_n,",
+        "  input  logic             in_valid,",
+        "  input  logic             flush,",
+        f"  input  logic [{iw - 1}:0] in_data,",
+        "  output logic             out_valid,",
+        f"  output logic [{ow - 1}:0] out_data",
+        ");",
+        f"  logic [{ow - 1}:0] acc_q;",
+        f"  logic [{cw - 1}:0] idx_q;",
+        "",
+        "  always_ff @(posedge clk) begin",
+        "    if (!rst_n) begin",
+        f"      acc_q <= {ow}'d0; idx_q <= {cw}'d0; out_valid <= 1'b0; out_data <= {ow}'d0;",
+        "    end else begin",
+        "      out_valid <= 1'b0;",
+        "      if (in_valid) begin",
+        f"        if (idx_q == {cw}'d{ratio - 1} || flush) begin",
+        f"          out_data <= {{in_data, acc_q[{ow - 1}:{iw}]}};",
+        "          out_valid <= 1'b1;",
+        f"          acc_q <= {ow}'d0;",
+        f"          idx_q <= {cw}'d0;",
+        "        end else begin",
+        f"          acc_q <= {{in_data, acc_q[{ow - 1}:{iw}]}};",
+        f"          idx_q <= idx_q + {cw}'d1;",
+        "        end",
+        "      end else if (flush && idx_q != 0) begin",
+        "        out_data <= acc_q;",
+        "        out_valid <= 1'b1;",
+        f"        acc_q <= {ow}'d0;",
+        f"        idx_q <= {cw}'d0;",
+        "      end",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_rst_sync_sv(module_name: str, *, stages: int = 2) -> str:
+    """Emit async-assert, sync-deassert reset synchronizer."""
+    mod = _clean_ident(module_name, "rst_sync")
+    st = max(2, int(stages))
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (rst_sync {st}-stage).",
+        f"module {mod} (",
+        "  input  logic clk,",
+        "  input  logic rst_in_n,",
+        "  input  logic scan_mode,",
+        "  output logic rst_out_n",
+        ");",
+        f"  logic [{st - 1}:0] sync_q;",
+        "  always_ff @(posedge clk or negedge rst_in_n) begin",
+        f"    if (!rst_in_n) sync_q <= {st}'d0;",
+        f"    else           sync_q <= {{sync_q[{st - 2}:0], 1'b1}};",
+        "  end",
+        f"  assign rst_out_n = scan_mode ? rst_in_n : sync_q[{st - 1}];",
+        "endmodule",
+        "",
+    ])
+
+
+def render_mdio_master_sv(module_name: str, *, clk_div: int = 25) -> str:
+    """Emit Clause-22 MDIO serial master controller."""
+    mod = _clean_ident(module_name, "mdio_master")
+    div = max(1, int(clk_div))
+    dw = max(1, div.bit_length())
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (mdio_master Clause-22, div={div}).",
+        f"module {mod} (",
+        "  input  logic        clk,",
+        "  input  logic        rst_n,",
+        "  input  logic        start,",
+        "  input  logic        is_read,",
+        "  input  logic [4:0]  phy_addr,",
+        "  input  logic [4:0]  reg_addr,",
+        "  input  logic [15:0] wdata,",
+        "  output logic [15:0] rdata,",
+        "  output logic        busy,",
+        "  output logic        done,",
+        "  output logic        mdc,",
+        "  output logic        mdio_o,",
+        "  output logic        mdio_oe,",
+        "  input  logic        mdio_i",
+        ");",
+        f"  logic [{dw - 1}:0] div_q;",
+        "  logic [5:0] bit_cnt_q;",
+        "  logic [31:0] frame_q;",
+        "  logic [15:0] rd_q;",
+        "  logic mdc_q, busy_q, done_q, is_read_q;",
+        "",
+        "  assign mdc     = mdc_q;",
+        "  assign busy    = busy_q;",
+        "  assign done    = done_q;",
+        "  assign rdata   = rd_q;",
+        "  assign mdio_oe = busy_q && !(is_read_q && bit_cnt_q >= 6'd14);",
+        "  assign mdio_o  = busy_q ? frame_q[31] : 1'b1;",
+        "",
+        "  always_ff @(posedge clk) begin",
+        "    if (!rst_n) begin",
+        f"      div_q <= {dw}'d0; bit_cnt_q <= 6'd0; frame_q <= 32'hFFFFFFFF;",
+        "      rd_q <= 16'd0; mdc_q <= 1'b0; busy_q <= 1'b0; done_q <= 1'b0; is_read_q <= 1'b0;",
+        "    end else begin",
+        "      done_q <= 1'b0;",
+        "      if (!busy_q) begin",
+        "        mdc_q <= 1'b0;",
+        "        if (start) begin",
+        "          frame_q <= {2'b01, (is_read ? 2'b10 : 2'b01), phy_addr, reg_addr, 2'b10, wdata};",
+        "          is_read_q <= is_read;",
+        "          bit_cnt_q <= 6'd0;",
+        f"          div_q <= {dw}'d0;",
+        "          busy_q <= 1'b1;",
+        "        end",
+        "      end else begin",
+        f"        if (div_q == {dw}'d{div - 1}) begin",
+        f"          div_q <= {dw}'d0;",
+        "          mdc_q <= ~mdc_q;",
+        "          if (mdc_q) begin",
+        "            if (is_read_q && bit_cnt_q >= 6'd16) rd_q <= {rd_q[14:0], mdio_i};",
+        "            frame_q <= {frame_q[30:0], 1'b1};",
+        "            if (bit_cnt_q == 6'd31) begin",
+        "              busy_q <= 1'b0;",
+        "              done_q <= 1'b1;",
+        "            end else begin",
+        "              bit_cnt_q <= bit_cnt_q + 6'd1;",
+        "            end",
+        "          end",
+        "        end else begin",
+        f"          div_q <= div_q + {dw}'d1;",
+        "        end",
+        "      end",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ])
 
 
 # ---------------------------------------------------------------------------
