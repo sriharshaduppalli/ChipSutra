@@ -95,17 +95,15 @@ def _parse_int(raw: str, default: int = 0) -> int:
 
 def _norm_access(raw: str, default: str = "RW") -> str:
     u = (raw or "").upper()
-    if "W1P" in u:
+    if re.search(r"\bW1P\b", u):
         return "W1P"
-    if "W1C" in u and "RO" not in u:
+    if re.search(r"\bW1C\b", u):
         return "W1C"
-    if "W1C" in u:
-        return "W1C"
-    if "WO" in u:
+    if re.search(r"\bWO\b", u):
         return "WO"
-    if "RO" in u:
+    if re.search(r"\bRO\b", u):
         return "RO"
-    if "RW" in u:
+    if re.search(r"\bRW\b", u):
         return "RW"
     return default
 
@@ -145,7 +143,11 @@ def extract_registers_from_table(table: SpecTable) -> List[RegisterSpec]:
             if fname.lower() in ("reserved", "rsvd"):
                 continue
             note = (fm.group(4) or "").upper()
-            f_acc = _norm_access(note, default_acc) if any(x in note for x in ("W1P", "W1C", "RO", "WO", "RW")) else default_acc
+            f_acc = (
+                _norm_access(note, default_acc)
+                if re.search(r"\b(W1P|W1C|RO|WO|RW)\b", note)
+                else default_acc
+            )
             f_rst = (reset_val >> lo) & ((1 << (hi - lo + 1)) - 1)
             fields.append(RegFieldSpec(name=fname, msb=hi, lsb=lo, access=f_acc, reset=f_rst))
 
@@ -175,23 +177,67 @@ def _find_field_ref(regs: List[RegisterSpec], name_substr: str) -> Optional[Tupl
     return None
 
 
-def render_apb_csr_rtl(module_name: str, regs: List[RegisterSpec], *, addr_width: int = 8) -> str:
-    """Emit synthesizable, Verilator `-Wall` clean APB3 CSR bank RTL."""
+def render_apb_csr_rtl(
+    module_name: str,
+    regs: List[RegisterSpec],
+    *,
+    addr_width: int = 8,
+    sideband: bool = False,
+) -> str:
+    """Emit synthesizable, Verilator `-Wall` clean APB3 CSR bank RTL.
+
+    When ``sideband=True``, exposes hardware-side ports so the CSR bank wires
+    directly into FSM/datapath leaves:
+      - ``rw_<reg>_<field>``      (output) for RW/WO fields
+      - ``w1p_<reg>_<field>``     (output) single-cycle pulse for W1P fields
+      - ``hw_set_<reg>_<field>``  (input)  hardware set for W1C sticky bits
+      - ``hw_in_<reg>_<field>``   (input)  live read-only status/data inputs
+    """
     mod = _clean_ident(module_name, "apb_csr_bank")
+    ports: List[str] = [
+        "  input  logic        pclk",
+        "  input  logic        presetn",
+        "  input  logic        psel",
+        "  input  logic        penable",
+        "  input  logic        pwrite",
+        f"  input  logic [{addr_width - 1}:0]  paddr",
+        "  input  logic [31:0] pwdata",
+        "  output logic [31:0] prdata",
+        "  output logic        pready",
+        "  output logic        pslverr",
+        "  output logic        irq_out",
+    ]
+    rw_outs: List[Tuple[RegisterSpec, RegFieldSpec, str]] = []
+    w1p_outs: List[Tuple[RegisterSpec, RegFieldSpec, str]] = []
+    w1c_ins: List[Tuple[RegisterSpec, RegFieldSpec, str]] = []
+    ro_ins: List[Tuple[RegisterSpec, RegFieldSpec, str]] = []
+
+    if sideband:
+        for r in regs:
+            for f in r.fields:
+                wdecl = f"[{f.width - 1}:0] " if f.width > 1 else "       "
+                base_n = f"{r.name.lower()}_{f.name.lower()}"
+                if f.access in ("RW", "WO"):
+                    pn = f"rw_{base_n}"
+                    ports.append(f"  output logic {wdecl}{pn}")
+                    rw_outs.append((r, f, pn))
+                elif f.access == "W1P":
+                    pn = f"w1p_{base_n}"
+                    ports.append(f"  output logic {wdecl}{pn}")
+                    w1p_outs.append((r, f, pn))
+                elif f.access == "W1C":
+                    pn = f"hw_set_{base_n}"
+                    ports.append(f"  input  logic {wdecl}{pn}")
+                    w1c_ins.append((r, f, pn))
+                elif f.access == "RO":
+                    pn = f"hw_in_{base_n}"
+                    ports.append(f"  input  logic {wdecl}{pn}")
+                    ro_ins.append((r, f, pn))
+
     lines: List[str] = [
         f"// Generated deterministically by ChipSutra csr_gen from spec register table.",
         f"module {mod} (",
-        "  input  logic        pclk,",
-        "  input  logic        presetn,",
-        "  input  logic        psel,",
-        "  input  logic        penable,",
-        "  input  logic        pwrite,",
-        f"  input  logic [{addr_width - 1}:0]  paddr,",
-        "  input  logic [31:0] pwdata,",
-        "  output logic [31:0] prdata,",
-        "  output logic        pready,",
-        "  output logic        pslverr,",
-        "  output logic        irq_out",
+        ",\n".join(ports),
         ");",
         "",
     ]
@@ -209,15 +255,27 @@ def render_apb_csr_rtl(module_name: str, regs: List[RegisterSpec], *, addr_width
     lines.append("  assign apb_read  = psel && !pwrite;")
     lines.append("")
 
-    # Sequential storage with exact reset, RW, W1C, and W1P semantics.
+    # Map RO live sideband inputs into a read-mux lookup by register name.
+    ro_by_reg: Dict[str, List[Tuple[RegFieldSpec, str]]] = {}
+    for r, f, pn in ro_ins:
+        ro_by_reg.setdefault(r.name, []).append((f, pn))
+    w1c_by_reg: Dict[str, List[Tuple[RegFieldSpec, str]]] = {}
+    for r, f, pn in w1c_ins:
+        w1c_by_reg.setdefault(r.name, []).append((f, pn))
+
+    # Sequential storage with exact reset, RW, W1C (+hw_set), and W1P semantics.
     lines.append("  always_ff @(posedge pclk) begin")
     lines.append("    if (!presetn) begin")
     for r in regs:
         lines.append(f"      reg_{r.name.lower()} <= 32'h{r.reset:08X};")
     lines.append("    end else begin")
     for r in regs:
+        rn = f"reg_{r.name.lower()}"
         if r.w1p_mask:
-            lines.append(f"      reg_{r.name.lower()} <= reg_{r.name.lower()} & ~32'h{r.w1p_mask:08X};")
+            lines.append(f"      {rn} <= {rn} & ~32'h{r.w1p_mask:08X};")
+        for f, pn in w1c_by_reg.get(r.name, []):
+            sl = f"{f.msb}:{f.lsb}" if f.width > 1 else f"{f.lsb}"
+            lines.append(f"      if (|{pn}) {rn}[{sl}] <= {pn};")
     lines.append("      if (apb_write) begin")
     lines.append("        case (paddr)")
     for r in regs:
@@ -239,6 +297,9 @@ def render_apb_csr_rtl(module_name: str, regs: List[RegisterSpec], *, addr_width
         if w1c_m:
             next_expr = f"({next_expr} & ~(pwdata & 32'h{w1c_m:08X}))"
         lines.append(f"            {rn} <= {next_expr};")
+        for f, pn in w1c_by_reg.get(r.name, []):
+            sl = f"{f.msb}:{f.lsb}" if f.width > 1 else f"{f.lsb}"
+            lines.append(f"            if (|{pn}) {rn}[{sl}] <= {pn};")
         lines.append("          end")
     lines.append("          default: begin")
     lines.append("            // Unmapped write trapped via pslverr")
@@ -255,8 +316,12 @@ def render_apb_csr_rtl(module_name: str, regs: List[RegisterSpec], *, addr_width
     lines.append("    addr_valid = 1'b0;")
     lines.append("    case (paddr)")
     for r in regs:
+        rn = f"reg_{r.name.lower()}"
         lines.append(f"      ADDR_{r.name.upper()}: begin")
-        lines.append(f"        prdata     = reg_{r.name.lower()};")
+        lines.append(f"        prdata     = {rn};")
+        for f, pn in ro_by_reg.get(r.name, []):
+            sl = f"{f.msb}:{f.lsb}" if f.width > 1 else f"{f.lsb}"
+            lines.append(f"        prdata[{sl}] = {pn};")
         lines.append("        addr_valid = 1'b1;")
         lines.append("      end")
     lines.append("      default: begin")
@@ -268,6 +333,16 @@ def render_apb_csr_rtl(module_name: str, regs: List[RegisterSpec], *, addr_width
     lines.append("    pslverr = psel && penable && !addr_valid;")
     lines.append("  end")
     lines.append("")
+
+    # Sideband output assignments
+    for r, f, pn in rw_outs:
+        sl = f"{f.msb}:{f.lsb}" if f.width > 1 else f"{f.lsb}"
+        lines.append(f"  assign {pn} = reg_{r.name.lower()}[{sl}];")
+    for r, f, pn in w1p_outs:
+        sl = f"{f.msb}:{f.lsb}" if f.width > 1 else f"{f.lsb}"
+        lines.append(f"  assign {pn} = reg_{r.name.lower()}[{sl}];")
+    if rw_outs or w1p_outs:
+        lines.append("")
 
     # Standard interrupt gate when both done and irq_en exist.
     done_ref = _find_field_ref(regs, "done")

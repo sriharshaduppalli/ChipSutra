@@ -57,3 +57,16 @@ def test_extract_and_render_periph_07_zero_llm():
     assert "always_ff @(posedge pclk)" in rtl
     assert "reg_data_rx_07" in rtl
     assert "Read-only register DATA_RX_07: ignore writes" in rtl
+
+
+def test_sideband_csr_ports_word_boundary_access():
+    spec = (MAS_DIR / "02_ip_apb_spi_master_8.md").read_text(encoding="utf-8")
+    regs = extract_register_specs(spec)
+    rtl = render_apb_csr_rtl("apb_spi_csr_sb", regs, sideband=True)
+    # "across frames" must NOT be misclassified as RO
+    assert "output logic        rw_ctrl_cs_force_low" in rtl
+    assert "output logic        w1p_ctrl_start" in rtl
+    assert "input  logic        hw_set_status_done" in rtl
+    assert "input  logic        hw_in_status_busy" in rtl
+    assert "input  logic [7:0] hw_in_rxdata_rx_byte" in rtl
+
