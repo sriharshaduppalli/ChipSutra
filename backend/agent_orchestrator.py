@@ -35,6 +35,7 @@ from rtlgen import (
     synthesize_sub_blocks,
 )
 from rtlgen.spec_synth import extract_module_port_stubs, synthesize_deterministic_spec_leaves
+from rtlgen.spec_to_graph import build_graph_from_spec
 from spec_kg import build_spec_kg, spec_kg_summary
 from spec_nlp import (
     audit_req_coverage,
@@ -392,6 +393,20 @@ async def run_agentic_pipeline(
             }
             for lf in det_synth["leaves"]
         )
+    # Build unified DataflowGraph IR (DG-1 to DG-3) for deterministic leaves + auto-CDC audit.
+    try:
+        dg, dg_report = build_graph_from_spec(nlp_doc, top_name=top, sideband_csr=True, auto_cdc=True)
+        res.spec_kg["graph"] = dg_report
+        existing_mods = {
+            m.group(1)
+            for m in re.finditer(r"^\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)", res.leaf_rtl or "", re.MULTILINE)
+        }
+        hier = dg.render_hierarchy_sv()
+        extra_chunks = [sv for mod_nm, sv in hier.items() if mod_nm != dg.module_name and mod_nm not in existing_mods]
+        if extra_chunks:
+            res.leaf_rtl = ((res.leaf_rtl or "").rstrip() + "\n\n" + "\n\n".join(extra_chunks)).lstrip()
+    except Exception as _dg_exc:  # never block the pipeline if graph extraction hits an edge case
+        res.spec_kg["graph"] = {"error": str(_dg_exc)}
     res.invariants = detect_spec_invariants(mod_dict, reqs)
     res.invariant_sva = render_spec_invariant_sva(mod_dict, reqs)
     res.hsir = build_hsir(spec_text, contract=spec).to_dict()
