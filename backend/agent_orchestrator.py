@@ -167,6 +167,55 @@ def _contract_to_reqs(c: Contract) -> List[Dict[str, Any]]:
 
 _ERR_CODE_RE = re.compile(r"%(?:Error|Warning)-[A-Z0-9_]+")
 _MODULE_DEF_RE = re.compile(r"^\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)\b", re.MULTILINE)
+_DROP_SECTION_RE = re.compile(
+    r"(verification plan|exit criteria|non-goals|document id|overview & goals|using these specs|scenario [a-z]|integration & sign-off)",
+    re.IGNORECASE,
+)
+
+
+def compact_spec_for_llm(spec_text: str, *, max_chars: int = 2400) -> str:
+    """Trim verbose MAS prose/ASCII diagrams/verification plans before LLM prefill.
+
+    Short specs (<= max_chars) are returned unchanged. Long MAS documents drop
+    non-RTL sections and code-block ASCII art while preserving module/ports,
+    register maps, FSM/micro-architecture, requirements, and invariants.
+    """
+    raw = (spec_text or "").strip()
+    if len(raw) <= max_chars:
+        return raw
+    kept: List[str] = []
+    skip_section = False
+    in_fence = False
+    fence_lines: List[str] = []
+    for ln in raw.splitlines():
+        stripped = ln.strip()
+        if stripped.startswith("```"):
+            if in_fence:
+                # Drop ASCII box-art fences from long MAS docs.
+                block = "\n".join(fence_lines)
+                if not ("+---" in block or "-->" in block or "<--" in block):
+                    kept.extend(fence_lines)
+                fence_lines = []
+                in_fence = False
+            else:
+                in_fence = True
+            continue
+        if in_fence:
+            fence_lines.append(ln)
+            continue
+        if stripped.startswith("#"):
+            skip_section = bool(_DROP_SECTION_RE.search(stripped))
+            if not skip_section:
+                kept.append(stripped)
+            continue
+        if skip_section or stripped == "---":
+            continue
+        if stripped:
+            kept.append(ln.rstrip())
+    out = "\n".join(kept).strip()
+    if len(out) > max_chars:
+        out = out[:max_chars].rstrip() + "\n... [truncated for RTL prompt budget]"
+    return out
 
 
 def rtl_with_leaves(top_rtl: str, leaf_rtl: str) -> str:

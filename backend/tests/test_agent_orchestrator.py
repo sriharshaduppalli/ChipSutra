@@ -353,4 +353,20 @@ def test_default_debug_adapter_matches_repair_design_contract(monkeypatch):
     assert "assign y = 1'b1" in out["rtl"]
 
 
+def test_compact_spec_for_llm_strips_ascii_and_vplan():
+    from pathlib import Path
+    from agent_orchestrator import compact_spec_for_llm
+
+    mas_path = Path(__file__).resolve().parents[2] / "docs" / "mas_examples" / "02_ip_apb_spi_master_8.md"
+    raw = mas_path.read_text(encoding="utf-8")
+    compacted = compact_spec_for_llm(raw, max_chars=2400)
+    assert len(compacted) <= 2500
+    assert len(compacted) < len(raw) * 0.65
+    assert "apb_spi_master_8" in compacted
+    assert "Register Map" in compacted
+    assert "+---" not in compacted
+    assert "Verification Plan" not in compacted
+
+
+
 

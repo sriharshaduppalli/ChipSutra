@@ -9065,6 +9065,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
     )
 
     def _build_spec2rtl_prompt(prompt_or_spec: str, spec_contract) -> str:
+        from agent_orchestrator import compact_spec_for_llm
         from hsir import build_hsir, hsir_prompt_block
         from knowledge_graph import get_default_graph
         from rtlgen.shell import shell_prompt_block
@@ -9074,8 +9075,14 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
         hsir_hint = ""
         kg_hint = ""
+        if "VERIFIED SUB-BLOCKS" in prompt_or_spec:
+            spec_part, sub_part = prompt_or_spec.split("\n\nVERIFIED SUB-BLOCKS", 1)
+            body_for_llm = f"{compact_spec_for_llm(spec_part)}\n\nVERIFIED SUB-BLOCKS{sub_part}"
+            spec_only = spec_part
+        else:
+            body_for_llm = compact_spec_for_llm(prompt_or_spec)
+            spec_only = prompt_or_spec
         if spec_contract is not None:
-            spec_only = prompt_or_spec.split("\n\nVERIFIED SUB-BLOCKS", 1)[0]
             try:
                 hsir_hint = hsir_prompt_block(build_hsir(spec_only, contract=spec_contract).to_dict())
             except Exception:
@@ -9087,7 +9094,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                     kg_hint = f"PROTOCOL GRAPH:\n{ctx}"
             except Exception:
                 kg_hint = ""
-        return "\n\n".join(p for p in (hsir_hint, kg_hint, shell_hint, prompt_or_spec) if p)
+        return "\n\n".join(p for p in (hsir_hint, kg_hint, shell_hint, body_for_llm) if p)
 
     async def _call_spec2rtl_llm(prompt_or_spec: str, spec_contract, *, provider: str, model: str, tier: str, num_predict: int) -> str:
         from tb_lint import extract_sv
