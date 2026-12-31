@@ -95,9 +95,9 @@ def _parse_int(raw: str, default: int = 0) -> int:
 
 def _norm_access(raw: str, default: str = "RW") -> str:
     u = (raw or "").upper()
-    if re.search(r"\bW1P\b", u):
+    if re.search(r"\b(?:R?W1P)\b", u):
         return "W1P"
-    if re.search(r"\bW1C\b", u):
+    if re.search(r"\b(?:R?W1C)\b", u):
         return "W1C"
     if re.search(r"\bWO\b", u):
         return "WO"
@@ -147,7 +147,7 @@ def extract_registers_from_table(table: SpecTable) -> List[RegisterSpec]:
             note = (fm.group(4) or "").upper()
             f_acc = (
                 _norm_access(note, default_acc)
-                if re.search(r"\b(W1P|W1C|RO|WO|RW)\b", note)
+                if re.search(r"\b(?:R?W1P|R?W1C|RO|WO|RW)\b", note)
                 else default_acc
             )
             f_rst = (reset_val >> lo) & ((1 << (hi - lo + 1)) - 1)
