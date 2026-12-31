@@ -169,3 +169,27 @@ def test_phase4_render_leaf_tb_for_all_dg2_kinds():
         assert tb is not None
         assert f"module {n.id}_tb" in tb
         assert "PASS:" in tb
+
+
+def test_deterministic_multi_leaf_top_wrapper_instantiation():
+    g = DataflowGraph("wired_chain_top")
+    g.add_node("clk", "input", width=1, clock="clk")
+    g.add_node("rst_n", "input", width=1, clock="clk")
+    g.add_node("en", "input", width=1, clock="clk")
+    g.add_node("prbs", "lfsr", width=8, clock="clk", reset="rst_n")
+    g.add_node("sh", "shift_reg", width=8, clock="clk", reset="rst_n")
+    g.add_node("q", "fifo_sync", width=8, depth=4, clock="clk", reset="rst_n")
+    g.add_node("dout", "output", width=8, clock="clk")
+    g.add_edge("en", "prbs", port="en")
+    g.add_edge("prbs", "sh", port="par_in")
+    g.add_edge("en", "sh", port="shift_en")
+    g.add_edge("sh", "q", port="wr_data")
+    g.add_edge("en", "q", port="wr_en")
+    g.add_edge("en", "q", port="rd_en")
+    g.add_edge("q", "dout", port="in")
+    assert g.validate() == []
+    hier = g.render_hierarchy_sv()
+    top = hier["wired_chain_top"]
+    assert "prbs u_prbs" in top
+    assert "sh u_sh" in top
+    assert "q u_q" in top

@@ -757,7 +757,8 @@ class DataflowGraph:
         req_clause = n.attrs.get("req_clause", "")
 
         in_lines = [f"- {e.port} ({e.src}): logic {_width_decl(e.width)}[{nmap[e.src].clock or n.clock or 'clk'}]" for e in inc if e.src in nmap]
-        out_lines = [f"- {e.dst}: logic {_width_decl(e.width)}[{nmap[e.dst].clock or n.clock or 'clk'}]" for e in out if e.dst in nmap]
+        out_port = str(n.attrs.get("out_port") or "y")
+        out_lines = [f"- {out_port} (connects to {e.dst}): logic {_width_decl(e.width)}[{nmap[e.dst].clock or n.clock or 'clk'}]" for e in out if e.dst in nmap]
         return "\n".join([
             f"Synthesize ONE synthesizable IEEE 1800 SystemVerilog module named `{mod}`.",
             "Requirements:",
@@ -850,10 +851,9 @@ class DataflowGraph:
         for n in internals:
             lines.append(f"  logic {_width_decl(n.width)}{n.id};")
         for n in leaves:
-            if n.kind == "fifo_async_gray":
-                lines.append(f"  logic {_width_decl(n.width)}{n.id};")
-            elif n.kind == "custom_op":
-                lines.append(f"  logic {_width_decl(n.width)}{n.id};")
+            if n.kind in ("fifo_async_gray", "fifo_sync", "skid_buf", "shift_reg", "lfsr", "fsm", "custom_op"):
+                if n.kind in ("fifo_async_gray", "custom_op") or self.incoming(n.id) or self.outgoing(n.id):
+                    lines.append(f"  logic {_width_decl(n.width)}{n.id};")
         if internals or leaves:
             lines.append("")
 
@@ -976,6 +976,73 @@ class DataflowGraph:
                     "    .empty()",
                     "  );",
                     f"  /* verilator lint_on PINCONNECTEMPTY */",
+                ])
+            elif n.kind == "fifo_sync" and (inc or self.outgoing(n.id)):
+                clk = n.clock or "clk"
+                rst = n.reset or "rst_n"
+                wr_en_e = inc.get("wr_en", [None])[0]
+                rd_en_e = inc.get("rd_en", [None])[0]
+                d_edge = inc.get("wr_data", inc.get("in", [None]))[0]
+                lines.extend([
+                    "  /* verilator lint_off PINCONNECTEMPTY */",
+                    f"  {lmod} u_{n.id} (",
+                    f"    .clk({clk}), .rst_n({rst}),",
+                    f"    .wr_en({wr_en_e.src if wr_en_e else '1\'b1'}), .wr_data({d_edge.src if d_edge else f'{n.width}\'d0'}),",
+                    f"    .rd_en({rd_en_e.src if rd_en_e else '1\'b1'}), .rd_data({n.id}),",
+                    "    .full(), .empty()",
+                    "  );",
+                    "  /* verilator lint_on PINCONNECTEMPTY */",
+                ])
+            elif n.kind == "skid_buf" and (inc or self.outgoing(n.id)):
+                clk = n.clock or "clk"
+                rst = n.reset or "rst_n"
+                sv_e = inc.get("s_tvalid", [None])[0]
+                mr_e = inc.get("m_tready", [None])[0]
+                d_edge = inc.get("s_tdata", inc.get("in", [None]))[0]
+                lines.extend([
+                    "  /* verilator lint_off PINCONNECTEMPTY */",
+                    f"  {lmod} u_{n.id} (",
+                    f"    .clk({clk}), .rst_n({rst}),",
+                    f"    .s_tvalid({sv_e.src if sv_e else '1\'b1'}), .s_tready(), .s_tdata({d_edge.src if d_edge else f'{n.width}\'d0'}),",
+                    f"    .m_tvalid(), .m_tready({mr_e.src if mr_e else '1\'b1'}), .m_tdata({n.id})",
+                    "  );",
+                    "  /* verilator lint_on PINCONNECTEMPTY */",
+                ])
+            elif n.kind == "shift_reg" and (inc or self.outgoing(n.id)):
+                clk = n.clock or "clk"
+                rst = n.reset or "rst_n"
+                ld_e = inc.get("load", [None])[0]
+                en_e = inc.get("shift_en", inc.get("en", [None]))[0]
+                si_e = inc.get("ser_in", [None])[0]
+                pi_e = inc.get("par_in", inc.get("in", [None]))[0]
+                lines.extend([
+                    "  /* verilator lint_off PINCONNECTEMPTY */",
+                    f"  {lmod} u_{n.id} (",
+                    f"    .clk({clk}), .rst_n({rst}),",
+                    f"    .load({ld_e.src if ld_e else '1\'b0'}), .shift_en({en_e.src if en_e else '1\'b1'}),",
+                    f"    .ser_in({si_e.src if si_e else '1\'b0'}), .par_in({pi_e.src if pi_e else f'{n.width}\'d0'}),",
+                    f"    .q({n.id}), .ser_out()",
+                    "  );",
+                    "  /* verilator lint_on PINCONNECTEMPTY */",
+                ])
+            elif n.kind == "lfsr" and (inc or self.outgoing(n.id)):
+                clk = n.clock or "clk"
+                rst = n.reset or "rst_n"
+                en_e = inc.get("en", inc.get("in", [None]))[0]
+                lines.append(f"  {lmod} u_{n.id} (.clk({clk}), .rst_n({rst}), .en({en_e.src if en_e else '1\'b1'}), .q({n.id}));")
+            elif n.kind == "fsm" and (inc or self.outgoing(n.id)):
+                clk = n.clock or "clk"
+                rst = n.reset or "rst_n"
+                se_e = inc.get("step_en", inc.get("en", [None]))[0]
+                ab_e = inc.get("alt_branch", [None])[0]
+                lines.extend([
+                    "  /* verilator lint_off PINCONNECTEMPTY */",
+                    f"  {lmod} u_{n.id} (",
+                    f"    .clk({clk}), .rst_n({rst}),",
+                    f"    .step_en({se_e.src if se_e else '1\'b1'}), .alt_branch({ab_e.src if ab_e else '1\'b0'}),",
+                    f"    .state_out({n.id}), .at_init()",
+                    "  );",
+                    "  /* verilator lint_on PINCONNECTEMPTY */",
                 ])
             elif n.kind == "custom_op" and n.attrs.get("sv"):
                 port_map = [f".{e.port}({e.src})" for es in inc.values() for e in es]
