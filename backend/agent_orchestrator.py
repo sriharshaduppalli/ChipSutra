@@ -70,6 +70,7 @@ class AgentGoal:
     min_mutation_kill_rate: float = 0.0
     require_formal_pass: bool = False
     require_vplan_closed: bool = False
+    require_tables_translated: bool = False
     methodology: str = "pure_sv"  # "pure_sv" | "uvm"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -80,6 +81,7 @@ class AgentGoal:
             "min_mutation_kill_rate": self.min_mutation_kill_rate,
             "require_formal_pass": self.require_formal_pass,
             "require_vplan_closed": self.require_vplan_closed,
+            "require_tables_translated": self.require_tables_translated,
             "methodology": self.methodology,
         }
 
@@ -291,6 +293,11 @@ def evaluate_goal(res: AgentResult, goal: AgentGoal) -> Tuple[bool, List[str]]:
         open_items = [it for it in items if str(it.get("status") or "").lower() not in ("pass", "covered", "verified")]
         if items and open_items:
             gaps.append(f"vplan_open:{len(open_items)}/{len(items)}")
+    if goal.require_tables_translated and goal.target_verdict != "draft":
+        led = res.translation_ledger or {}
+        if led.get("table_kinds_present") and led.get("tables_fully_translated") is False:
+            unimpl = ",".join(str(k) for k in (led.get("unimplemented_table_kinds") or []))
+            gaps.append(f"unimplemented_tables:{unimpl or 'unknown'}")
     return (len(gaps) == 0), gaps
 
 
@@ -672,7 +679,7 @@ async def run_agentic_pipeline(
     res.goal_met, res.goal_gaps = evaluate_goal(res, active_goal)
     if res.verdict == "verified_oss" and not res.goal_met:
         if any(
-            g.startswith(("mutation_kill_rate:", "formal_not_passed", "vplan_open:"))
+            g.startswith(("mutation_kill_rate:", "formal_not_passed", "vplan_open:", "unimplemented_tables:"))
             for g in res.goal_gaps
         ):
             res.verdict = "sim_pass_unproven"
@@ -706,8 +713,16 @@ def build_default_adapters(*, methodology: str = "pure_sv") -> Dict[str, Any]:
         if use_uvm:
             from tb_uvm_skeleton import render_uvm_smoke_tb
 
-            return render_uvm_smoke_tb(mod)
-        return render_class_sv_tb(mod, cycles=16, seed=1)
+            tb_body = render_uvm_smoke_tb(mod)
+        else:
+            tb_body = render_class_sv_tb(mod, cycles=16, seed=1)
+        if invariants:
+            inv_lines = [
+                f"// Spec invariant [{i + 1}]: {inv.get('kind') or 'rule'} - {str(inv.get('summary') or inv.get('detail') or '')[:100]}"
+                for i, inv in enumerate(invariants[:12])
+            ]
+            tb_body = "\n".join(inv_lines) + "\n" + tb_body
+        return tb_body
 
     async def _sim(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:
         v = await asyncio.to_thread(

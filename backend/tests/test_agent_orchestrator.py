@@ -368,5 +368,24 @@ def test_compact_spec_for_llm_strips_ascii_and_vplan():
     assert "Verification Plan" not in compacted
 
 
+def test_agent_goal_flags_unimplemented_table_kinds():
+    from agent_orchestrator import AgentGoal, AgentResult, evaluate_goal
+
+    res = AgentResult(
+        verdict="verified_oss",
+        rtl_summary={"label": "draft"},
+        sim={"sim_pass": True},
+        translation_ledger={
+            "table_kinds_present": ["fsm", "registers"],
+            "unimplemented_table_kinds": ["fsm"],
+            "tables_fully_translated": False,
+        },
+    )
+    ok, gaps = evaluate_goal(res, AgentGoal(target_verdict="verified_oss", require_tables_translated=True))
+    assert ok is False
+    assert "unimplemented_tables:fsm" in gaps
+
+
+
 
 

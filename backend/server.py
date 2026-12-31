@@ -9033,6 +9033,7 @@ class AgentRunIn(BaseModel):
     min_mutation_kill_rate: float = Field(0.60, ge=0.0, le=1.0)
     require_formal_pass: bool = Field(False)
     require_vplan_closed: bool = Field(False)
+    require_tables_translated: bool = Field(False)
     methodology: str = Field("pure_sv")
     max_wall_s: float = Field(300.0, ge=5.0, le=600.0)
 
@@ -9061,6 +9062,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         min_mutation_kill_rate=inp.min_mutation_kill_rate,
         require_formal_pass=inp.require_formal_pass,
         require_vplan_closed=inp.require_vplan_closed,
+        require_tables_translated=inp.require_tables_translated,
         methodology="uvm" if str(inp.methodology or "").strip().lower() == "uvm" else "pure_sv",
     )
 
