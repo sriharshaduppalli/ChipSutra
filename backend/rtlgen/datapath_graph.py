@@ -762,7 +762,7 @@ class DataflowGraph:
         return "\n".join([
             f"Synthesize ONE synthesizable IEEE 1800 SystemVerilog module named `{mod}`.",
             "Requirements:",
-            f"- Clock: `{n.clock or 'clk'}`  Reset: `{n.reset or 'rst_n'}` (synchronous active-low)",
+            f"- Clock: `{n.clock or 'clk'}`  Reset: `{n.reset or 'rst_n'}` (SYNCHRONOUS active-low ONLY: write `always_ff @(posedge {n.clock or 'clk'}) begin`, NEVER `or negedge {n.reset or 'rst_n'}`)",
             f"- Linked clause ({req_id or 'UNSPECIFIED'}): {req_clause or 'Implement node contract cleanly.'}",
             "Incoming edges:",
             *(in_lines or ["- (none)"]),

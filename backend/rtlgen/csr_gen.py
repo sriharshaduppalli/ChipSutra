@@ -119,6 +119,7 @@ def _find_col(row: Dict[str, str], keys: Tuple[str, ...]) -> str:
 def extract_registers_from_table(table: SpecTable) -> List[RegisterSpec]:
     """Convert a `SpecTable(kind='registers')` into typed `RegisterSpec` entries."""
     regs: List[RegisterSpec] = []
+    by_key: Dict[Tuple[int, str], RegisterSpec] = {}
     for row in table.rows:
         off_s = _find_col(row, ("offset", "addr"))
         name_s = _find_col(row, ("name", "reg"))
@@ -151,9 +152,21 @@ def extract_registers_from_table(table: SpecTable) -> List[RegisterSpec]:
             f_rst = (reset_val >> lo) & ((1 << (hi - lo + 1)) - 1)
             fields.append(RegFieldSpec(name=fname, msb=hi, lsb=lo, access=f_acc, reset=f_rst))
 
+        key = (offset, reg_name.upper())
+        if key in by_key:
+            existing = by_key[key]
+            existing_names = {f.name.lower() for f in existing.fields}
+            for f in fields:
+                if f.name.lower() not in existing_names:
+                    existing.fields.append(f)
+                    existing_names.add(f.name.lower())
+            continue
+
         if not fields:
             fields.append(RegFieldSpec(name=reg_name.lower(), msb=31, lsb=0, access=default_acc, reset=reset_val))
-        regs.append(RegisterSpec(offset=offset, name=reg_name, access=default_acc, reset=reset_val, fields=fields))
+        spec_obj = RegisterSpec(offset=offset, name=reg_name, access=default_acc, reset=reset_val, fields=fields)
+        by_key[key] = spec_obj
+        regs.append(spec_obj)
     return regs
 
 

@@ -67,6 +67,10 @@ def extract_fsm_states_from_table(table: SpecTable) -> List[FsmStateSpec]:
         trans_s = _find_col(row, ("transition", "next"))
         act_s = _find_col(row, ("entry", "action"))
         targets = [_clean_ident(m, "").upper() for m in _ARROW_TARGET_RE.findall(trans_s)]
+        if not targets and trans_s.strip():
+            cand = _clean_ident(trans_s.strip().split()[0], "").upper()
+            if cand and not cand[0].isdigit():
+                targets = [cand]
         targets = [t for t in targets if t]
         states.append(FsmStateSpec(name=st_name, transitions=targets, entry_action=act_s.strip()))
     # Keep only transition targets that correspond to declared states (preserving order).
@@ -198,7 +202,7 @@ def render_fsm_tb(module_name: str, states: List[FsmStateSpec]) -> str:
         "      visited = visited | (1 << state_out);",
         "      @(posedge clk); #1;",
         "    end",
-        f"    if (state_out >= {w}'d{n}) begin $display(\"FAIL: illegal enum value %0d\", state_out); err_cnt++; end",
+        f"    if ({{1'b0, state_out}} >= {w + 1}'d{n}) begin $display(\"FAIL: illegal enum value %0d\", state_out); err_cnt++; end",
         "    if (err_cnt == 0 && visited != 0) begin",
         f"      $display(\"PASS: {mod}_tb reset + %0d-state transitions valid (visited=0x%0h)\", {n}, visited);",
         "      $finish;",
