@@ -24,7 +24,7 @@ from rtlgen.datapath_graph import (
     DataflowGraph,
     _clean_ident,
 )
-from rtlgen.fsm_gen import extract_fsm_states
+from rtlgen.fsm_gen import FsmStateSpec, extract_fsm_states
 from rtlgen.irq_ctrl_gen import extract_irq_sources
 from spec_nlp import ParsedSpecDoc, parse_spec_doc
 
@@ -33,6 +33,67 @@ _CLK_NAME_RE = re.compile(r"\b((?:[a-z]+_)?(?:p|s|m|wr_|rd_|sys_|ref_)?clk(?:_[a
 _RST_NAME_RE = re.compile(r"\b((?:[a-z]+_)?(?:p|s|m|wr_|rd_|sys_)?re?se?t(?:_n|n|_b)?)\b", re.IGNORECASE)
 _WIDTH_RE = re.compile(r"\b(\d{1,3})\s*[- ]?bit\b", re.IGNORECASE)
 _DEPTH_RE = re.compile(r"\bdepth\s*[=:]?\s*(\d{1,4})\b|\b(\d{1,4})\s*[- ]?entry\b", re.IGNORECASE)
+_NAMED_ASYNC_FIFO_RE = re.compile(
+    r"\b([A-Za-z]{2,8})\s+Async\s+FIFO\b[^\n(]*?\((\d{1,4})\s*[xX×]\s*(\d{1,3})\s*b?\)",
+    re.IGNORECASE,
+)
+_BULLET_FSM_HDR_RE = re.compile(r"\b(TX|RX|[A-Z]{2,8})\s+MAC\s+Finite\s+State\s+Machine\b|\bFinite\s+State\s+Machine\b|\bFSM\b", re.IGNORECASE)
+_BULLET_STATE_RE = re.compile(r"^\s*[•\-*]\s*([A-Z][A-Z0-9_]{1,20})\s*:")
+
+
+def _extract_named_async_fifos(text: str) -> List[Tuple[str, int, int]]:
+    """Return unique `(label, depth, width)` tuples from `TX Async FIFO (512 x 37b)` style mentions."""
+    out: List[Tuple[str, int, int]] = []
+    seen = set()
+    for m in _NAMED_ASYNC_FIFO_RE.finditer(text or ""):
+        lbl = m.group(1).lower()
+        d = max(4, int(m.group(2)))
+        w = max(1, int(m.group(3)))
+        if lbl in seen:
+            continue
+        seen.add(lbl)
+        out.append((lbl, d, w))
+    return out
+
+
+def _extract_bullet_fsms(doc: ParsedSpecDoc) -> List[Tuple[str, List[FsmStateSpec]]]:
+    """Extract bullet-list FSMs (`• IDLE: ...`, `• PREAMBLE: ...`) from prose sections."""
+    results: List[Tuple[str, List[FsmStateSpec]]] = []
+    for sec in doc.sections:
+        lines = (sec.raw_text or "").splitlines()
+        i = 0
+        while i < len(lines):
+            hm = _BULLET_FSM_HDR_RE.search(lines[i])
+            if hm and ("Finite State Machine" in lines[i] or "FSM" in lines[i]):
+                raw_tag = (hm.group(1) or "").lower()
+                states: List[str] = []
+                j = i + 1
+                while j < len(lines):
+                    sm = _BULLET_STATE_RE.match(lines[j])
+                    if sm:
+                        st = sm.group(1).upper()
+                        st_name = st if st.startswith("ST_") else f"ST_{st}"
+                        if st_name not in states:
+                            states.append(st_name)
+                        j += 1
+                    elif not lines[j].strip():
+                        if states:
+                            break
+                        j += 1
+                    else:
+                        if states:
+                            break
+                        j += 1
+                if len(states) >= 2:
+                    specs = [
+                        FsmStateSpec(name=st, transitions=[states[(idx + 1) % len(states)]])
+                        for idx, st in enumerate(states)
+                    ]
+                    results.append((raw_tag or f"fsm{len(results) + 1}", specs))
+                    i = j
+                    continue
+            i += 1
+    return results
 
 
 def _extract_clocks_and_resets(doc: ParsedSpecDoc) -> Tuple[List[str], List[str]]:
@@ -169,7 +230,9 @@ def build_graph_from_spec(
     regs = extract_register_specs(doc)
     if regs:
         nm = f"{base}_csr_bank"
-        g.add_node(nm, "csr_bank", width=32, clock=primary_clk, reset=primary_rst, regs=regs, sideband=sideband_csr)
+        max_off = max((r.offset for r in regs), default=0)
+        csr_aw = 8 if max_off <= 0xFF else (12 if max_off <= 0xFFF else (16 if max_off <= 0xFFFF else 32))
+        g.add_node(nm, "csr_bank", width=32, addr_width=csr_aw, clock=primary_clk, reset=primary_rst, regs=regs, sideband=sideband_csr)
         claimed_kinds.append("registers")
         det_leaves.append(nm)
 
@@ -193,6 +256,15 @@ def build_graph_from_spec(
         g.add_node(nm, "fsm", width=max(1, (len(states) - 1).bit_length()), clock=primary_clk, reset=primary_rst, states=states)
         claimed_kinds.append("fsm")
         det_leaves.append(nm)
+    else:
+        bullet_fsms = _extract_bullet_fsms(doc)
+        for tag, b_states in bullet_fsms:
+            nm = f"{base}_{_clean_ident(tag, 'fsm')}_fsm"
+            fclk = next((c for c in clks if tag in c), primary_clk)
+            g.add_node(nm, "fsm", width=max(1, (len(b_states) - 1).bit_length()), clock=fclk, reset=primary_rst, states=b_states)
+            det_leaves.append(nm)
+        if bullet_fsms:
+            claimed_kinds.append("fsm")
 
     # 2. DG-2 datapath block detectors (keyword + width/depth extraction)
     if any(k in low for k in ("skid buffer", "skid_buf", "elastic storage", "zero-bubble pipeline cut")):
@@ -202,7 +274,16 @@ def build_graph_from_spec(
         claimed_kinds.append("skid_buf")
         det_leaves.append(nm)
 
-    if any(k in low for k in ("async fifo", "asynchronous fifo", "gray fifo", "fifo_async_gray", "gray-coded")):
+    named_afifos = _extract_named_async_fifos(doc.raw_text)
+    if named_afifos:
+        for lbl, d, w in named_afifos:
+            rd_clk = next((c for c in clks if lbl in c), (clks[1] if len(clks) > 1 else primary_clk))
+            rd_rst = rsts[1] if len(rsts) > 1 else primary_rst
+            nm = f"{base}_{lbl}_fifo_async"
+            g.add_node(nm, "fifo_async_gray", width=w, depth=d, clock=rd_clk, reset=rd_rst, src_clock=primary_clk, src_reset=primary_rst)
+            det_leaves.append(nm)
+        claimed_kinds.append("fifo_async_gray")
+    elif any(k in low for k in ("async fifo", "asynchronous fifo", "gray fifo", "fifo_async_gray", "gray-coded")):
         w = _guess_width(doc.raw_text, default=8)
         d = _guess_depth(doc.raw_text, default=4)
         rd_clk = clks[1] if len(clks) > 1 else primary_clk

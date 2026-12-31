@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_NUM_HEADING_RE = re.compile(r"^(\d+(?:\.\d+){0,2})\.?\s+([A-Z][^\t:]{2,90})$")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+?)\s*$")
 
@@ -219,6 +220,13 @@ def parse_spec_doc(spec_text: str) -> ParsedSpecDoc:
         m = _HEADING_RE.match(ln)
         if m:
             sec_starts.append((idx, len(m.group(1)), m.group(2)))
+            continue
+        # Plain-text numbered headings (e.g. Google Docs / Word pastes: "1. System Overview", "3.1 Transmit (TX) Path")
+        if idx == 0 or not lines[idx - 1].strip():
+            nm = _NUM_HEADING_RE.match(ln.strip())
+            if nm and not nm.group(2).rstrip().endswith("."):
+                lvl = min(4, nm.group(1).count(".") + 1)
+                sec_starts.append((idx, lvl, f"{nm.group(1)} {nm.group(2).strip()}"))
 
     if not sec_starts:
         doc.sections.append(
@@ -304,6 +312,49 @@ def parse_spec_doc(spec_text: str) -> ParsedSpecDoc:
                 )
                 i = j
                 continue
+            # Detect TSV table (Google Sheets / Word copy-paste) with multi-line wrapped last column
+            if "\t" in ln and i + 1 < len(sec_lines) and "\t" in sec_lines[i + 1]:
+                headers = [c.strip() for c in ln.split("\t") if c.strip()]
+                if len(headers) >= 2:
+                    t_start = sec.line_start + i
+                    rows = []
+                    j = i + 1
+                    while j < len(sec_lines):
+                        cur = sec_lines[j]
+                        cs = cur.strip()
+                        if not cs or cs.endswith("Export to Sheets"):
+                            break
+                        if "\t" in cur:
+                            vals = [c.strip() for c in cur.split("\t")]
+                            row = {
+                                (headers[k] if k < len(headers) and headers[k] else f"col_{k}"): vals[k]
+                                for k in range(min(len(headers), len(vals)))
+                            }
+                            if len(vals) > len(headers):
+                                last_k = headers[-1]
+                                row[last_k] = " ".join(c for c in vals[len(headers) - 1 :] if c)
+                            rows.append(row)
+                        elif rows and headers:
+                            # Fold wrapped continuation line into the previous row's last column
+                            last_k = headers[-1]
+                            prev = rows[-1].get(last_k, "")
+                            rows[-1][last_k] = f"{prev}; {cs}".strip("; ")
+                        else:
+                            break
+                        j += 1
+                    if rows:
+                        doc.tables.append(
+                            SpecTable(
+                                section_id=sec.id,
+                                kind=sec.kind,
+                                line_start=t_start,
+                                line_end=sec.line_start + j - 1,
+                                headers=headers,
+                                rows=rows,
+                            )
+                        )
+                        i = j
+                        continue
             # Skip headings and horizontal rules for clause extraction
             if not s or _HEADING_RE.match(ln) or s == "---":
                 i += 1
