@@ -34,6 +34,7 @@ from rtlgen import (
     should_escalate_after_round,
     synthesize_sub_blocks,
 )
+from rtlgen.spec_synth import extract_module_port_stubs, synthesize_deterministic_spec_leaves
 from spec_kg import build_spec_kg, spec_kg_summary
 from spec_nlp import (
     audit_req_coverage,
@@ -117,6 +118,7 @@ class AgentResult:
     goal: Dict[str, Any] = field(default_factory=dict)
     goal_met: bool = False
     goal_gaps: List[str] = field(default_factory=list)
+    translation_ledger: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -126,6 +128,7 @@ class AgentResult:
             "goal": self.goal,
             "goal_met": self.goal_met,
             "goal_gaps": self.goal_gaps,
+            "translation_ledger": self.translation_ledger,
             "rtl_engine": self.rtl_engine,
             "rtl_template": self.rtl_template,
             "rtl_summary": self.rtl_summary,
@@ -368,6 +371,20 @@ async def run_agentic_pipeline(
         "uncovered_sections": nlp_audit["uncovered_sections"],
         "conflicts": nlp_conflicts,
     }
+    det_synth = synthesize_deterministic_spec_leaves(nlp_doc, top_name=top, sideband_csr=True)
+    res.translation_ledger = det_synth["ledger"]
+    if det_synth["leaf_rtl"]:
+        res.leaf_rtl = det_synth["leaf_rtl"]
+        res.sub_block_results.extend(
+            {
+                "id": lf["id"],
+                "name": lf["name"],
+                "kind": lf["kind"],
+                "status": "deterministic_ok",
+                "engine": lf["engine"],
+            }
+            for lf in det_synth["leaves"]
+        )
     res.invariants = detect_spec_invariants(mod_dict, reqs)
     res.invariant_sva = render_spec_invariant_sva(mod_dict, reqs)
     res.hsir = build_hsir(spec_text, contract=spec).to_dict()
@@ -402,7 +419,7 @@ async def run_agentic_pipeline(
         res.rtl_summary = rtl_summary(rtl_check, rounds=0, header_restored=False)
         await emit("spec2rtl", "ok", f"Deterministic block template `{tpl['template']}` (0 LLM tokens)", label=res.rtl_summary.get("label"))
     else:
-        leaf_rtl_ctx = ""
+        leaf_rtl_ctx = res.leaf_rtl.strip()
         plan = plan_decomposition(spec, spec_text)
         if plan.should_decompose:
             res.decomp_plan = plan.to_dict()
@@ -422,8 +439,10 @@ async def run_agentic_pipeline(
                 include_wrapper=False,
             )
             res.llm_calls += int(sub_out.get("llm_calls") or 0)
-            res.sub_block_results = sub_out["results"]
-            leaf_rtl_ctx = (sub_out.get("leaf_rtl") or "").strip()
+            res.sub_block_results.extend(sub_out["results"])
+            extra_leaf = (sub_out.get("leaf_rtl") or "").strip()
+            if extra_leaf:
+                leaf_rtl_ctx = rtl_with_leaves(extra_leaf, leaf_rtl_ctx)
             res.leaf_rtl = leaf_rtl_ctx
             await emit(
                 "spec2rtl",
@@ -438,14 +457,16 @@ async def run_agentic_pipeline(
             ok_names = [
                 f"`{r.get('name')}` ({r.get('id')})"
                 for r in res.sub_block_results
-                if r.get("status") in ("template_ok", "llm_ok")
+                if r.get("status") in ("template_ok", "llm_ok", "deterministic_ok")
             ]
+            # Send port stubs only to top wrapper (keeps prefill fast while full leaves stay in res.leaf_rtl).
+            stub_ctx = extract_module_port_stubs(leaf_rtl_ctx) or leaf_rtl_ctx
             hdr = (
                 "VERIFIED SUB-BLOCKS (already lint-checked; reuse/instantiate these exact modules, "
                 "declare every internal `logic` wire explicitly before instantiating them, "
                 "and keep their ports consistent): " + ", ".join(ok_names)
             )
-            rtl_prompt_input = f"{spec_text}\n\n{hdr}\n```systemverilog\n{leaf_rtl_ctx}\n```"
+            rtl_prompt_input = f"{spec_text}\n\n{hdr}\n```systemverilog\n{stub_ctx}\n```"
 
         async def _run_llm_lane(fn: Spec2RtlFn, engine_base: str) -> None:
             res.llm_calls += 1

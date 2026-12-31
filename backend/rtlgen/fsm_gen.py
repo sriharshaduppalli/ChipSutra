@@ -57,11 +57,11 @@ def extract_fsm_states_from_table(table: SpecTable) -> List[FsmStateSpec]:
         st_raw = _find_col(row, ("state",))
         if not st_raw:
             continue
-        # Ignore truth-table header rows that aren't named states (e.g. "(0, 0) Empty")
-        if st_raw.strip().startswith("("):
+        # Ignore truth-table rows that aren't valid named FSM states (e.g. "`(0, 0)` Empty")
+        if st_raw.strip().lstrip("`").startswith("("):
             continue
         st_name = _clean_ident(st_raw, "").upper()
-        if not st_name or st_name in seen:
+        if not st_name or st_name[0].isdigit() or st_name in seen:
             continue
         seen.add(st_name)
         trans_s = _find_col(row, ("transition", "next"))
