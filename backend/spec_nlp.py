@@ -19,6 +19,32 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _NUM_HEADING_RE = re.compile(r"^(\d+(?:\.\d+){0,2})\.?\s+([A-Z][^\t:]{2,90})$")
+_RST_UNDERLINE_RE = re.compile(r"^[=\-]{3,}\s*$")
+_ALLCAPS_HEADING_RE = re.compile(r"^([A-Z][A-Z0-9 &/,()\-]{2,60})$")
+_MULTISPACE_SPLIT_RE = re.compile(r"\s{2,}")
+
+_NORM_TRANS = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2022": "-",
+    "\u25e6": "-",
+    "\u25aa": "-",
+    "\u2192": "->",
+    "\u00d7": "x",
+    "\u00a0": " ",
+})
+
+
+def normalize_spec_text(spec_text: str) -> str:
+    """Normalize BOM, CRLF, smart quotes, dashes, bullets, and NBSP losslessly."""
+    s = (spec_text or "").lstrip("\ufeff")
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    s = s.translate(_NORM_TRANS)
+    return s
 _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+?)\s*$")
 
@@ -202,8 +228,8 @@ class ParsedSpecDoc:
 
 
 def parse_spec_doc(spec_text: str) -> ParsedSpecDoc:
-    """Losslessly parse a Markdown/text MAS specification into AST, tables, and clauses."""
-    raw = spec_text or ""
+    """Losslessly parse any Markdown, plain-text, RST, TSV, or space-aligned spec."""
+    raw = normalize_spec_text(spec_text)
     spec_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
     lines = raw.splitlines()
     doc = ParsedSpecDoc(spec_hash=spec_hash, raw_text=raw)
@@ -217,16 +243,30 @@ def parse_spec_doc(spec_text: str) -> ParsedSpecDoc:
             continue
         if in_fence:
             continue
+        s = ln.strip()
+        if not s or s.endswith("Export to Sheets"):
+            continue
         m = _HEADING_RE.match(ln)
         if m:
             sec_starts.append((idx, len(m.group(1)), m.group(2)))
             continue
+        # RST / underline headings: "Title\n=====" or "Title\n-----"
+        if idx + 1 < len(lines) and _RST_UNDERLINE_RE.match(lines[idx + 1].strip()) and len(s) <= 80 and not s.startswith(("|", "+", "-")):
+            lvl = 1 if lines[idx + 1].strip().startswith("=") else 2
+            sec_starts.append((idx, lvl, s))
+            continue
         # Plain-text numbered headings (e.g. Google Docs / Word pastes: "1. System Overview", "3.1 Transmit (TX) Path")
         if idx == 0 or not lines[idx - 1].strip():
-            nm = _NUM_HEADING_RE.match(ln.strip())
+            nm = _NUM_HEADING_RE.match(s)
             if nm and not nm.group(2).rstrip().endswith("."):
                 lvl = min(4, nm.group(1).count(".") + 1)
                 sec_starts.append((idx, lvl, f"{nm.group(1)} {nm.group(2).strip()}"))
+                continue
+            # Standalone ALL-CAPS section heading (e.g. "REGISTER MAP", "CLOCKING ARCHITECTURE")
+            am = _ALLCAPS_HEADING_RE.match(s)
+            if am and any(ch.isalpha() for ch in s) and (idx + 1 >= len(lines) or not lines[idx + 1].strip() or lines[idx + 1].strip() != "---"):
+                if idx + 1 < len(lines) and not lines[idx + 1].strip() or idx == 0:
+                    sec_starts.append((idx, 1, s))
 
     if not sec_starts:
         doc.sections.append(
@@ -341,6 +381,46 @@ def parse_spec_doc(spec_text: str) -> ParsedSpecDoc:
                             rows[-1][last_k] = f"{prev}; {cs}".strip("; ")
                         else:
                             break
+                        j += 1
+                    if rows:
+                        doc.tables.append(
+                            SpecTable(
+                                section_id=sec.id,
+                                kind=sec.kind,
+                                line_start=t_start,
+                                line_end=sec.line_start + j - 1,
+                                headers=headers,
+                                rows=rows,
+                            )
+                        )
+                        i = j
+                        continue
+            # Detect space-aligned plain-text table (PDF / RFC copy-paste: >=2 cols separated by 2+ spaces)
+            if (
+                "\t" not in ln
+                and "|" not in s
+                and not s.startswith(("-", "*", "+", "#"))
+                and i + 1 < len(sec_lines)
+                and _MULTISPACE_SPLIT_RE.search(s)
+                and _MULTISPACE_SPLIT_RE.search(sec_lines[i + 1].strip())
+            ):
+                headers = [c.strip() for c in _MULTISPACE_SPLIT_RE.split(s) if c.strip()]
+                if len(headers) >= 2 and all(len(h) <= 32 for h in headers):
+                    t_start = sec.line_start + i
+                    rows = []
+                    j = i + 1
+                    while j < len(sec_lines):
+                        cs = sec_lines[j].strip()
+                        if not cs or cs.endswith("Export to Sheets") or "|" in cs:
+                            break
+                        vals = [c.strip() for c in _MULTISPACE_SPLIT_RE.split(cs) if c.strip()]
+                        if len(vals) < 2:
+                            break
+                        row = {
+                            (headers[k] if k < len(headers) and headers[k] else f"col_{k}"): vals[k]
+                            for k in range(min(len(headers), len(vals)))
+                        }
+                        rows.append(row)
                         j += 1
                     if rows:
                         doc.tables.append(

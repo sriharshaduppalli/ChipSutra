@@ -87,3 +87,40 @@ def test_sub_block_slice_prioritizes_matching_sections():
     assert "spi_shift_core" in txt
     assert "ST_IDLE" in txt
     assert len(txt) < len(full_rtl)
+
+
+def test_universal_formats_bom_rst_allcaps_multispace_and_split_csr():
+    from rtlgen.csr_gen import extract_register_specs, render_apb_csr_rtl
+
+    raw = (
+        "\ufeffSystem Overview\r\n"
+        "===============\r\n"
+        "Moves 32\u2013bit words \u201csafely\u201d \u2192 512\u00d732b.\r\n\r\n"
+        "CLOCKING\r\n\r\n"
+        "Clock   Freq      Source\r\n"
+        "sys_clk 200MHz    PLL\r\n"
+        "tx_clk  125MHz    PLL\r\n\r\n"
+        "## Register Map\r\n"
+        "| Offset | Name | Access | Reset | Field | Bits | Description |\r\n"
+        "|---|---|---|---|---|---|---|\r\n"
+        "| 0x00 | CTRL | RW | 0x0 | EN | [0] | Enable |\r\n"
+        "| 0x00 | CTRL | W1P | 0x0 | START | [1] | Start pulse |\r\n"
+        "| 0x04 | STATUS | W1C | 0x0 | DONE | [0] | Done sticky |\r\n"
+    )
+    doc = parse_spec_doc(raw)
+    titles = [s.title for s in doc.sections]
+    assert "System Overview" in titles
+    assert "CLOCKING" in titles
+    assert "Register Map" in titles
+    assert len(doc.tables) == 2
+    assert doc.tables[0].headers == ["Clock", "Freq", "Source"]
+    assert len(doc.tables[0].rows) == 2
+    assert "\r" not in doc.raw_text
+    assert "\ufeff" not in doc.raw_text
+
+    regs = extract_register_specs(doc)
+    assert len(regs) == 2
+    sv = render_apb_csr_rtl("split_col_csr", regs, sideband=True)
+    assert "rw_ctrl_en" in sv
+    assert "rw_ctrl_start" in sv or "w1p_ctrl_start" in sv
+    assert "hw_set_status_done" in sv

@@ -136,6 +136,7 @@ def extract_registers_from_table(table: SpecTable) -> List[RegisterSpec]:
         default_acc = "RO" if "RO" in reg_acc_raw and "RW" not in reg_acc_raw else _norm_access(reg_acc_raw, "RW")
         reset_val = _parse_int(rst_s, 0) & 0xFFFFFFFF
 
+        # Split columns: support both combined `Bitfield` strings and separate `Field` + `Bits` columns.
         fields: List[RegFieldSpec] = []
         for fm in _FIELD_RE.finditer(fld_s or ""):
             hi = int(fm.group(1))
@@ -151,6 +152,18 @@ def extract_registers_from_table(table: SpecTable) -> List[RegisterSpec]:
             )
             f_rst = (reset_val >> lo) & ((1 << (hi - lo + 1)) - 1)
             fields.append(RegFieldSpec(name=fname, msb=hi, lsb=lo, access=f_acc, reset=f_rst))
+
+        if not fields:
+            bits_s = _find_col(row, ("bits", "bit range", "pos"))
+            fname_s = _find_col(row, ("field",))
+            bm = re.search(r"\[\s*(\d+)\s*(?::\s*(\d+))?\s*\]", bits_s or "")
+            if bm and fname_s and fname_s.strip():
+                hi = int(bm.group(1))
+                lo = int(bm.group(2)) if bm.group(2) is not None else hi
+                fname = _clean_ident(fname_s, "field")
+                if fname.lower() not in ("reserved", "rsvd"):
+                    f_rst = (reset_val >> lo) & ((1 << (hi - lo + 1)) - 1)
+                    fields.append(RegFieldSpec(name=fname, msb=hi, lsb=lo, access=default_acc, reset=f_rst))
 
         key = (offset, reg_name.upper())
         if key in by_key:
