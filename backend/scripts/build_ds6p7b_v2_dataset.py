@@ -18,17 +18,18 @@ import json
 import os
 import random
 import re
-import shutil
 import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-ROOT = Path(__file__).resolve().parents[2]
-BACKEND = ROOT / "backend"
+BACKEND = Path(__file__).resolve().parents[1]
+ROOT = BACKEND.parent
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+
+from core.toolchain import has_tool
 
 from dv.contract import contract_from_spec
 from rtlgen import match_block_rtl_template
@@ -1072,7 +1073,7 @@ endmodule
 
 
 def _has_wsl_verilator() -> bool:
-    if shutil.which("wsl") is None:
+    if not has_tool("wsl"):
         return False
     r = subprocess.run(["wsl", "which", "verilator"], capture_output=True, text=True)
     return r.returncode == 0
