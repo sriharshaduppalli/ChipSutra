@@ -70,3 +70,30 @@ def test_augment_graph_with_custom_nodes_and_auto_cdc():
     assert "xor_core" in res["added_nodes"]
     assert len(res["cdc_inserted"]) == 1
     assert res["cdc_inserted"][0]["kind"] == "fifo_async_gray"
+
+
+def test_plaintext_tsv_bullet_fsm_and_ascii_box_fifos():
+    spec = (
+        "1. System Overview\n"
+        "| TX Async FIFO|    | RX Async FIFO|\n"
+        "|  (512 x 37b) |    |  (512 x 38b) |\n\n"
+        "2. TX MAC Finite State Machine (tx_clk domain):\n"
+        "• IDLE: wait\n"
+        "• PREAMBLE: send 0x55\n"
+        "• DATA: send payload\n\n"
+        "3. Control & Status Register (CSR) Map (APB3)\n"
+        "Offset\tRegister Name\tAccess\tReset Value\tBitfield Description\n"
+        "0x000\tMAC_CTRL\tRW\t0x0000_0000\t[0] TX_EN\n"
+        "[1] RX_EN\n"
+        "0x100\tCNT_TX_OK\tRO\t0x0000_0000\t32-bit counter\n"
+    )
+    g, rep = build_graph_from_spec(spec, top_name="eth_mac_mini")
+    assert "registers" in rep["claimed_kinds"]
+    assert "fsm" in rep["claimed_kinds"]
+    assert "fifo_async_gray" in rep["claimed_kinds"]
+    assert "eth_mac_mini_tx_fifo_async" in rep["deterministic_leaves"]
+    assert "eth_mac_mini_rx_fifo_async" in rep["deterministic_leaves"]
+    nmap = g.node_map()
+    assert nmap["eth_mac_mini_csr_bank"].attrs["addr_width"] == 12
+    assert nmap["eth_mac_mini_tx_fifo_async"].width == 37
+    assert nmap["eth_mac_mini_rx_fifo_async"].width == 38

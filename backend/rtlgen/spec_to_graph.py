@@ -37,22 +37,34 @@ _NAMED_ASYNC_FIFO_RE = re.compile(
     r"\b([A-Za-z]{2,8})\s+Async\s+FIFO\b[^\n(]*?\((\d{1,4})\s*[xX×]\s*(\d{1,3})\s*b?\)",
     re.IGNORECASE,
 )
+_BOX_FIFO_LABEL_RE = re.compile(r"\|\s*([A-Za-z]{2,8})\s+Async\s+FIFO\s*\|", re.IGNORECASE)
+_BOX_FIFO_DIM_RE = re.compile(r"\|\s*\(\s*(\d{1,4})\s*[xX×]\s*(\d{1,3})\s*b?\s*\)\s*\|")
 _BULLET_FSM_HDR_RE = re.compile(r"\b(TX|RX|[A-Z]{2,8})\s+MAC\s+Finite\s+State\s+Machine\b|\bFinite\s+State\s+Machine\b|\bFSM\b", re.IGNORECASE)
 _BULLET_STATE_RE = re.compile(r"^\s*[•\-*]\s*([A-Z][A-Z0-9_]{1,20})\s*:")
 
 
 def _extract_named_async_fifos(text: str) -> List[Tuple[str, int, int]]:
-    """Return unique `(label, depth, width)` tuples from `TX Async FIFO (512 x 37b)` style mentions."""
+    """Return unique `(label, depth, width)` tuples from prose and ASCII-box diagrams."""
     out: List[Tuple[str, int, int]] = []
     seen = set()
     for m in _NAMED_ASYNC_FIFO_RE.finditer(text or ""):
         lbl = m.group(1).lower()
         d = max(4, int(m.group(2)))
         w = max(1, int(m.group(3)))
-        if lbl in seen:
+        if lbl not in seen:
+            seen.add(lbl)
+            out.append((lbl, d, w))
+    # Multi-column ASCII diagram boxes: pair labels on line i with dimensions on line i+1.
+    lines = (text or "").splitlines()
+    for i in range(len(lines) - 1):
+        lbls = [m.group(1).lower() for m in _BOX_FIFO_LABEL_RE.finditer(lines[i])]
+        if not lbls:
             continue
-        seen.add(lbl)
-        out.append((lbl, d, w))
+        dims = [(max(4, int(m.group(1))), max(1, int(m.group(2)))) for m in _BOX_FIFO_DIM_RE.finditer(lines[i + 1])]
+        for lbl, (d, w) in zip(lbls, dims):
+            if lbl not in seen:
+                seen.add(lbl)
+                out.append((lbl, d, w))
     return out
 
 
