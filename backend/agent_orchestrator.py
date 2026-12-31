@@ -166,6 +166,22 @@ def _contract_to_reqs(c: Contract) -> List[Dict[str, Any]]:
 
 
 _ERR_CODE_RE = re.compile(r"%(?:Error|Warning)-[A-Z0-9_]+")
+_MODULE_DEF_RE = re.compile(r"^\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)\b", re.MULTILINE)
+
+
+def rtl_with_leaves(top_rtl: str, leaf_rtl: str) -> str:
+    """Combine leaf sub-block definitions with top RTL without duplicating module names."""
+    leaf = (leaf_rtl or "").strip()
+    top = top_rtl or ""
+    if not leaf:
+        return top
+    if leaf in top:
+        return top
+    top_mods = set(_MODULE_DEF_RE.findall(top))
+    leaf_mods = set(_MODULE_DEF_RE.findall(leaf))
+    if leaf_mods and leaf_mods.issubset(top_mods):
+        return top
+    return f"{leaf}\n\n{top}"
 
 
 def _record_verified_repair(
@@ -485,13 +501,7 @@ async def run_agentic_pipeline(
         await emit("spec2tb", "ok", "Generated independent spec2tb oracle (no RTL leaked)")
 
     def _rtl_with_leaves(top_rtl: str) -> str:
-        if not res.leaf_rtl:
-            return top_rtl
-        leaf = res.leaf_rtl.strip()
-        if not leaf or leaf in top_rtl:
-            return top_rtl
-        # Include any leaf module definitions not already embedded in top_rtl.
-        return f"{leaf}\n\n{top_rtl}"
+        return rtl_with_leaves(top_rtl, res.leaf_rtl)
 
     # 4) simulate (rtl, tb)
     if sim_fn is not None and res.rtl and res.tb_sv and not _over_budget(t0, res.steps, cfg):
@@ -524,11 +534,30 @@ async def run_agentic_pipeline(
             break
         prev_rtl = res.rtl
         prev_sim = dict(res.sim)
-        res.rtl = dbg["rtl"]
+        patched_rtl = str(dbg["rtl"])
+        if res.leaf_rtl:
+            leaf_mods = set(_MODULE_DEF_RE.findall(res.leaf_rtl))
+            patched_mods = set(_MODULE_DEF_RE.findall(patched_rtl))
+            if leaf_mods and leaf_mods.issubset(patched_mods):
+                res.leaf_rtl = ""
+        res.rtl = patched_rtl
         res.rtl_engine = f"{res.rtl_engine}+debug_patched"
         if sim_fn is not None:
             res.sim = await sim_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
-        sim_errs = [str(prev_sim.get("summary") or prev_sim.get("error") or "simulation failure")]
+        raw_errs = prev_sim.get("errors")
+        sim_errs = (
+            [str(e) for e in raw_errs if str(e).strip()][:5]
+            if isinstance(raw_errs, (list, tuple))
+            else []
+        )
+        if not sim_errs:
+            fallback_err = str(
+                prev_sim.get("summary")
+                or prev_sim.get("error")
+                or prev_sim.get("reason")
+                or "simulation failure"
+            )
+            sim_errs = [fallback_err]
         _record_verified_repair(
             dut_name=top,
             stage="sim_repair",
@@ -537,7 +566,7 @@ async def run_agentic_pipeline(
             errors=sim_errs,
             fixed_by=str(dbg.get("fixed_by") or "model"),
             verified=res.sim.get("sim_pass") is True,
-            fix_summary=str(dbg.get("summary") or f"Verified sim_repair patch for {top} (round {debug_rounds})"),
+            fix_summary=str(dbg.get("summary") or dbg.get("reason") or f"Verified sim_repair patch for {top} (round {debug_rounds})"),
         )
         mark(f"debug_r{debug_rounds}", s_t0)
         await emit(
@@ -574,9 +603,6 @@ async def run_agentic_pipeline(
 
     res.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 2)
     res.verdict = _compute_verdict(res)
-    res.goal_met, res.goal_gaps = evaluate_goal(res, active_goal)
-    if res.verdict == "verified_oss" and not res.goal_met and active_goal.min_mutation_kill_rate > 0:
-        res.verdict = "sim_pass_unproven"
     _pre_manifest = build_execution_manifest(res.to_dict())
     res.vplan = update_vplan_status(
         res.vplan,
@@ -585,6 +611,13 @@ async def run_agentic_pipeline(
         formal=res.formal,
         quality_tier=str(_pre_manifest.get("quality_tier") or "Q0"),
     )
+    res.goal_met, res.goal_gaps = evaluate_goal(res, active_goal)
+    if res.verdict == "verified_oss" and not res.goal_met:
+        if any(
+            g.startswith(("mutation_kill_rate:", "formal_not_passed", "vplan_open:"))
+            for g in res.goal_gaps
+        ):
+            res.verdict = "sim_pass_unproven"
     res.manifest = build_execution_manifest(res.to_dict())
     await emit(
         "verdict",
@@ -596,7 +629,7 @@ async def run_agentic_pipeline(
     return res
 
 
-def build_default_adapters() -> Dict[str, Any]:
+def build_default_adapters(*, methodology: str = "pure_sv") -> Dict[str, Any]:
     """Return real OSS-EDA adapters for `run_agentic_pipeline(...)`.
 
     - `spec2tb_fn`: strictly spec-only (renders from `Contract`, never sees RTL).
@@ -608,8 +641,14 @@ def build_default_adapters() -> Dict[str, Any]:
     from dv_verify import verify_testbench
     from tb_skeleton import render_class_sv_tb
 
+    use_uvm = str(methodology or "pure_sv").strip().lower() == "uvm"
+
     async def _spec2tb(spec_txt: str, spec: Contract, invariants: List[Dict[str, Any]]) -> str:
         mod = _contract_to_module(spec)
+        if use_uvm:
+            from tb_uvm_skeleton import render_uvm_smoke_tb
+
+            return render_uvm_smoke_tb(mod)
         return render_class_sv_tb(mod, cycles=16, seed=1)
 
     async def _sim(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:
@@ -635,17 +674,21 @@ def build_default_adapters() -> Dict[str, Any]:
         dbg = await repair_design(
             [(f"{top}.sv", rtl)],
             tb_sv,
-            top=top,
+            top_module=top,
             tb_name=f"{top}_tb.sv",
         )
-        patched_rtl = ""
-        if dbg.get("patched") and dbg.get("rtl_sources"):
-            patched_rtl = dbg["rtl_sources"][0][1]
+        patched_rtl = str(dbg.get("patched_rtl") or "")
+        is_patched = bool(dbg.get("status") == "repaired" and patched_rtl.strip())
+        chosen = dbg.get("chosen") if isinstance(dbg.get("chosen"), dict) else {}
+        src = str(chosen.get("source") or ("llm" if dbg.get("llm_used") else "deterministic"))
         return {
-            "patched": bool(dbg.get("patched")),
-            "rtl": patched_rtl,
-            "strategy": dbg.get("strategy"),
+            "patched": is_patched,
+            "rtl": patched_rtl if is_patched else "",
+            "status": dbg.get("status"),
+            "strategy": chosen.get("op") or src,
+            "fixed_by": "model" if src == "llm" else "deterministic",
             "reason": dbg.get("reason"),
+            "summary": dbg.get("reason") or "",
         }
 
     async def _mutate(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:

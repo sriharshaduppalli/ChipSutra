@@ -285,3 +285,72 @@ def test_agent_goal_met_when_all_bars_pass():
     assert res.verdict == "verified_oss"
 
 
+def test_rtl_with_leaves_deduplicates_by_module_name():
+    from agent_orchestrator import rtl_with_leaves
+
+    leaf = "module sub_a(input logic x, output logic y);\n  assign y = x;\nendmodule"
+    top_reformatted = (
+        "module sub_a (input logic x, output logic y);\n"
+        "  assign y = ~x;\nendmodule\n\n"
+        "module top(input logic a, output logic b);\n  sub_a u(.x(a), .y(b));\nendmodule"
+    )
+    merged = rtl_with_leaves(top_reformatted, leaf)
+    assert merged == top_reformatted
+    assert merged.count("module sub_a") == 1
+
+
+def test_agent_goal_downgrades_on_formal_failure_even_without_mutation_bar():
+    from agent_orchestrator import AgentGoal
+
+    async def tb_fn(spec_text, spec, inv):
+        return "module sat_add_8_tb; endmodule"
+
+    async def sim_fn(rtl, tb_sv, top):
+        return {"ok": True, "sim_pass": True}
+
+    async def mut_fn(rtl, tb_sv, top):
+        return {"killed": 2, "total": 4, "kill_rate": 0.5}
+
+    res = asyncio.run(
+        run_agentic_pipeline(
+            SAT_ADD_SPEC,
+            goal=AgentGoal(target_verdict="verified_oss", min_mutation_kill_rate=0.0, require_formal_pass=True),
+            rtl_check_fn=_ok_check,
+            spec2tb_fn=tb_fn,
+            sim_fn=sim_fn,
+            mutate_fn=mut_fn,
+        )
+    )
+    assert res.goal_met is False
+    assert "formal_not_passed" in res.goal_gaps
+    assert res.verdict == "sim_pass_unproven"
+
+
+def test_default_debug_adapter_matches_repair_design_contract(monkeypatch):
+    import debug_agent
+    from agent_orchestrator import build_default_adapters
+
+    seen = {}
+
+    async def fake_repair(rtl_sources, tb_sv, *, top_module=None, tb_name="dut_tb.sv", **kwargs):
+        seen["top_module"] = top_module
+        seen["tb_name"] = tb_name
+        return {
+            "status": "repaired",
+            "patched_rtl": "module dut(output logic y); assign y = 1'b1; endmodule",
+            "chosen": {"op": "invert_const", "source": "cone"},
+            "llm_used": False,
+            "reason": "line 1: fixed constant",
+        }
+
+    monkeypatch.setattr(debug_agent, "repair_design", fake_repair)
+    adapters = build_default_adapters()
+    out = asyncio.run(adapters["debug_fn"]("module dut; endmodule", "module dut_tb; endmodule", "dut", {"errors": ["boom"]}))
+    assert seen == {"top_module": "dut", "tb_name": "dut_tb.sv"}
+    assert out["patched"] is True
+    assert out["fixed_by"] == "deterministic"
+    assert out["strategy"] == "invert_const"
+    assert "assign y = 1'b1" in out["rtl"]
+
+
+

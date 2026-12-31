@@ -9032,6 +9032,8 @@ class AgentRunIn(BaseModel):
     target_verdict: str = Field("verified_oss")
     min_mutation_kill_rate: float = Field(0.60, ge=0.0, le=1.0)
     require_formal_pass: bool = Field(False)
+    require_vplan_closed: bool = Field(False)
+    methodology: str = Field("pure_sv")
     max_wall_s: float = Field(300.0, ge=5.0, le=600.0)
 
 
@@ -9058,6 +9060,8 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         target_verdict=inp.target_verdict if inp.target_verdict in ("draft", "sim_pass", "verified_oss") else "verified_oss",
         min_mutation_kill_rate=inp.min_mutation_kill_rate,
         require_formal_pass=inp.require_formal_pass,
+        require_vplan_closed=inp.require_vplan_closed,
+        methodology="uvm" if str(inp.methodology or "").strip().lower() == "uvm" else "pure_sv",
     )
 
     def _build_spec2rtl_prompt(prompt_or_spec: str, spec_contract) -> str:
@@ -9140,9 +9144,9 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
 
         async def _run():
             try:
-                from agent_orchestrator import build_default_adapters
+                from agent_orchestrator import build_default_adapters, rtl_with_leaves
 
-                adapters = build_default_adapters()
+                adapters = build_default_adapters(methodology=goal.methodology)
                 async with acquire_compute_slot("eda", user_id=user["id"]):
                     res = await run_agentic_pipeline(
                         inp.spec_text,
@@ -9158,7 +9162,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                     from tb_promote import auto_promote_verified
 
                     promotion = auto_promote_verified(
-                        rtl=res.rtl,
+                        rtl=rtl_with_leaves(res.rtl, res.leaf_rtl),
                         tb_sv=res.tb_sv,
                         verdict=res.verdict,
                         mutation=res.mutation,
