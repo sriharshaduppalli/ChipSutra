@@ -35,6 +35,12 @@ from rtlgen import (
     synthesize_sub_blocks,
 )
 from spec_kg import build_spec_kg, spec_kg_summary
+from spec_nlp import (
+    audit_req_coverage,
+    lint_spec_conflicts,
+    parse_spec_doc,
+    slice_spec_for_stage,
+)
 from tb_spec_fill import detect_spec_invariants, render_spec_invariant_sva
 
 Spec2RtlFn = Callable[[str, Contract], Awaitable[str]]
@@ -167,54 +173,24 @@ def _contract_to_reqs(c: Contract) -> List[Dict[str, Any]]:
 
 _ERR_CODE_RE = re.compile(r"%(?:Error|Warning)-[A-Z0-9_]+")
 _MODULE_DEF_RE = re.compile(r"^\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)\b", re.MULTILINE)
-_DROP_SECTION_RE = re.compile(
-    r"(verification plan|exit criteria|non-goals|document id|overview & goals|using these specs|scenario [a-z]|integration & sign-off)",
-    re.IGNORECASE,
-)
 
 
 def compact_spec_for_llm(spec_text: str, *, max_chars: int = 2400) -> str:
-    """Trim verbose MAS prose/ASCII diagrams/verification plans before LLM prefill.
+    """Return a stage-routed RTL slice without losing data in the parsed SpecDoc.
 
-    Short specs (<= max_chars) are returned unchanged. Long MAS documents drop
-    non-RTL sections and code-block ASCII art while preserving module/ports,
-    register maps, FSM/micro-architecture, requirements, and invariants.
+    Short specs (<= max_chars) are returned unchanged. Longer MAS specs route
+    all design-relevant sections verbatim (ports, registers, address map, FSM,
+    CDC, IRQs, corner cases, invariants) while keeping verification plans in
+    the `tb`/`formal` slices.
     """
     raw = (spec_text or "").strip()
     if len(raw) <= max_chars:
         return raw
-    kept: List[str] = []
-    skip_section = False
-    in_fence = False
-    fence_lines: List[str] = []
-    for ln in raw.splitlines():
-        stripped = ln.strip()
-        if stripped.startswith("```"):
-            if in_fence:
-                # Drop ASCII box-art fences from long MAS docs.
-                block = "\n".join(fence_lines)
-                if not ("+---" in block or "-->" in block or "<--" in block):
-                    kept.extend(fence_lines)
-                fence_lines = []
-                in_fence = False
-            else:
-                in_fence = True
-            continue
-        if in_fence:
-            fence_lines.append(ln)
-            continue
-        if stripped.startswith("#"):
-            skip_section = bool(_DROP_SECTION_RE.search(stripped))
-            if not skip_section:
-                kept.append(stripped)
-            continue
-        if skip_section or stripped == "---":
-            continue
-        if stripped:
-            kept.append(ln.rstrip())
-    out = "\n".join(kept).strip()
+    doc = parse_spec_doc(raw)
+    rtl_slice, _ids = slice_spec_for_stage(doc, "rtl", include_ascii=False)
+    out = rtl_slice.strip() or raw
     if len(out) > max_chars:
-        out = out[:max_chars].rstrip() + "\n... [truncated for RTL prompt budget]"
+        out = out[:max_chars].rstrip() + "\n... [routed slice capped for prompt budget; full doc preserved in spec_kg]"
     return out
 
 
@@ -380,6 +356,18 @@ async def run_agentic_pipeline(
     }
     kg = build_spec_kg(spec_ir_dict, spec_text, module_name=top)
     res.spec_kg = spec_kg_summary(kg)
+    nlp_doc = parse_spec_doc(spec_text)
+    _, _rtl_ids = slice_spec_for_stage(nlp_doc, "rtl", include_ascii=False)
+    _, _tb_ids = slice_spec_for_stage(nlp_doc, "tb", include_ascii=False)
+    _, _formal_ids = slice_spec_for_stage(nlp_doc, "formal", include_ascii=False)
+    nlp_audit = audit_req_coverage(nlp_doc, {"rtl": _rtl_ids, "tb": _tb_ids, "formal": _formal_ids})
+    nlp_conflicts = lint_spec_conflicts(nlp_doc)
+    res.spec_kg["nlp"] = {
+        **nlp_doc.summary(),
+        "lossless": nlp_audit["lossless"],
+        "uncovered_sections": nlp_audit["uncovered_sections"],
+        "conflicts": nlp_conflicts,
+    }
     res.invariants = detect_spec_invariants(mod_dict, reqs)
     res.invariant_sva = render_spec_invariant_sva(mod_dict, reqs)
     res.hsir = build_hsir(spec_text, contract=spec).to_dict()
