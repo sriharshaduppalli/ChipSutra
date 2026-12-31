@@ -25,7 +25,7 @@ _SECTION_KIND_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("ports", re.compile(r"\b(port|interface|external\s+port|pinout)\b", re.I)),
     ("registers", re.compile(r"\b(register\s+map|csr|reg\s+map|bitfield)\b", re.I)),
     ("address_map", re.compile(r"\b(address\s+map|memory\s+map|decode)\b", re.I)),
-    ("fsm", re.compile(r"\b(fsm|state\s+machine|next-state|truth\s+table|timing)\b", re.I)),
+    ("fsm", re.compile(r"\b(fsm|state\s+machine|states?|next-state|truth\s+table|timing)\b", re.I)),
     ("cdc", re.compile(r"\b(cdc|clock\s*&\s*reset|clock\s+domain|reset\s+architecture|reset\s+policy)\b", re.I)),
     ("interrupts", re.compile(r"\b(interrupt|irq\s+map|irq\s+matrix|aggregation)\b", re.I)),
     ("corner_cases", re.compile(r"\b(corner\s+case|error\s+handling|guard|edge\s+case)\b", re.I)),
