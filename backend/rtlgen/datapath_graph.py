@@ -1,23 +1,29 @@
 """Typed Dataflow / Architecture IR Graph (`nodes` + `edges`) -> SystemVerilog RTL.
 
 Pure-Python intermediate representation bridging arbitrary user specifications
-and tool-verified SystemVerilog:
-  - `DataflowNode` & `DataflowEdge` carry bit-widths, clock domains, and ops.
-  - `validate()` catches unknown refs, width mismatches, undriven outputs, and
-    unsynchronized clock-domain crossings BEFORE emitting a single line of RTL.
-  - `render_sv()` deterministically emits Verilator `-Wall` clean IEEE 1800
-    SystemVerilog with explicit `logic` wires (0 LLM tokens).
-  - `build_counter_datapath_from_spec()` extracts stream/event counter graphs
-    directly from prose specs (e.g. `axis_pkt_counter`).
+and tool-verified SystemVerilog across DG-1 through DG-4:
+  - DG-1: `DataflowNode` & `DataflowEdge` with bit-widths, clock domains, ops,
+    `validate()` (unknown refs, width mismatches, undriven outputs, unsync CDC),
+    and deterministic `render_sv()` (0 LLM tokens).
+  - DG-2: First-class leaf node kinds unifying M1-M5 and common datapath blocks:
+    `csr_bank`, `addr_decode`, `irq_ctrl`, `fsm`, `fifo_sync`, `fifo_async_gray`,
+    `skid_buf`, `shift_reg`, `lfsr`.
+  - DG-3: `insert_cdc_synchronizers()` automatically inserts `cdc_2ff`,
+    `cdc_pulse_toggle`, or `fifo_async_gray` on any edge where `src.clock != dst.clock`.
+  - DG-4: Hybrid `custom_op` node synthesis via `build_custom_op_prompt()` and
+    `synthesize_custom_op()`, sending only a node's boundary edges + linked
+    `REQ-NNN` clause to an LLM and plugging the lint-clean leaf into the hierarchy.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 _IDENT_CLEAN_RE = re.compile(r"[^A-Za-z0-9_]")
-_SUPPORTED_KINDS = {
+_CODE_FENCE_RE = re.compile(r"```(?:systemverilog|verilog|sv)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+
+_PRIMITIVE_KINDS = {
     "input",
     "output",
     "const",
@@ -29,7 +35,23 @@ _SUPPORTED_KINDS = {
     "reg",
     "counter",
     "cdc_2ff",
+    "cdc_pulse_toggle",
 }
+
+_LEAF_KINDS = {
+    "csr_bank",
+    "addr_decode",
+    "irq_ctrl",
+    "fsm",
+    "fifo_sync",
+    "fifo_async_gray",
+    "skid_buf",
+    "shift_reg",
+    "lfsr",
+    "custom_op",
+}
+
+_SUPPORTED_KINDS = _PRIMITIVE_KINDS | _LEAF_KINDS
 
 
 def _clean_ident(raw: str, fallback: str = "sig") -> str:
@@ -42,10 +64,323 @@ def _width_decl(width: int) -> str:
     return f"[{width - 1}:0] " if width > 1 else ""
 
 
+def _extract_sv_block(raw: str) -> str:
+    m = _CODE_FENCE_RE.search(raw or "")
+    text = m.group(1) if m else (raw or "")
+    text = text.strip()
+    return f"{text}\n" if text else ""
+
+
+def _is_cdc_safe_dst(kind: str) -> bool:
+    return kind.startswith("cdc_") or kind == "fifo_async_gray"
+
+
+# ---------------------------------------------------------------------------
+# Built-in deterministic leaf RTL generators (DG-2)
+# ---------------------------------------------------------------------------
+
+def render_fifo_sync_sv(module_name: str, *, width: int = 8, depth: int = 8) -> str:
+    """Emit synthesizable, Verilator `-Wall` clean synchronous FIFO."""
+    mod = _clean_ident(module_name, "fifo_sync")
+    w = max(1, int(width))
+    d = max(2, int(depth))
+    aw = max(1, (d - 1).bit_length())
+    pw = aw + 1
+    d_lit = f"{pw}'d{d}"
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (fifo_sync {d}x{w}).",
+        f"module {mod} (",
+        "  input  logic             clk,",
+        "  input  logic             rst_n,",
+        "  input  logic             wr_en,",
+        f"  input  logic {_width_decl(w)}wr_data,",
+        "  input  logic             rd_en,",
+        f"  output logic {_width_decl(w)}rd_data,",
+        "  output logic             full,",
+        "  output logic             empty",
+        ");",
+        f"  logic {_width_decl(w)}mem [0:{d - 1}];",
+        f"  logic [{aw - 1}:0] wr_ptr, rd_ptr;",
+        f"  logic [{pw - 1}:0] count;",
+        "",
+        f"  assign full  = (count == {d_lit});",
+        f"  assign empty = (count == {pw}'d0);",
+        "  assign rd_data = mem[rd_ptr];",
+        "",
+        "  wire do_wr = wr_en && !full;",
+        "  wire do_rd = rd_en && !empty;",
+        "",
+        "  always_ff @(posedge clk) begin",
+        "    if (!rst_n) begin",
+        f"      wr_ptr <= {aw}'d0;",
+        f"      rd_ptr <= {aw}'d0;",
+        f"      count  <= {pw}'d0;",
+        "    end else begin",
+        "      if (do_wr) begin",
+        "        mem[wr_ptr] <= wr_data;",
+        f"        wr_ptr <= (wr_ptr == {aw}'d{d - 1}) ? {aw}'d0 : wr_ptr + {aw}'d1;",
+        "      end",
+        "      if (do_rd) begin",
+        f"        rd_ptr <= (rd_ptr == {aw}'d{d - 1}) ? {aw}'d0 : rd_ptr + {aw}'d1;",
+        "      end",
+        "      case ({do_wr, do_rd})",
+        f"        2'b10: count <= count + {pw}'d1;",
+        f"        2'b01: count <= count - {pw}'d1;",
+        "        default: count <= count;",
+        "      endcase",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_fifo_async_gray_sv(module_name: str, *, width: int = 8, depth: int = 4) -> str:
+    """Emit synthesizable, Verilator `-Wall` clean Gray-coded async FIFO (power-of-2 depth)."""
+    mod = _clean_ident(module_name, "fifo_async_gray")
+    w = max(1, int(width))
+    # Round up to power of 2 >= 4
+    d = 4
+    while d < max(4, int(depth)):
+        d <<= 1
+    aw = (d - 1).bit_length()
+    pw = aw + 1
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (fifo_async_gray {d}x{w}).",
+        f"module {mod} (",
+        "  input  logic             wr_clk,",
+        "  input  logic             wr_rst_n,",
+        "  input  logic             wr_en,",
+        f"  input  logic {_width_decl(w)}wr_data,",
+        "  output logic             full,",
+        "  input  logic             rd_clk,",
+        "  input  logic             rd_rst_n,",
+        "  input  logic             rd_en,",
+        f"  output logic {_width_decl(w)}rd_data,",
+        "  output logic             empty",
+        ");",
+        f"  logic {_width_decl(w)}mem [0:{d - 1}];",
+        f"  logic [{pw - 1}:0] wr_bin, wr_gray, rd_gray_sync1, rd_gray_sync2;",
+        f"  logic [{pw - 1}:0] rd_bin, rd_gray, wr_gray_sync1, wr_gray_sync2;",
+        "",
+        f"  wire [{pw - 1}:0] wr_bin_next  = wr_bin + {{ {aw}'d0, (wr_en && !full) }};",
+        f"  wire [{pw - 1}:0] wr_gray_next = (wr_bin_next >> 1) ^ wr_bin_next;",
+        f"  wire [{pw - 1}:0] rd_bin_next  = rd_bin + {{ {aw}'d0, (rd_en && !empty) }};",
+        f"  wire [{pw - 1}:0] rd_gray_next = (rd_bin_next >> 1) ^ rd_bin_next;",
+        "",
+        f"  assign full    = (wr_gray == {{~rd_gray_sync2[{pw - 1}:{pw - 2}], rd_gray_sync2[{pw - 3}:0]}});",
+        "  assign empty   = (rd_gray == wr_gray_sync2);",
+        f"  assign rd_data = mem[rd_bin[{aw - 1}:0]];",
+        "",
+        "  always_ff @(posedge wr_clk) begin",
+        "    if (!wr_rst_n) begin",
+        f"      wr_bin <= {pw}'d0; wr_gray <= {pw}'d0;",
+        f"      rd_gray_sync1 <= {pw}'d0; rd_gray_sync2 <= {pw}'d0;",
+        "    end else begin",
+        f"      if (wr_en && !full) mem[wr_bin[{aw - 1}:0]] <= wr_data;",
+        "      wr_bin <= wr_bin_next;",
+        "      wr_gray <= wr_gray_next;",
+        "      rd_gray_sync1 <= rd_gray;",
+        "      rd_gray_sync2 <= rd_gray_sync1;",
+        "    end",
+        "  end",
+        "",
+        "  always_ff @(posedge rd_clk) begin",
+        "    if (!rd_rst_n) begin",
+        f"      rd_bin <= {pw}'d0; rd_gray <= {pw}'d0;",
+        f"      wr_gray_sync1 <= {pw}'d0; wr_gray_sync2 <= {pw}'d0;",
+        "    end else begin",
+        "      rd_bin <= rd_bin_next;",
+        "      rd_gray <= rd_gray_next;",
+        "      wr_gray_sync1 <= wr_gray;",
+        "      wr_gray_sync2 <= wr_gray_sync1;",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_skid_buf_sv(module_name: str, *, width: int = 32) -> str:
+    """Emit synthesizable, Verilator `-Wall` clean AXI4-Stream 2-entry skid buffer."""
+    mod = _clean_ident(module_name, "skid_buf")
+    w = max(1, int(width))
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (skid_buf width={w}).",
+        f"module {mod} (",
+        "  input  logic             clk,",
+        "  input  logic             rst_n,",
+        "  input  logic             s_tvalid,",
+        "  output logic             s_tready,",
+        f"  input  logic {_width_decl(w)}s_tdata,",
+        "  output logic             m_tvalid,",
+        "  input  logic             m_tready,",
+        f"  output logic {_width_decl(w)}m_tdata",
+        ");",
+        "  logic             main_valid, skid_valid;",
+        f"  logic {_width_decl(w)}main_data, skid_data;",
+        "",
+        "  assign m_tvalid = main_valid;",
+        "  assign m_tdata  = main_data;",
+        "  assign s_tready = !skid_valid;",
+        "",
+        "  always_ff @(posedge clk) begin",
+        "    if (!rst_n) begin",
+        "      main_valid <= 1'b0;",
+        "      skid_valid <= 1'b0;",
+        f"      main_data  <= {w}'d0;",
+        f"      skid_data  <= {w}'d0;",
+        "    end else begin",
+        "      if (skid_valid) begin",
+        "        if (m_tready) begin",
+        "          main_data  <= skid_data;",
+        "          main_valid <= 1'b1;",
+        "          skid_valid <= 1'b0;",
+        "        end",
+        "      end else if (main_valid) begin",
+        "        if (m_tready) begin",
+        "          main_valid <= s_tvalid;",
+        "          if (s_tvalid) main_data <= s_tdata;",
+        "        end else if (s_tvalid) begin",
+        "          skid_valid <= 1'b1;",
+        "          skid_data  <= s_tdata;",
+        "        end",
+        "      end else if (s_tvalid) begin",
+        "        main_valid <= 1'b1;",
+        "        main_data  <= s_tdata;",
+        "      end",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_shift_reg_sv(module_name: str, *, width: int = 8, direction: str = "left") -> str:
+    """Emit synthesizable, Verilator `-Wall` clean PISO/SIPO shift register."""
+    mod = _clean_ident(module_name, "shift_reg")
+    w = max(2, int(width))
+    is_left = (direction or "left").lower() != "right"
+    shift_expr = f"{{q[{w - 2}:0], ser_in}}" if is_left else f"{{ser_in, q[{w - 1}:1]}}"
+    ser_out_expr = f"q[{w - 1}]" if is_left else "q[0]"
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (shift_reg width={w}, dir={'left' if is_left else 'right'}).",
+        f"module {mod} (",
+        "  input  logic             clk,",
+        "  input  logic             rst_n,",
+        "  input  logic             load,",
+        "  input  logic             shift_en,",
+        "  input  logic             ser_in,",
+        f"  input  logic {_width_decl(w)}par_in,",
+        f"  output logic {_width_decl(w)}q,",
+        "  output logic             ser_out",
+        ");",
+        f"  assign ser_out = {ser_out_expr};",
+        "  always_ff @(posedge clk) begin",
+        f"    if (!rst_n) q <= {w}'d0;",
+        "    else if (load) q <= par_in;",
+        f"    else if (shift_en) q <= {shift_expr};",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_lfsr_sv(
+    module_name: str,
+    *,
+    width: int = 8,
+    taps: Optional[List[int]] = None,
+    seed: int = 1,
+) -> str:
+    """Emit synthesizable, Verilator `-Wall` clean Fibonacci LFSR."""
+    mod = _clean_ident(module_name, "lfsr")
+    w = max(2, int(width))
+    if not taps:
+        default_taps = {
+            4: [3, 2],
+            8: [7, 5, 4, 3],
+            15: [14, 13],
+            16: [15, 13, 12, 10],
+            32: [31, 21, 1, 0],
+        }
+        taps = default_taps.get(w, [w - 1, max(0, w - 2)])
+    tap_expr = " ^ ".join(f"q[{t}]" for t in taps if 0 <= t < w) or f"q[{w - 1}]"
+    seed_val = max(1, int(seed)) & ((1 << w) - 1)
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (lfsr width={w}, taps={taps}).",
+        f"module {mod} (",
+        "  input  logic             clk,",
+        "  input  logic             rst_n,",
+        "  input  logic             en,",
+        f"  output logic {_width_decl(w)}q",
+        ");",
+        f"  wire feedback = {tap_expr};",
+        "  always_ff @(posedge clk) begin",
+        f"    if (!rst_n) q <= {w}'d{seed_val};",
+        f"    else if (en) q <= {{q[{w - 2}:0], feedback}};",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def _render_leaf_sv(node: "DataflowNode") -> Optional[str]:
+    """Dispatch a DG-2/DG-4 leaf node to its deterministic or synthesized SV renderer."""
+    mod = _clean_ident(node.attrs.get("module_name") or node.id, node.id)
+    k = node.kind
+    if k == "csr_bank":
+        from rtlgen.csr_gen import render_apb_csr_rtl
+        return render_apb_csr_rtl(
+            mod,
+            node.attrs.get("regs", []),
+            addr_width=int(node.attrs.get("addr_width", 8)),
+            sideband=bool(node.attrs.get("sideband", False)),
+        )
+    if k == "addr_decode":
+        from rtlgen.addr_decode_gen import render_apb_addr_decode_rtl
+        return render_apb_addr_decode_rtl(
+            mod,
+            node.attrs.get("slots", []),
+            addr_width=int(node.attrs.get("addr_width", 32)),
+            trap_data=int(node.attrs.get("trap_data", 0xDEADBEEF)),
+        )
+    if k == "irq_ctrl":
+        from rtlgen.irq_ctrl_gen import render_irq_ctrl_rtl
+        return render_irq_ctrl_rtl(
+            mod,
+            int(node.attrs.get("irq_width", node.width)),
+            node.attrs.get("sources", []),
+            addr_width=int(node.attrs.get("addr_width", 8)),
+        )
+    if k == "fsm":
+        from rtlgen.fsm_gen import render_fsm_rtl
+        return render_fsm_rtl(mod, node.attrs.get("states", []))
+    if k == "fifo_sync":
+        return render_fifo_sync_sv(mod, width=node.width, depth=int(node.attrs.get("depth", 8)))
+    if k == "fifo_async_gray":
+        return render_fifo_async_gray_sv(mod, width=node.width, depth=int(node.attrs.get("depth", 4)))
+    if k == "skid_buf":
+        return render_skid_buf_sv(mod, width=node.width)
+    if k == "shift_reg":
+        return render_shift_reg_sv(mod, width=node.width, direction=str(node.attrs.get("direction", "left")))
+    if k == "lfsr":
+        return render_lfsr_sv(
+            mod,
+            width=node.width,
+            taps=node.attrs.get("taps"),
+            seed=int(node.attrs.get("seed", 1)),
+        )
+    if k == "custom_op":
+        sv = node.attrs.get("sv")
+        return str(sv) if sv else None
+    return None
+
+
 @dataclass
 class DataflowNode:
     id: str
-    kind: str  # input|output|const|op_and|op_or|op_xor|op_not|mux2|reg|counter|cdc_2ff
+    kind: str
     width: int = 1
     clock: str = ""
     reset: str = ""
@@ -66,7 +401,7 @@ class DataflowNode:
 class DataflowEdge:
     src: str
     dst: str
-    port: str = "in"  # in|a|b|sel|en|clear|d
+    port: str = "in"  # in|a|b|sel|en|clear|d|...
     width: int = 1
     label: str = ""
 
@@ -117,8 +452,11 @@ class DataflowGraph:
                 out.setdefault(e.port, []).append(e)
         return out
 
+    def outgoing(self, node_id: str) -> List[DataflowEdge]:
+        return [e for e in self.edges if e.src == node_id]
+
     def validate(self) -> List[Dict[str, Any]]:
-        """Check structural, width, undriven, and CDC invariants before RTL emission."""
+        """Check structural, width, undriven, CDC, and custom_op invariants before RTL emission."""
         issues: List[Dict[str, Any]] = []
         nmap = self.node_map()
         if len(nmap) != len(self.nodes):
@@ -127,6 +465,8 @@ class DataflowGraph:
         for n in self.nodes:
             if n.kind not in _SUPPORTED_KINDS:
                 issues.append({"kind": "unsupported_node_kind", "node": n.id, "node_kind": n.kind})
+            if n.kind == "custom_op" and not n.attrs.get("sv"):
+                issues.append({"kind": "unsynthesized_custom_op", "node": n.id})
 
         driven_nodes = {e.dst for e in self.edges}
         for n in self.nodes:
@@ -138,7 +478,7 @@ class DataflowGraph:
                 issues.append({"kind": "dangling_edge", "src": e.src, "dst": e.dst})
                 continue
             sn, dn = nmap[e.src], nmap[e.dst]
-            if e.port in ("d", "in") and dn.kind in ("output", "reg", "cdc_2ff") and sn.width != dn.width:
+            if e.port in ("d", "in") and dn.kind in ("output", "reg", "cdc_2ff", "cdc_pulse_toggle") and sn.width != dn.width:
                 issues.append(
                     {
                         "kind": "width_mismatch",
@@ -148,8 +488,8 @@ class DataflowGraph:
                         "dst_width": dn.width,
                     }
                 )
-            # Flag clock-domain crossing not going through a `cdc_*` node.
-            if sn.clock and dn.clock and sn.clock != dn.clock and not dn.kind.startswith("cdc_"):
+            # Flag clock-domain crossing not going through a `cdc_*` or `fifo_async_gray` node.
+            if sn.clock and dn.clock and sn.clock != dn.clock and not _is_cdc_safe_dst(dn.kind):
                 issues.append(
                     {
                         "kind": "unsync_cdc_crossing",
@@ -161,6 +501,123 @@ class DataflowGraph:
                 )
         return issues
 
+    def insert_cdc_synchronizers(self) -> List[Dict[str, Any]]:
+        """DG-3: Auto-insert `cdc_2ff`, `cdc_pulse_toggle`, or `fifo_async_gray` on cross-clock edges."""
+        nmap = self.node_map()
+        inserted: List[Dict[str, Any]] = []
+        new_edges: List[DataflowEdge] = []
+        seq = 0
+        for e in list(self.edges):
+            sn, dn = nmap.get(e.src), nmap.get(e.dst)
+            if (
+                sn is not None
+                and dn is not None
+                and sn.clock
+                and dn.clock
+                and sn.clock != dn.clock
+                and not _is_cdc_safe_dst(dn.kind)
+            ):
+                seq += 1
+                is_pulse = (e.label == "pulse") or bool(sn.attrs.get("is_pulse"))
+                if is_pulse and sn.width == 1:
+                    sync_kind = "cdc_pulse_toggle"
+                elif sn.width > 1:
+                    sync_kind = "fifo_async_gray"
+                else:
+                    sync_kind = "cdc_2ff"
+
+                sync_id = f"cdc_{sync_kind}_{sn.id}_to_{dn.id}_{seq}"
+                sync_node = DataflowNode(
+                    id=sync_id,
+                    kind=sync_kind,
+                    width=sn.width,
+                    clock=dn.clock,
+                    reset=dn.reset,
+                    attrs={
+                        "src_clock": sn.clock,
+                        "dst_clock": dn.clock,
+                        "src_reset": sn.reset,
+                        "auto_inserted": True,
+                        "depth": int(sn.attrs.get("cdc_depth", 4)),
+                    },
+                )
+                self.nodes.append(sync_node)
+                nmap[sync_id] = sync_node
+                in_port = "wr_data" if sync_kind == "fifo_async_gray" else "in"
+                new_edges.append(DataflowEdge(src=e.src, dst=sync_id, port=in_port, width=sn.width, label=e.label))
+                new_edges.append(DataflowEdge(src=sync_id, dst=e.dst, port=e.port, width=sn.width, label=e.label))
+                inserted.append({
+                    "sync_node": sync_id,
+                    "kind": sync_kind,
+                    "src": e.src,
+                    "dst": e.dst,
+                    "src_clock": sn.clock,
+                    "dst_clock": dn.clock,
+                    "width": sn.width,
+                })
+            else:
+                new_edges.append(e)
+        self.edges = new_edges
+        return inserted
+
+    def build_custom_op_prompt(self, node_id: str) -> str:
+        """DG-4: Build a scoped synthesis prompt using only boundary edges + linked REQ clause."""
+        nmap = self.node_map()
+        if node_id not in nmap:
+            raise KeyError(f"Unknown node_id: {node_id}")
+        n = nmap[node_id]
+        mod = _clean_ident(n.attrs.get("module_name") or n.id, n.id)
+        inc = [e for es in self.incoming(node_id).values() for e in es]
+        out = self.outgoing(node_id)
+        req_id = n.attrs.get("req_id", "")
+        req_clause = n.attrs.get("req_clause", "")
+
+        in_lines = [f"- {e.port} ({e.src}): logic {_width_decl(e.width)}[{nmap[e.src].clock or n.clock or 'clk'}]" for e in inc if e.src in nmap]
+        out_lines = [f"- {e.dst}: logic {_width_decl(e.width)}[{nmap[e.dst].clock or n.clock or 'clk'}]" for e in out if e.dst in nmap]
+        return "\n".join([
+            f"Synthesize ONE synthesizable IEEE 1800 SystemVerilog module named `{mod}`.",
+            "Requirements:",
+            f"- Clock: `{n.clock or 'clk'}`  Reset: `{n.reset or 'rst_n'}` (synchronous active-low)",
+            f"- Linked clause ({req_id or 'UNSPECIFIED'}): {req_clause or 'Implement node contract cleanly.'}",
+            "Incoming edges:",
+            *(in_lines or ["- (none)"]),
+            "Outgoing edges:",
+            *(out_lines or ["- (none)"]),
+            "Return ONLY clean SystemVerilog inside a single ```systemverilog block (no TB, no TODO).",
+        ])
+
+    def synthesize_custom_op(
+        self,
+        node_id: str,
+        llm_fn: Callable[[str], str],
+        lint_fn: Optional[Callable[[str, str], Tuple[bool, str]]] = None,
+    ) -> Dict[str, Any]:
+        """DG-4: Call `llm_fn` on the scoped node prompt, verify via `lint_fn`, and store leaf SV."""
+        nmap = self.node_map()
+        if node_id not in nmap:
+            raise KeyError(f"Unknown node_id: {node_id}")
+        n = nmap[node_id]
+        mod = _clean_ident(n.attrs.get("module_name") or n.id, n.id)
+        prompt = self.build_custom_op_prompt(node_id)
+        raw = llm_fn(prompt)
+        sv = _extract_sv_block(raw)
+        ok = bool(sv and f"module {mod}" in sv)
+        lint_msg = ""
+        if ok and lint_fn is not None:
+            ok, lint_msg = lint_fn(mod, sv)
+        if ok:
+            n.attrs["sv"] = sv
+            n.attrs["module_name"] = mod
+            n.attrs["synthesized"] = True
+        return {
+            "node_id": node_id,
+            "module_name": mod,
+            "ok": ok,
+            "lint_msg": lint_msg,
+            "prompt_chars": len(prompt),
+            "sv": sv,
+        }
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "module_name": self.module_name,
@@ -171,7 +628,19 @@ class DataflowGraph:
             "issues": self.validate(),
         }
 
-    def render_sv(self) -> str:
+    def render_hierarchy_sv(self) -> Dict[str, str]:
+        """Return `{module_name: sv_text}` for all leaf nodes plus the top module."""
+        out: Dict[str, str] = {}
+        for n in self.nodes:
+            if n.kind in _LEAF_KINDS:
+                leaf_sv = _render_leaf_sv(n)
+                if leaf_sv:
+                    mod = _clean_ident(n.attrs.get("module_name") or n.id, n.id)
+                    out[mod] = leaf_sv
+        out[_clean_ident(self.module_name, "datapath_dut")] = self.render_sv(include_leaves=False)
+        return out
+
+    def render_sv(self, *, include_leaves: bool = True) -> str:
         """Emit deterministic, Verilator `-Wall` clean IEEE 1800 SystemVerilog."""
         issues = self.validate()
         fatal = [i for i in issues if i["kind"] in ("dangling_edge", "unsupported_node_kind", "duplicate_node_id")]
@@ -181,7 +650,8 @@ class DataflowGraph:
         mod = _clean_ident(self.module_name, "datapath_dut")
         inputs = [n for n in self.nodes if n.kind == "input"]
         outputs = [n for n in self.nodes if n.kind == "output"]
-        internals = [n for n in self.nodes if n.kind not in ("input", "output")]
+        internals = [n for n in self.nodes if n.kind in _PRIMITIVE_KINDS and n.kind not in ("input", "output")]
+        leaves = [n for n in self.nodes if n.kind in _LEAF_KINDS]
 
         port_lines = [f"  input  logic {_width_decl(n.width)}{n.id}" for n in inputs]
         port_lines.extend(f"  output logic {_width_decl(n.width)}{n.id}" for n in outputs)
@@ -195,10 +665,15 @@ class DataflowGraph:
         ]
         for n in internals:
             lines.append(f"  logic {_width_decl(n.width)}{n.id};")
-        if internals:
+        for n in leaves:
+            if n.kind == "fifo_async_gray":
+                lines.append(f"  logic {_width_decl(n.width)}{n.id};")
+            elif n.kind == "custom_op":
+                lines.append(f"  logic {_width_decl(n.width)}{n.id};")
+        if internals or leaves:
             lines.append("")
 
-        # Combinational nodes first
+        # Combinational primitive nodes
         for n in internals:
             inc = self.incoming(n.id)
             if n.kind == "const":
@@ -229,7 +704,7 @@ class DataflowGraph:
                 b_expr = b.src if b else "0"
                 lines.append(f"  assign {n.id} = ({sel_expr}) ? ({b_expr}) : ({a_expr});")
 
-        # Sequential nodes (reg, counter, cdc_2ff)
+        # Sequential primitive nodes (reg, counter, cdc_2ff, cdc_pulse_toggle)
         for n in internals:
             inc = self.incoming(n.id)
             clk = n.clock or "clk"
@@ -271,6 +746,62 @@ class DataflowGraph:
                 else:
                     lines.append(f"    begin {st_name} <= {d_edge.src if d_edge else '0'}; {n.id} <= {st_name}; end")
                 lines.append("  end")
+            elif n.kind == "cdc_pulse_toggle":
+                d_edge = inc.get("in", inc.get("d", [None]))[0]
+                src_clk = str(n.attrs.get("src_clock") or "src_clk")
+                src_rst = str(n.attrs.get("src_reset") or rst)
+                tog = f"{n.id}_tog"
+                q1, q2, q3 = f"{n.id}_q1", f"{n.id}_q2", f"{n.id}_q3"
+                lines.append(f"  logic {tog}, {q1}, {q2}, {q3};")
+                lines.append(f"  always_ff @(posedge {src_clk}) begin")
+                if src_rst:
+                    lines.append(f"    if (!{src_rst}) {tog} <= 1'b0;")
+                    lines.append(f"    else if ({d_edge.src if d_edge else '1\'b0'}) {tog} <= ~{tog};")
+                else:
+                    lines.append(f"    if ({d_edge.src if d_edge else '1\'b0'}) {tog} <= ~{tog};")
+                lines.append("  end")
+                lines.append(f"  always_ff @(posedge {clk}) begin")
+                if rst:
+                    lines.append(f"    if (!{rst}) begin {q1} <= 1'b0; {q2} <= 1'b0; {q3} <= 1'b0; end")
+                    lines.append(f"    else begin {q1} <= {tog}; {q2} <= {q1}; {q3} <= {q2}; end")
+                else:
+                    lines.append(f"    begin {q1} <= {tog}; {q2} <= {q1}; {q3} <= {q2}; end")
+                lines.append("  end")
+                lines.append(f"  assign {n.id} = {q2} ^ {q3};")
+
+        # Leaf instantiations (for fifo_async_gray & custom_op with explicit edge wiring)
+        for n in leaves:
+            lmod = _clean_ident(n.attrs.get("module_name") or n.id, n.id)
+            inc = self.incoming(n.id)
+            if n.kind == "fifo_async_gray":
+                wr_clk = str(n.attrs.get("src_clock") or "wr_clk")
+                wr_rst = str(n.attrs.get("src_reset") or n.reset or "wr_rst_n")
+                rd_clk = n.clock or "rd_clk"
+                rd_rst = n.reset or "rd_rst_n"
+                d_edge = inc.get("wr_data", inc.get("in", [None]))[0]
+                wr_en_e = inc.get("wr_en", [None])[0]
+                rd_en_e = inc.get("rd_en", [None])[0]
+                lines.extend([
+                    f"  /* verilator lint_off PINCONNECTEMPTY */",
+                    f"  {lmod} u_{n.id} (",
+                    f"    .wr_clk({wr_clk}), .wr_rst_n({wr_rst}),",
+                    f"    .wr_en({wr_en_e.src if wr_en_e else '1\'b1'}), .wr_data({d_edge.src if d_edge else f'{n.width}\'d0'}),",
+                    "    .full(),",
+                    f"    .rd_clk({rd_clk}), .rd_rst_n({rd_rst}),",
+                    f"    .rd_en({rd_en_e.src if rd_en_e else '1\'b1'}), .rd_data({n.id}),",
+                    "    .empty()",
+                    "  );",
+                    f"  /* verilator lint_on PINCONNECTEMPTY */",
+                ])
+            elif n.kind == "custom_op" and n.attrs.get("sv"):
+                port_map = [f".{e.port}({e.src})" for es in inc.values() for e in es]
+                if n.clock:
+                    port_map.insert(0, f".{n.clock}({n.clock})")
+                if n.reset:
+                    port_map.insert(1 if n.clock else 0, f".{n.reset}({n.reset})")
+                out_port = str(n.attrs.get("out_port") or "y")
+                port_map.append(f".{out_port}({n.id})")
+                lines.append(f"  {lmod} u_{n.id} ({', '.join(port_map)});")
 
         # Output drivers
         lines.append("")
@@ -281,7 +812,17 @@ class DataflowGraph:
                 lines.append(f"  assign {n.id} = {src_e.src};")
         lines.append("endmodule")
         lines.append("")
-        return "\n".join(lines)
+
+        top_sv = "\n".join(lines)
+        if include_leaves and leaves:
+            leaf_chunks: List[str] = []
+            for n in leaves:
+                lsv = _render_leaf_sv(n)
+                if lsv:
+                    leaf_chunks.append(lsv)
+            if leaf_chunks:
+                return "\n".join(leaf_chunks) + "\n" + top_sv
+        return top_sv
 
 
 def build_counter_datapath_from_spec(
