@@ -50,6 +50,8 @@ class AgentBudget:
     max_steps: int = 8
     max_llm_calls: int = 3
     max_repair_rounds: int = 2
+    max_debug_rounds: int = 1
+    enable_llm_subblocks: bool = False
     max_wall_s: float = 300.0
 
 
@@ -296,20 +298,29 @@ async def run_agentic_pipeline(
         plan = plan_decomposition(spec, spec_text)
         if plan.should_decompose:
             res.decomp_plan = plan.to_dict()
+            sub_llm_fn = (
+                (escalate_llm_fn if (route.tier >= 2 and escalate_llm_fn is not None) else rtl_llm_fn)
+                if cfg.enable_llm_subblocks
+                else None
+            )
+            # Reserve at least 1 LLM call for the top-level wrapper
+            sub_budget = max(0, cfg.max_llm_calls - res.llm_calls - 1) if sub_llm_fn is not None else 0
             sub_out = await synthesize_sub_blocks(
                 plan,
                 check_fn=check_fn,
-                llm_fn=None,
+                llm_fn=sub_llm_fn,
                 spec=spec,
-                max_llm_calls=0,
+                max_llm_calls=sub_budget,
+                include_wrapper=False,
             )
+            res.llm_calls += int(sub_out.get("llm_calls") or 0)
             res.sub_block_results = sub_out["results"]
             leaf_rtl_ctx = (sub_out.get("leaf_rtl") or "").strip()
             res.leaf_rtl = leaf_rtl_ctx
             await emit(
                 "spec2rtl",
                 "decompose",
-                f"Decomposed `{top}` into {len(plan.sub_blocks)} sub-block(s) ({plan.template_count} template, {plan.llm_count} LLM)",
+                f"Decomposed `{top}` into {len(plan.sub_blocks)} sub-block(s) ({plan.template_count} template, {plan.llm_count} LLM; {int(sub_out.get('llm_calls') or 0)} synthesized)",
                 decomp_plan=res.decomp_plan,
                 sub_block_results=res.sub_block_results,
             )
@@ -319,7 +330,7 @@ async def run_agentic_pipeline(
             ok_names = [
                 f"`{r.get('name')}` ({r.get('id')})"
                 for r in res.sub_block_results
-                if r.get("status") == "template_ok"
+                if r.get("status") in ("template_ok", "llm_ok")
             ]
             hdr = (
                 "VERIFIED SUB-BLOCKS (already lint-checked; reuse/instantiate these exact modules, "
@@ -436,32 +447,55 @@ async def run_agentic_pipeline(
         status = "ok" if res.sim.get("sim_pass") else "fail"
         await emit("simulate", status, f"Simulation {'PASS' if res.sim.get('sim_pass') else 'FAIL'}")
 
-    # 5) debug (only on sim failure) -> re-simulate if a patch is accepted
-    if res.sim.get("sim_pass") is False and debug_fn is not None and not _over_budget(t0, res.steps, cfg):
+    # 5) debug (only on sim failure) -> bounded multi-round patch + re-simulate
+    debug_rounds = 0
+    last_dbg: Optional[Dict[str, Any]] = None
+    while (
+        res.sim.get("sim_pass") is False
+        and debug_fn is not None
+        and debug_rounds < max(1, int(cfg.max_debug_rounds))
+        and not _over_budget(t0, res.steps, cfg)
+    ):
         s_t0 = time.perf_counter()
         res.steps += 1
+        debug_rounds += 1
         dbg = await debug_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top, res.sim)
-        res.debug = dbg
-        if dbg.get("patched") and dbg.get("rtl"):
-            prev_rtl = res.rtl
-            prev_sim = dict(res.sim)
-            res.rtl = dbg["rtl"]
-            res.rtl_engine = f"{res.rtl_engine}+debug_patched"
-            if sim_fn is not None:
-                res.sim = await sim_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
-            sim_errs = [str(prev_sim.get("summary") or prev_sim.get("error") or "simulation failure")]
-            _record_verified_repair(
-                dut_name=top,
-                stage="sim_repair",
-                before_sv=prev_rtl,
-                after_sv=res.rtl,
-                errors=sim_errs,
-                fixed_by=str(dbg.get("fixed_by") or "model"),
-                verified=res.sim.get("sim_pass") is True,
-                fix_summary=str(dbg.get("summary") or f"Verified sim_repair patch for {top}"),
-            )
-        mark("debug", s_t0)
-        await emit("debug", "ok" if dbg.get("patched") else "unchanged", "Debug agent finished")
+        dbg = dict(dbg or {})
+        dbg["round"] = debug_rounds
+        last_dbg = dbg
+        if not (dbg.get("patched") and dbg.get("rtl")):
+            mark(f"debug_r{debug_rounds}", s_t0)
+            await emit("debug", "unchanged", f"Debug agent round {debug_rounds}: no patch proposed")
+            break
+        prev_rtl = res.rtl
+        prev_sim = dict(res.sim)
+        res.rtl = dbg["rtl"]
+        res.rtl_engine = f"{res.rtl_engine}+debug_patched"
+        if sim_fn is not None:
+            res.sim = await sim_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
+        sim_errs = [str(prev_sim.get("summary") or prev_sim.get("error") or "simulation failure")]
+        _record_verified_repair(
+            dut_name=top,
+            stage="sim_repair",
+            before_sv=prev_rtl,
+            after_sv=res.rtl,
+            errors=sim_errs,
+            fixed_by=str(dbg.get("fixed_by") or "model"),
+            verified=res.sim.get("sim_pass") is True,
+            fix_summary=str(dbg.get("summary") or f"Verified sim_repair patch for {top} (round {debug_rounds})"),
+        )
+        mark(f"debug_r{debug_rounds}", s_t0)
+        await emit(
+            "debug",
+            "ok" if res.sim.get("sim_pass") is True else "retry",
+            f"Debug agent round {debug_rounds}: patch {'PASS' if res.sim.get('sim_pass') is True else 'still failing'}",
+        )
+    if last_dbg is not None:
+        res.debug = last_dbg
+        res.timings_ms["debug"] = round(
+            sum(v for k, v in res.timings_ms.items() if k.startswith("debug_r")),
+            2,
+        )
 
     # 6) mutate (only after sim PASS)
     if res.sim.get("sim_pass") is True and mutate_fn is not None and not _over_budget(t0, res.steps, cfg):

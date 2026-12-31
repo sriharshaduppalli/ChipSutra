@@ -165,3 +165,67 @@ def test_retrieve_failfix_hint_ignores_unverified_and_feeds_repair_prompt(tmp_pa
 
     p = repair_prompt("module c; endmodule", {"top": "c", "issues": ["%Error-BLKANDNBLK: bad"]})
     assert "ONE always_ff block only using <=" in p
+
+
+def test_agentic_debug_multi_round_retries_and_passes():
+    attempts = {"sim": 0, "dbg": 0}
+
+    async def sim_fn(rtl, tb_sv, top):
+        attempts["sim"] += 1
+        return {"ok": attempts["sim"] >= 3, "sim_pass": attempts["sim"] >= 3}
+
+    async def debug_fn(rtl, tb_sv, top, sim):
+        attempts["dbg"] += 1
+        return {"patched": True, "rtl": f"{rtl}\n// patch {attempts['dbg']}", "summary": f"p{attempts['dbg']}"}
+
+    async def tb_fn(spec_text, spec, inv):
+        return "module sat_add_8_tb; endmodule"
+
+    res = asyncio.run(
+        run_agentic_pipeline(
+            SAT_ADD_SPEC,
+            budget=AgentBudget(max_steps=10, max_debug_rounds=2),
+            rtl_check_fn=_ok_check,
+            spec2tb_fn=tb_fn,
+            sim_fn=sim_fn,
+            debug_fn=debug_fn,
+        )
+    )
+    assert attempts["dbg"] == 2
+    assert attempts["sim"] == 3
+    assert res.sim["sim_pass"] is True
+    assert res.debug is not None and res.debug["round"] == 2
+
+
+def test_agentic_enable_llm_subblocks_synthesizes_leaf_without_wrapper():
+    spec = """# custom_spi_fsm
+Ports:
+- clk: input, 1-bit clock
+- rst_n: input, 1-bit active-low reset
+- start: input, 1-bit
+- sclk: output, 1-bit
+- mosi: output, 1-bit
+- done: output, 1-bit
+Requirements:
+1. Clock divider and shift register driven by FSM states: IDLE -> LOAD -> SHIFT -> DONE.
+"""
+    prompts = []
+
+    async def llm_fn(prompt, spec_c):
+        prompts.append(prompt)
+        if "custom_spi_fsm_fsm" in prompt:
+            return "module custom_spi_fsm_fsm(input logic clk); endmodule"
+        return "module custom_spi_fsm(input logic clk, input logic rst_n, input logic start, output logic sclk, output logic mosi, output logic done); assign sclk=0; assign mosi=0; assign done=0; endmodule"
+
+    res = asyncio.run(
+        run_agentic_pipeline(
+            spec,
+            budget=AgentBudget(max_steps=8, max_llm_calls=4, max_repair_rounds=0, enable_llm_subblocks=True),
+            rtl_llm_fn=llm_fn,
+            rtl_check_fn=_ok_check,
+        )
+    )
+    assert len(prompts) == 2
+    assert "custom_spi_fsm_fsm" in res.leaf_rtl
+    assert any(r.get("status") == "llm_ok" for r in res.sub_block_results)
+

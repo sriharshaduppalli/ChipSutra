@@ -9025,8 +9025,10 @@ class AgentRunIn(BaseModel):
     use_llm: bool = True
     auto_promote: bool = False
     max_steps: int = Field(8, ge=1, le=12)
-    max_llm_calls: int = Field(3, ge=0, le=4)
+    max_llm_calls: int = Field(3, ge=0, le=6)
     max_repair_rounds: int = Field(2, ge=0, le=3)
+    max_debug_rounds: int = Field(2, ge=1, le=3)
+    enable_llm_subblocks: bool = Field(True)
     max_wall_s: float = Field(300.0, ge=5.0, le=600.0)
 
 
@@ -9045,6 +9047,8 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         max_steps=inp.max_steps,
         max_llm_calls=inp.max_llm_calls,
         max_repair_rounds=inp.max_repair_rounds,
+        max_debug_rounds=inp.max_debug_rounds,
+        enable_llm_subblocks=inp.enable_llm_subblocks,
         max_wall_s=inp.max_wall_s,
     )
 
