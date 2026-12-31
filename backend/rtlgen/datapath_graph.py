@@ -377,6 +377,190 @@ def _render_leaf_sv(node: "DataflowNode") -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Built-in deterministic self-checking TB generators (Phase 4)
+# ---------------------------------------------------------------------------
+
+def render_fifo_sync_tb(module_name: str, *, width: int = 8, depth: int = 8) -> str:
+    """Emit self-checking TB for `render_fifo_sync_sv`."""
+    mod = _clean_ident(module_name, "fifo_sync")
+    w = max(1, int(width))
+    d = max(2, int(depth))
+    return "\n".join([
+        f"module {mod}_tb;",
+        "  logic clk = 0, rst_n = 0, wr_en = 0, rd_en = 0, full, empty;",
+        f"  logic {_width_decl(w)}wr_data = '0, rd_data;",
+        "  always #5 clk = ~clk;",
+        f"  {mod} dut(.*);",
+        "  initial begin",
+        "    repeat(2) @(posedge clk); @(negedge clk); rst_n = 1; #1;",
+        "    if (!empty || full) $fatal(1, \"reset flags invalid\");",
+        f"    for (int i = 1; i <= {d}; i++) begin",
+        f"      @(negedge clk); wr_en = 1; wr_data = i[{w - 1}:0]; @(posedge clk);",
+        "    end",
+        "    @(negedge clk); wr_en = 0; #1;",
+        "    if (!full) $fatal(1, \"expected full after depth pushes\");",
+        f"    for (int i = 1; i <= {d}; i++) begin",
+        f"      #1; if (rd_data !== i[{w - 1}:0]) $fatal(1, \"fifo mismatch exp=%0d got=%0d\", i, rd_data);",
+        "      @(negedge clk); rd_en = 1; @(posedge clk);",
+        "    end",
+        "    @(negedge clk); rd_en = 0; #1;",
+        "    if (!empty) $fatal(1, \"expected empty after depth pops\");",
+        f"    $display(\"PASS: {mod}_tb push{d}+full+pop{d}+empty\");",
+        "    $finish;",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_fifo_async_gray_tb(module_name: str, *, width: int = 8, depth: int = 4) -> str:
+    """Emit dual-clock self-checking TB for `render_fifo_async_gray_sv`."""
+    mod = _clean_ident(module_name, "fifo_async_gray")
+    w = max(1, int(width))
+    d = 4
+    while d < max(4, int(depth)):
+        d <<= 1
+    return "\n".join([
+        f"module {mod}_tb;",
+        "  logic wr_clk = 0, wr_rst_n = 0, wr_en = 0, full;",
+        "  logic rd_clk = 0, rd_rst_n = 0, rd_en = 0, empty;",
+        f"  logic {_width_decl(w)}wr_data = '0, rd_data;",
+        "  always #3 wr_clk = ~wr_clk;",
+        "  always #7 rd_clk = ~rd_clk;",
+        f"  {mod} dut(.*);",
+        "  initial begin",
+        "    repeat(3) @(posedge rd_clk);",
+        "    wr_rst_n = 1; rd_rst_n = 1; #1;",
+        "    if (!empty || full) $fatal(1, \"reset flags invalid\");",
+        "    @(negedge wr_clk); wr_en = 1; wr_data = 1; @(posedge wr_clk);",
+        "    @(negedge wr_clk); wr_en = 1; wr_data = 2; @(posedge wr_clk);",
+        "    @(negedge wr_clk); wr_en = 0;",
+        "    repeat(6) @(posedge rd_clk); #1;",
+        "    if (empty) $fatal(1, \"expected non-empty across CDC\");",
+        "    if (rd_data !== 1) $fatal(1, \"first beat exp=1 got=%0d\", rd_data);",
+        "    @(negedge rd_clk); rd_en = 1; @(posedge rd_clk); @(negedge rd_clk); rd_en = 0; #1;",
+        "    if (rd_data !== 2) $fatal(1, \"second beat exp=2 got=%0d\", rd_data);",
+        f"    $display(\"PASS: {mod}_tb async CDC gray transfer verified (depth={d})\");",
+        "    $finish;",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_skid_buf_tb(module_name: str, *, width: int = 32) -> str:
+    """Emit self-checking TB for `render_skid_buf_sv`."""
+    mod = _clean_ident(module_name, "skid_buf")
+    w = max(1, int(width))
+    return "\n".join([
+        f"module {mod}_tb;",
+        "  logic clk = 0, rst_n = 0, s_tvalid = 0, s_tready, m_tvalid, m_tready = 0;",
+        f"  logic {_width_decl(w)}s_tdata = '0, m_tdata;",
+        "  always #5 clk = ~clk;",
+        f"  {mod} dut(.*);",
+        "  initial begin",
+        "    repeat(2) @(posedge clk); @(negedge clk); rst_n = 1; m_tready = 0;",
+        f"    s_tvalid = 1; s_tdata = {w}'d11; @(posedge clk);",
+        f"    @(negedge clk); s_tdata = {w}'d22; @(posedge clk); #1;",
+        "    if (s_tready !== 1'b0) $fatal(1, \"expected skid backpressure stall\");",
+        f"    if (m_tdata !== {w}'d11) $fatal(1, \"main beat mismatch got=%0d\", m_tdata);",
+        "    @(negedge clk); s_tvalid = 0; m_tready = 1; @(posedge clk); #1;",
+        f"    if (!m_tvalid || m_tdata !== {w}'d22) $fatal(1, \"skid drain mismatch got=%0d\", m_tdata);",
+        f"    $display(\"PASS: {mod}_tb backpressure+skid+drain\");",
+        "    $finish;",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_shift_reg_tb(module_name: str, *, width: int = 8, direction: str = "left") -> str:
+    """Emit self-checking TB for `render_shift_reg_sv`."""
+    mod = _clean_ident(module_name, "shift_reg")
+    w = max(2, int(width))
+    is_left = (direction or "left").lower() != "right"
+    seed = 0xB2 & ((1 << w) - 1)
+    if seed == 0:
+        seed = 1
+    exp_q = ((seed << 1) | 1) & ((1 << w) - 1) if is_left else ((seed >> 1) | (1 << (w - 1)))
+    return "\n".join([
+        f"module {mod}_tb;",
+        "  logic clk = 0, rst_n = 0, load = 0, shift_en = 0, ser_in = 0, ser_out;",
+        f"  logic {_width_decl(w)}par_in = {w}'d{seed}, q;",
+        "  always #5 clk = ~clk;",
+        f"  {mod} dut(.*);",
+        "  initial begin",
+        "    repeat(2) @(posedge clk); @(negedge clk); rst_n = 1; load = 1; @(posedge clk); #1;",
+        f"    if (q !== {w}'d{seed}) $fatal(1, \"load fail got=%0d\", q);",
+        "    @(negedge clk); load = 0; shift_en = 1; ser_in = 1'b1; @(posedge clk); #1;",
+        f"    if (q !== {w}'d{exp_q}) $fatal(1, \"shift fail exp={exp_q} got=%0d\", q);",
+        f"    $display(\"PASS: {mod}_tb load={seed} shift={exp_q}\");",
+        "    $finish;",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_lfsr_tb(module_name: str, *, width: int = 8, seed: int = 1) -> str:
+    """Emit self-checking TB for `render_lfsr_sv`."""
+    mod = _clean_ident(module_name, "lfsr")
+    w = max(2, int(width))
+    seed_val = max(1, int(seed)) & ((1 << w) - 1)
+    return "\n".join([
+        f"module {mod}_tb;",
+        "  logic clk = 0, rst_n = 0, en = 0;",
+        f"  logic {_width_decl(w)}q;",
+        "  always #5 clk = ~clk;",
+        f"  {mod} dut(.*);",
+        "  initial begin",
+        "    repeat(2) @(posedge clk); #1;",
+        f"    if (q !== {w}'d{seed_val}) $fatal(1, \"seed fail got=%0d\", q);",
+        "    @(negedge clk); rst_n = 1; en = 1; repeat(5) @(posedge clk); #1;",
+        f"    if (q === {w}'d0 || q === {w}'d{seed_val}) $fatal(1, \"lfsr stuck at %0d\", q);",
+        f"    $display(\"PASS: {mod}_tb seed={seed_val} step5=%0d\", q);",
+        "    $finish;",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_leaf_tb(node: "DataflowNode") -> Optional[str]:
+    """Return a deterministic self-checking TB for any DG-2 leaf node."""
+    mod = _clean_ident(node.attrs.get("module_name") or node.id, node.id)
+    k = node.kind
+    if k == "csr_bank":
+        from rtlgen.csr_gen import render_apb_csr_tb
+        return render_apb_csr_tb(mod, node.attrs.get("regs", []), addr_width=int(node.attrs.get("addr_width", 8)))
+    if k == "addr_decode":
+        from rtlgen.addr_decode_gen import render_apb_addr_decode_tb
+        return render_apb_addr_decode_tb(mod, node.attrs.get("slots", []), addr_width=int(node.attrs.get("addr_width", 32)))
+    if k == "irq_ctrl":
+        from rtlgen.irq_ctrl_gen import render_irq_ctrl_tb
+        return render_irq_ctrl_tb(
+            mod,
+            int(node.attrs.get("irq_width", node.width)),
+            node.attrs.get("sources", []),
+            addr_width=int(node.attrs.get("addr_width", 8)),
+        )
+    if k == "fsm":
+        from rtlgen.fsm_gen import render_fsm_tb
+        return render_fsm_tb(mod, node.attrs.get("states", []))
+    if k == "fifo_sync":
+        return render_fifo_sync_tb(mod, width=node.width, depth=int(node.attrs.get("depth", 8)))
+    if k == "fifo_async_gray":
+        return render_fifo_async_gray_tb(mod, width=node.width, depth=int(node.attrs.get("depth", 4)))
+    if k == "skid_buf":
+        return render_skid_buf_tb(mod, width=node.width)
+    if k == "shift_reg":
+        return render_shift_reg_tb(mod, width=node.width, direction=str(node.attrs.get("direction", "left")))
+    if k == "lfsr":
+        return render_lfsr_tb(mod, width=node.width, seed=int(node.attrs.get("seed", 1)))
+    return None
+
+
 @dataclass
 class DataflowNode:
     id: str

@@ -15,6 +15,7 @@ from rtlgen.datapath_graph import (
     build_counter_datapath_from_spec,
     render_fifo_async_gray_sv,
     render_fifo_sync_sv,
+    render_leaf_tb,
     render_lfsr_sv,
     render_shift_reg_sv,
     render_skid_buf_sv,
@@ -154,3 +155,17 @@ def test_dg4_custom_op_scoped_synthesis_and_hierarchy():
     hier = g.render_hierarchy_sv()
     assert "crc_step" in hier and "hybrid_top" in hier
     assert "crc_step u_crc_step" in hier["hybrid_top"]
+
+
+def test_phase4_render_leaf_tb_for_all_dg2_kinds():
+    g = DataflowGraph("tb_bundle")
+    g.add_node("fs", "fifo_sync", width=8, depth=4)
+    g.add_node("fa", "fifo_async_gray", width=8, depth=4)
+    g.add_node("sk", "skid_buf", width=32)
+    g.add_node("sr", "shift_reg", width=8, direction="right")
+    g.add_node("lf", "lfsr", width=15)
+    for n in g.nodes:
+        tb = render_leaf_tb(n)
+        assert tb is not None
+        assert f"module {n.id}_tb" in tb
+        assert "PASS:" in tb

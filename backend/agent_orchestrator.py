@@ -72,6 +72,7 @@ class AgentGoal:
     require_formal_pass: bool = False
     require_vplan_closed: bool = False
     require_tables_translated: bool = False
+    require_graph_valid: bool = False
     methodology: str = "pure_sv"  # "pure_sv" | "uvm"
 
     def to_dict(self) -> Dict[str, Any]:
@@ -83,6 +84,7 @@ class AgentGoal:
             "require_formal_pass": self.require_formal_pass,
             "require_vplan_closed": self.require_vplan_closed,
             "require_tables_translated": self.require_tables_translated,
+            "require_graph_valid": self.require_graph_valid,
             "methodology": self.methodology,
         }
 
@@ -299,6 +301,13 @@ def evaluate_goal(res: AgentResult, goal: AgentGoal) -> Tuple[bool, List[str]]:
         if led.get("table_kinds_present") and led.get("tables_fully_translated") is False:
             unimpl = ",".join(str(k) for k in (led.get("unimplemented_table_kinds") or []))
             gaps.append(f"unimplemented_tables:{unimpl or 'unknown'}")
+    if goal.require_graph_valid and goal.target_verdict != "draft":
+        g_rep = (res.spec_kg or {}).get("graph") or {}
+        g_issues = g_rep.get("issues") or []
+        if g_rep.get("error"):
+            gaps.append(f"graph_error:{g_rep['error']}")
+        elif g_issues:
+            gaps.append(f"graph_issues:{len(g_issues)}")
     return (len(gaps) == 0), gaps
 
 
