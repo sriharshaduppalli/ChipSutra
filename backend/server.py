@@ -7832,10 +7832,15 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         yield _sse({'type':'stats','stats':stats, 'note': note})
                     else:
                         # synth or equiv (including eqy fallback)
+                        # Exclude SVA / formal / check-only files from Yosys synthesis.
+                        synth_basenames = [
+                            fn for fn in basenames
+                            if not re.search(r"(?:_formal|_sva|_checks|_tb|^tb_)\.(?:s?v)$", fn, re.I)
+                        ] or basenames
                         script = (
-                            synth_script(top, basenames)
+                            synth_script(top, synth_basenames)
                             if effective_mode == "synth"
-                            else equiv_script(top, basenames)
+                            else equiv_script(top, synth_basenames)
                         )
                         ys = os.path.join(tmp, "chipsutra.ys")
                         with open(ys, "w", encoding="utf-8") as fh:
@@ -9025,15 +9030,67 @@ class AgentRunIn(BaseModel):
     use_llm: bool = True
     auto_promote: bool = False
     max_steps: int = Field(8, ge=1, le=12)
-    max_llm_calls: int = Field(3, ge=0, le=4)
+    max_llm_calls: int = Field(3, ge=0, le=6)
     max_repair_rounds: int = Field(2, ge=0, le=3)
+    max_debug_rounds: int = Field(2, ge=1, le=3)
+    enable_llm_subblocks: bool = Field(True)
+    parallel_stages: bool = Field(False)
+    target_verdict: str = Field("verified_oss")
+    min_mutation_kill_rate: float = Field(0.60, ge=0.0, le=1.0)
+    require_formal_pass: bool = Field(False)
+    require_vplan_closed: bool = Field(False)
+    require_tables_translated: bool = Field(False)
+    methodology: str = Field("pure_sv")
     max_wall_s: float = Field(300.0, ge=5.0, le=600.0)
+
+
+@api.post("/agent/parse-spec-file")
+async def parse_agent_spec_file(
+    file: UploadFile = File(...),
+    user=Depends(get_current_user),
+):
+    """Extract clean spec text + metadata from an uploaded PDF/DOCX/MD/TXT/SVD/RDL file."""
+    from spec_ingest import load_spec_bundle
+    from rtlgen.reg_importers import detect_and_import_registers
+
+    _ = user
+    raw = await file.read()
+    fname = file.filename or "spec.txt"
+    reg_res = None
+    try:
+        reg_res = detect_and_import_registers(raw, filename=fname)
+    except Exception:
+        reg_res = None
+    if reg_res is not None:
+        regs, engine = reg_res
+        lines = [f"# Imported Registers ({fname}, engine={engine})", "", "## Register Map", "| Offset | Name | Width | Access | Reset |", "|---|---|---|---|---|"]
+        for r in regs:
+            lines.append(f"| 0x{r.offset:X} | {r.name} | {r.width} | {r.access} | 0x{r.reset_value:X} |")
+        txt = "\n".join(lines)
+        return {
+            "filename": fname,
+            "extractor_used": engine,
+            "clean_text": txt[:60000],
+            "tables_count": 1,
+            "figures_count": 0,
+            "warnings": [],
+        }
+
+    bundle = load_spec_bundle(raw, filename=fname)
+    return {
+        "filename": fname,
+        "extractor_used": bundle.extractor_used,
+        "clean_text": (bundle.clean_text or "")[:60000],
+        "tables_count": len(bundle.tables),
+        "figures_count": len(bundle.figures),
+        "warnings": list(bundle.warnings),
+    }
 
 
 @api.post("/agent/run")
 async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
     """Stream the bounded, tool-verified end-to-end Agentic AI pipeline over SSE."""
-    from agent_orchestrator import AgentBudget, run_agentic_pipeline
+    from agent_orchestrator import AgentBudget, AgentGoal, run_agentic_pipeline
 
     if inp.project_id:
         _agent_proj = await require_project(inp.project_id, user["id"], "viewer")
@@ -9045,10 +9102,22 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         max_steps=inp.max_steps,
         max_llm_calls=inp.max_llm_calls,
         max_repair_rounds=inp.max_repair_rounds,
+        max_debug_rounds=inp.max_debug_rounds,
+        enable_llm_subblocks=inp.enable_llm_subblocks,
+        parallel_stages=inp.parallel_stages,
         max_wall_s=inp.max_wall_s,
+    )
+    goal = AgentGoal(
+        target_verdict=inp.target_verdict if inp.target_verdict in ("draft", "sim_pass", "verified_oss") else "verified_oss",
+        min_mutation_kill_rate=inp.min_mutation_kill_rate,
+        require_formal_pass=inp.require_formal_pass,
+        require_vplan_closed=inp.require_vplan_closed,
+        require_tables_translated=inp.require_tables_translated,
+        methodology="uvm" if str(inp.methodology or "").strip().lower() == "uvm" else "pure_sv",
     )
 
     def _build_spec2rtl_prompt(prompt_or_spec: str, spec_contract) -> str:
+        from agent_orchestrator import compact_spec_for_llm
         from hsir import build_hsir, hsir_prompt_block
         from knowledge_graph import get_default_graph
         from rtlgen.shell import shell_prompt_block
@@ -9058,8 +9127,14 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         shell_hint = shell_prompt_block(spec_contract) if spec_contract is not None else ""
         hsir_hint = ""
         kg_hint = ""
+        if "VERIFIED SUB-BLOCKS" in prompt_or_spec:
+            spec_part, sub_part = prompt_or_spec.split("\n\nVERIFIED SUB-BLOCKS", 1)
+            body_for_llm = f"{compact_spec_for_llm(spec_part)}\n\nVERIFIED SUB-BLOCKS{sub_part}"
+            spec_only = spec_part
+        else:
+            body_for_llm = compact_spec_for_llm(prompt_or_spec)
+            spec_only = prompt_or_spec
         if spec_contract is not None:
-            spec_only = prompt_or_spec.split("\n\nVERIFIED SUB-BLOCKS", 1)[0]
             try:
                 hsir_hint = hsir_prompt_block(build_hsir(spec_only, contract=spec_contract).to_dict())
             except Exception:
@@ -9071,7 +9146,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                     kg_hint = f"PROTOCOL GRAPH:\n{ctx}"
             except Exception:
                 kg_hint = ""
-        return "\n\n".join(p for p in (hsir_hint, kg_hint, shell_hint, prompt_or_spec) if p)
+        return "\n\n".join(p for p in (hsir_hint, kg_hint, shell_hint, body_for_llm) if p)
 
     async def _call_spec2rtl_llm(prompt_or_spec: str, spec_contract, *, provider: str, model: str, tier: str, num_predict: int) -> str:
         from tb_lint import extract_sv
@@ -9128,13 +9203,14 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
 
         async def _run():
             try:
-                from agent_orchestrator import build_default_adapters
+                from agent_orchestrator import build_default_adapters, rtl_with_leaves
 
-                adapters = build_default_adapters()
+                adapters = build_default_adapters(methodology=goal.methodology)
                 async with acquire_compute_slot("eda", user_id=user["id"]):
                     res = await run_agentic_pipeline(
                         inp.spec_text,
                         budget=budget,
+                        goal=goal,
                         rtl_llm_fn=_rtl_llm_fn if inp.use_llm else None,
                         escalate_llm_fn=_escalate_llm_fn if (inp.use_llm and _tier2_model) else None,
                         on_event=_on_event,
@@ -9145,7 +9221,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
                     from tb_promote import auto_promote_verified
 
                     promotion = auto_promote_verified(
-                        rtl=res.rtl,
+                        rtl=rtl_with_leaves(res.rtl, res.leaf_rtl),
                         tb_sv=res.tb_sv,
                         verdict=res.verdict,
                         mutation=res.mutation,

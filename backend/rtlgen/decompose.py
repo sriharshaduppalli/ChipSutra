@@ -350,6 +350,7 @@ async def synthesize_sub_blocks(
     llm_fn: Optional[Any] = None,
     spec: Optional[Contract] = None,
     max_llm_calls: int = 0,
+    include_wrapper: bool = True,
 ) -> Dict[str, Any]:
     """Execute leaf sub-blocks in DAG order (0-token templates first, then bounded LLM).
 
@@ -386,7 +387,12 @@ async def synthesize_sub_blocks(
                 "lint_ok": lint_ok,
                 "has_rtl": True,
             })
-        elif blk.kind in ("llm", "wrapper") and llm_fn is not None and spec is not None and llm_used < max_llm_calls:
+        elif (
+            blk.kind in (("llm", "wrapper") if include_wrapper else ("llm",))
+            and llm_fn is not None
+            and spec is not None
+            and llm_used < max_llm_calls
+        ):
             llm_used += 1
             deps_note = f"Available verified sub-modules: {', '.join(blk.depends_on)}." if blk.depends_on else ""
             states_note = f"States: {' -> '.join(blk.states)}." if blk.states else ""
@@ -397,13 +403,32 @@ async def synthesize_sub_blocks(
             try:
                 rtl_out = await llm_fn(prompt, spec)
                 blk.rtl = str(rtl_out or "").strip()
+                lint_ok: Optional[bool] = None
+                if blk.rtl and check_fn is not None:
+                    try:
+                        chk = check_fn(blk.rtl, None)
+                        gates = chk.get("gates") or []
+                        lint_gate = next((g for g in gates if g.get("id") == "lint"), None)
+                        if lint_gate is not None:
+                            lint_ok = lint_gate.get("status") == "pass"
+                        elif chk.get("label"):
+                            lint_ok = str(chk["label"]).lower() in ("lint_clean", "synth_clean", "pass")
+                    except Exception:
+                        lint_ok = False
+                if blk.rtl and lint_ok is not False:
+                    leaf_rtl_parts.append(blk.rtl)
+                status = (
+                    "llm_ok"
+                    if (blk.rtl and lint_ok is True)
+                    else ("llm_generated" if blk.rtl and lint_ok is None else ("llm_lint_fail" if blk.rtl else "llm_empty"))
+                )
                 results.append({
                     "id": blk.id,
                     "name": blk.name,
                     "kind": blk.kind,
                     "engine": blk.engine_hint,
-                    "status": "llm_generated" if blk.rtl else "llm_empty",
-                    "lint_ok": None,
+                    "status": status,
+                    "lint_ok": lint_ok,
                     "has_rtl": bool(blk.rtl),
                 })
             except Exception as exc:

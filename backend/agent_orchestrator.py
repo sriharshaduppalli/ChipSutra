@@ -34,7 +34,18 @@ from rtlgen import (
     should_escalate_after_round,
     synthesize_sub_blocks,
 )
+from rtlgen.coverage_report import build_coverage_report, classify_verilator_failure
+from rtlgen.spec_ir import build_spec_ir_deterministic
+from rtlgen.spec_synth import extract_module_port_stubs, synthesize_deterministic_spec_leaves
+from rtlgen.spec_to_graph import augment_graph_with_custom_nodes, build_graph_from_spec
+from rtlgen.sva_gen import render_spec_checks_sv
 from spec_kg import build_spec_kg, spec_kg_summary
+from spec_nlp import (
+    audit_req_coverage,
+    lint_spec_conflicts,
+    parse_spec_doc,
+    slice_spec_for_stage,
+)
 from tb_spec_fill import detect_spec_invariants, render_spec_invariant_sva
 
 Spec2RtlFn = Callable[[str, Contract], Awaitable[str]]
@@ -50,7 +61,36 @@ class AgentBudget:
     max_steps: int = 8
     max_llm_calls: int = 3
     max_repair_rounds: int = 2
+    max_debug_rounds: int = 1
+    enable_llm_subblocks: bool = False
+    parallel_stages: bool = False
     max_wall_s: float = 300.0
+
+
+@dataclass
+class AgentGoal:
+    target_verdict: str = "verified_oss"  # "draft" | "sim_pass" | "verified_oss"
+    require_lint_clean: bool = True
+    require_sim_pass: bool = True
+    min_mutation_kill_rate: float = 0.0
+    require_formal_pass: bool = False
+    require_vplan_closed: bool = False
+    require_tables_translated: bool = False
+    require_graph_valid: bool = False
+    methodology: str = "pure_sv"  # "pure_sv" | "uvm"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "target_verdict": self.target_verdict,
+            "require_lint_clean": self.require_lint_clean,
+            "require_sim_pass": self.require_sim_pass,
+            "min_mutation_kill_rate": self.min_mutation_kill_rate,
+            "require_formal_pass": self.require_formal_pass,
+            "require_vplan_closed": self.require_vplan_closed,
+            "require_tables_translated": self.require_tables_translated,
+            "require_graph_valid": self.require_graph_valid,
+            "methodology": self.methodology,
+        }
 
 
 @dataclass
@@ -84,12 +124,20 @@ class AgentResult:
     timings_ms: Dict[str, float] = field(default_factory=dict)
     events: List[Dict[str, Any]] = field(default_factory=list)
     stopped_reason: Optional[str] = None
+    goal: Dict[str, Any] = field(default_factory=dict)
+    goal_met: bool = False
+    goal_gaps: List[str] = field(default_factory=list)
+    translation_ledger: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "verdict": self.verdict,
             "is_tool_of_record": self.is_tool_of_record,
             "oracle_isolated": self.oracle_isolated,
+            "goal": self.goal,
+            "goal_met": self.goal_met,
+            "goal_gaps": self.goal_gaps,
+            "translation_ledger": self.translation_ledger,
             "rtl_engine": self.rtl_engine,
             "rtl_template": self.rtl_template,
             "rtl_summary": self.rtl_summary,
@@ -136,6 +184,41 @@ def _contract_to_reqs(c: Contract) -> List[Dict[str, Any]]:
 
 
 _ERR_CODE_RE = re.compile(r"%(?:Error|Warning)-[A-Z0-9_]+")
+_MODULE_DEF_RE = re.compile(r"^\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)\b", re.MULTILINE)
+
+
+def compact_spec_for_llm(spec_text: str, *, max_chars: int = 2400) -> str:
+    """Return a stage-routed RTL slice without losing data in the parsed SpecDoc.
+
+    Short specs (<= max_chars) are returned unchanged. Longer MAS specs route
+    all design-relevant sections verbatim (ports, registers, address map, FSM,
+    CDC, IRQs, corner cases, invariants) while keeping verification plans in
+    the `tb`/`formal` slices.
+    """
+    raw = (spec_text or "").strip()
+    if len(raw) <= max_chars:
+        return raw
+    doc = parse_spec_doc(raw)
+    rtl_slice, _ids = slice_spec_for_stage(doc, "rtl", include_ascii=False)
+    out = rtl_slice.strip() or raw
+    if len(out) > max_chars:
+        out = out[:max_chars].rstrip() + "\n... [routed slice capped for prompt budget; full doc preserved in spec_kg]"
+    return out
+
+
+def rtl_with_leaves(top_rtl: str, leaf_rtl: str) -> str:
+    """Combine leaf sub-block definitions with top RTL without duplicating module names."""
+    leaf = (leaf_rtl or "").strip()
+    top = top_rtl or ""
+    if not leaf:
+        return top
+    if leaf in top:
+        return top
+    top_mods = set(_MODULE_DEF_RE.findall(top))
+    leaf_mods = set(_MODULE_DEF_RE.findall(leaf))
+    if leaf_mods and leaf_mods.issubset(top_mods):
+        return top
+    return f"{leaf}\n\n{top}"
 
 
 def _record_verified_repair(
@@ -195,6 +278,43 @@ def _over_budget(t0: float, steps: int, budget: AgentBudget) -> Optional[str]:
     return None
 
 
+def evaluate_goal(res: AgentResult, goal: AgentGoal) -> Tuple[bool, List[str]]:
+    """Evaluate an explicit `AgentGoal` against tool-verified `AgentResult` evidence."""
+    gaps: List[str] = []
+    if goal.require_lint_clean:
+        lbl = str(res.rtl_summary.get("label") or "")
+        if lbl not in ("draft", "lint_clean"):
+            gaps.append(f"lint_not_clean:{lbl or 'missing'}")
+    if goal.require_sim_pass and goal.target_verdict != "draft":
+        if res.sim.get("sim_pass") is not True:
+            gaps.append("sim_not_passed")
+    if goal.min_mutation_kill_rate > 0 and goal.target_verdict == "verified_oss":
+        kr = float((res.mutation or {}).get("kill_rate") or 0.0)
+        if kr < goal.min_mutation_kill_rate:
+            gaps.append(f"mutation_kill_rate:{kr:.2f}<{goal.min_mutation_kill_rate:.2f}")
+    if goal.require_formal_pass and goal.target_verdict != "draft":
+        if (res.formal or {}).get("ok") is not True:
+            gaps.append("formal_not_passed")
+    if goal.require_vplan_closed and goal.target_verdict != "draft":
+        items = (res.vplan or {}).get("items") or []
+        open_items = [it for it in items if str(it.get("status") or "").lower() not in ("pass", "covered", "verified")]
+        if items and open_items:
+            gaps.append(f"vplan_open:{len(open_items)}/{len(items)}")
+    if goal.require_tables_translated and goal.target_verdict != "draft":
+        led = res.translation_ledger or {}
+        if led.get("table_kinds_present") and led.get("tables_fully_translated") is False:
+            unimpl = ",".join(str(k) for k in (led.get("unimplemented_table_kinds") or []))
+            gaps.append(f"unimplemented_tables:{unimpl or 'unknown'}")
+    if goal.require_graph_valid and goal.target_verdict != "draft":
+        g_rep = (res.spec_kg or {}).get("graph") or {}
+        g_issues = g_rep.get("issues") or []
+        if g_rep.get("error"):
+            gaps.append(f"graph_error:{g_rep['error']}")
+        elif g_issues:
+            gaps.append(f"graph_issues:{len(g_issues)}")
+    return (len(gaps) == 0), gaps
+
+
 def _compute_verdict(res: AgentResult) -> str:
     """Honest, tool-earned verdict — never upgraded by an LLM."""
     rtl_ok = res.rtl_summary.get("label") == "draft"
@@ -217,6 +337,7 @@ async def run_agentic_pipeline(
     spec_text: str,
     *,
     budget: Optional[AgentBudget] = None,
+    goal: Optional[AgentGoal] = None,
     contract: Optional[Contract] = None,
     rtl_llm_fn: Optional[Spec2RtlFn] = None,
     escalate_llm_fn: Optional[Spec2RtlFn] = None,
@@ -226,11 +347,14 @@ async def run_agentic_pipeline(
     debug_fn: Optional[DebugFn] = None,
     mutate_fn: Optional[MutateFn] = None,
     formal_fn: Optional[FormalFn] = None,
+    graph_llm_fn: Optional[Callable[[str], str]] = None,
+    graph_lint_fn: Optional[Callable[[str, str], Tuple[bool, str]]] = None,
     on_event: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
 ) -> AgentResult:
     """Execute the chained, bounded, tool-verified ChipSutra agentic flow."""
     cfg = budget or AgentBudget()
-    res = AgentResult(verdict="unproven")
+    active_goal = goal or AgentGoal()
+    res = AgentResult(verdict="unproven", goal=active_goal.to_dict())
     t0 = time.perf_counter()
     check_fn = rtl_check_fn or _default_check
 
@@ -258,6 +382,66 @@ async def run_agentic_pipeline(
     }
     kg = build_spec_kg(spec_ir_dict, spec_text, module_name=top)
     res.spec_kg = spec_kg_summary(kg)
+    nlp_doc = parse_spec_doc(spec_text)
+    _, _rtl_ids = slice_spec_for_stage(nlp_doc, "rtl", include_ascii=False)
+    _, _tb_ids = slice_spec_for_stage(nlp_doc, "tb", include_ascii=False)
+    _, _formal_ids = slice_spec_for_stage(nlp_doc, "formal", include_ascii=False)
+    nlp_audit = audit_req_coverage(nlp_doc, {"rtl": _rtl_ids, "tb": _tb_ids, "formal": _formal_ids})
+    nlp_conflicts = lint_spec_conflicts(nlp_doc)
+    res.spec_kg["nlp"] = {
+        **nlp_doc.summary(),
+        "lossless": nlp_audit["lossless"],
+        "uncovered_sections": nlp_audit["uncovered_sections"],
+        "conflicts": nlp_conflicts,
+    }
+    det_synth = synthesize_deterministic_spec_leaves(nlp_doc, top_name=top, sideband_csr=True)
+    res.translation_ledger = det_synth["ledger"]
+    if det_synth["leaf_rtl"]:
+        res.leaf_rtl = det_synth["leaf_rtl"]
+        res.sub_block_results.extend(
+            {
+                "id": lf["id"],
+                "name": lf["name"],
+                "kind": lf["kind"],
+                "status": "deterministic_ok",
+                "engine": lf["engine"],
+            }
+            for lf in det_synth["leaves"]
+        )
+    # Build unified DataflowGraph IR (DG-1 to DG-3) for deterministic leaves + auto-CDC audit.
+    try:
+        dg, dg_report = build_graph_from_spec(nlp_doc, top_name=top, sideband_csr=True, auto_cdc=True)
+        # Optional live graph-plan + custom_op synthesis loop when `graph_llm_fn` is provided.
+        if callable(graph_llm_fn) and dg_report.get("unclaimed_sections"):
+            aug = augment_graph_with_custom_nodes(dg, dg_report["unclaimed_sections"], graph_llm_fn, auto_cdc=True)
+            dg_report["custom_augment"] = aug
+            custom_results = []
+            for cn in list(dg.nodes):
+                if cn.kind == "custom_op" and not cn.attrs.get("sv"):
+                    cres = dg.synthesize_custom_op(cn.id, graph_llm_fn, lint_fn=graph_lint_fn)
+                    entry = {"node_id": cn.id, "ok": cres["ok"], "prompt_chars": cres["prompt_chars"]}
+                    if not cres["ok"] and cres.get("lint_msg"):
+                        entry["failure_fingerprint"] = classify_verilator_failure(str(cres["lint_msg"]))
+                    custom_results.append(entry)
+            dg_report["custom_op_results"] = custom_results
+            dg_report["issues"] = dg.validate()
+        res.spec_kg["graph"] = dg_report
+        # Build SpecIR + traceability coverage report alongside DataflowGraph.
+        spec_ir = build_spec_ir_deterministic(spec_text, top_name=top)
+        cov = build_coverage_report(spec_ir, graph_report=dg_report, lint_ok=False, sim_ok=False)
+        res.spec_kg["spec_ir_summary"] = spec_ir.summary()
+        res.spec_kg["coverage"] = cov.model_dump()
+        res.spec_kg["checks_sv"] = render_spec_checks_sv(spec_ir, target_module=top)
+        existing_mods = {
+            m.group(1)
+            for m in re.finditer(r"^\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)", res.leaf_rtl or "", re.MULTILINE)
+        }
+        hier = dg.render_hierarchy_sv()
+        extra_chunks = [sv for mod_nm, sv in hier.items() if mod_nm != dg.module_name and mod_nm not in existing_mods]
+        if extra_chunks:
+            res.leaf_rtl = ((res.leaf_rtl or "").rstrip() + "\n\n" + "\n\n".join(extra_chunks)).lstrip()
+    except Exception as _dg_exc:  # never block the pipeline if graph extraction hits an edge case
+        res.spec_kg["graph"] = {"error": str(_dg_exc)}
     res.invariants = detect_spec_invariants(mod_dict, reqs)
     res.invariant_sva = render_spec_invariant_sva(mod_dict, reqs)
     res.hsir = build_hsir(spec_text, contract=spec).to_dict()
@@ -271,8 +455,19 @@ async def run_agentic_pipeline(
     )
 
     # 2) spec2rtl -> deterministic template (0 tokens) or bounded LLM + refine_rtl
+    # When `cfg.parallel_stages` is enabled, kick off independent `spec2tb` concurrently
+    # (never receives `res.rtl`, preserving oracle independence).
+    _tb_task: Optional[asyncio.Task[str]] = None
+    _tb_t0: float = 0.0
+    if cfg.parallel_stages and spec2tb_fn is not None and not _over_budget(t0, res.steps, cfg):
+        _tb_t0 = time.perf_counter()
+        res.steps += 1
+        _tb_task = asyncio.create_task(spec2tb_fn(spec_text, spec, res.invariants))
+
     stop = _over_budget(t0, res.steps, cfg)
     if stop:
+        if _tb_task is not None:
+            _tb_task.cancel()
         res.stopped_reason = stop
         res.verdict = _compute_verdict(res)
         res.manifest = build_execution_manifest(res.to_dict())
@@ -292,24 +487,35 @@ async def run_agentic_pipeline(
         res.rtl_summary = rtl_summary(rtl_check, rounds=0, header_restored=False)
         await emit("spec2rtl", "ok", f"Deterministic block template `{tpl['template']}` (0 LLM tokens)", label=res.rtl_summary.get("label"))
     else:
-        leaf_rtl_ctx = ""
+        leaf_rtl_ctx = res.leaf_rtl.strip()
         plan = plan_decomposition(spec, spec_text)
         if plan.should_decompose:
             res.decomp_plan = plan.to_dict()
+            sub_llm_fn = (
+                (escalate_llm_fn if (route.tier >= 2 and escalate_llm_fn is not None) else rtl_llm_fn)
+                if cfg.enable_llm_subblocks
+                else None
+            )
+            # Reserve at least 1 LLM call for the top-level wrapper
+            sub_budget = max(0, cfg.max_llm_calls - res.llm_calls - 1) if sub_llm_fn is not None else 0
             sub_out = await synthesize_sub_blocks(
                 plan,
                 check_fn=check_fn,
-                llm_fn=None,
+                llm_fn=sub_llm_fn,
                 spec=spec,
-                max_llm_calls=0,
+                max_llm_calls=sub_budget,
+                include_wrapper=False,
             )
-            res.sub_block_results = sub_out["results"]
-            leaf_rtl_ctx = (sub_out.get("leaf_rtl") or "").strip()
+            res.llm_calls += int(sub_out.get("llm_calls") or 0)
+            res.sub_block_results.extend(sub_out["results"])
+            extra_leaf = (sub_out.get("leaf_rtl") or "").strip()
+            if extra_leaf:
+                leaf_rtl_ctx = rtl_with_leaves(extra_leaf, leaf_rtl_ctx)
             res.leaf_rtl = leaf_rtl_ctx
             await emit(
                 "spec2rtl",
                 "decompose",
-                f"Decomposed `{top}` into {len(plan.sub_blocks)} sub-block(s) ({plan.template_count} template, {plan.llm_count} LLM)",
+                f"Decomposed `{top}` into {len(plan.sub_blocks)} sub-block(s) ({plan.template_count} template, {plan.llm_count} LLM; {int(sub_out.get('llm_calls') or 0)} synthesized)",
                 decomp_plan=res.decomp_plan,
                 sub_block_results=res.sub_block_results,
             )
@@ -319,14 +525,16 @@ async def run_agentic_pipeline(
             ok_names = [
                 f"`{r.get('name')}` ({r.get('id')})"
                 for r in res.sub_block_results
-                if r.get("status") == "template_ok"
+                if r.get("status") in ("template_ok", "llm_ok", "deterministic_ok")
             ]
+            # Send port stubs only to top wrapper (keeps prefill fast while full leaves stay in res.leaf_rtl).
+            stub_ctx = extract_module_port_stubs(leaf_rtl_ctx) or leaf_rtl_ctx
             hdr = (
                 "VERIFIED SUB-BLOCKS (already lint-checked; reuse/instantiate these exact modules, "
                 "declare every internal `logic` wire explicitly before instantiating them, "
                 "and keep their ports consistent): " + ", ".join(ok_names)
             )
-            rtl_prompt_input = f"{spec_text}\n\n{hdr}\n```systemverilog\n{leaf_rtl_ctx}\n```"
+            rtl_prompt_input = f"{spec_text}\n\n{hdr}\n```systemverilog\n{stub_ctx}\n```"
 
         async def _run_llm_lane(fn: Spec2RtlFn, engine_base: str) -> None:
             res.llm_calls += 1
@@ -406,7 +614,16 @@ async def run_agentic_pipeline(
     mark("spec2rtl", s_t0)
 
     # 3) Independent spec2tb (NEVER passes res.rtl -> preserves oracle independence)
-    if spec2tb_fn is not None and not _over_budget(t0, res.steps, cfg):
+    if _tb_task is not None:
+        res.tb_sv = await _tb_task
+        if res.tb_sv and not res.tb_sv.lstrip().startswith("// vPlan "):
+            hdr = vplan_trace_header(res.vplan)
+            if hdr:
+                res.tb_sv = f"{hdr}{res.tb_sv}"
+        res.oracle_isolated = True
+        mark("spec2tb", _tb_t0)
+        await emit("spec2tb", "ok", "Generated independent spec2tb oracle in parallel (no RTL leaked)")
+    elif spec2tb_fn is not None and not _over_budget(t0, res.steps, cfg):
         s_t0 = time.perf_counter()
         res.steps += 1
         res.tb_sv = await spec2tb_fn(spec_text, spec, res.invariants)
@@ -419,13 +636,7 @@ async def run_agentic_pipeline(
         await emit("spec2tb", "ok", "Generated independent spec2tb oracle (no RTL leaked)")
 
     def _rtl_with_leaves(top_rtl: str) -> str:
-        if not res.leaf_rtl:
-            return top_rtl
-        leaf = res.leaf_rtl.strip()
-        if not leaf or leaf in top_rtl:
-            return top_rtl
-        # Include any leaf module definitions not already embedded in top_rtl.
-        return f"{leaf}\n\n{top_rtl}"
+        return rtl_with_leaves(top_rtl, res.leaf_rtl)
 
     # 4) simulate (rtl, tb)
     if sim_fn is not None and res.rtl and res.tb_sv and not _over_budget(t0, res.steps, cfg):
@@ -436,52 +647,129 @@ async def run_agentic_pipeline(
         status = "ok" if res.sim.get("sim_pass") else "fail"
         await emit("simulate", status, f"Simulation {'PASS' if res.sim.get('sim_pass') else 'FAIL'}")
 
-    # 5) debug (only on sim failure) -> re-simulate if a patch is accepted
-    if res.sim.get("sim_pass") is False and debug_fn is not None and not _over_budget(t0, res.steps, cfg):
+    # 5) debug (only on sim failure) -> bounded multi-round patch + re-simulate
+    debug_rounds = 0
+    last_dbg: Optional[Dict[str, Any]] = None
+    while (
+        res.sim.get("sim_pass") is False
+        and debug_fn is not None
+        and debug_rounds < max(1, int(cfg.max_debug_rounds))
+        and not _over_budget(t0, res.steps, cfg)
+    ):
         s_t0 = time.perf_counter()
         res.steps += 1
-        dbg = await debug_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top, res.sim)
-        res.debug = dbg
-        if dbg.get("patched") and dbg.get("rtl"):
-            prev_rtl = res.rtl
-            prev_sim = dict(res.sim)
-            res.rtl = dbg["rtl"]
-            res.rtl_engine = f"{res.rtl_engine}+debug_patched"
-            if sim_fn is not None:
-                res.sim = await sim_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
-            sim_errs = [str(prev_sim.get("summary") or prev_sim.get("error") or "simulation failure")]
-            _record_verified_repair(
-                dut_name=top,
-                stage="sim_repair",
-                before_sv=prev_rtl,
-                after_sv=res.rtl,
-                errors=sim_errs,
-                fixed_by=str(dbg.get("fixed_by") or "model"),
-                verified=res.sim.get("sim_pass") is True,
-                fix_summary=str(dbg.get("summary") or f"Verified sim_repair patch for {top}"),
+        debug_rounds += 1
+        sim_for_dbg = dict(res.sim)
+        err_blob = "\n".join(str(sim_for_dbg.get(k) or "") for k in ("log", "stderr", "error", "stdout"))
+        if err_blob.strip():
+            sim_for_dbg["failure_fingerprint"] = classify_verilator_failure(err_blob)
+        dbg = await debug_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top, sim_for_dbg)
+        dbg = dict(dbg or {})
+        dbg["round"] = debug_rounds
+        last_dbg = dbg
+        if not (dbg.get("patched") and dbg.get("rtl")):
+            mark(f"debug_r{debug_rounds}", s_t0)
+            await emit("debug", "unchanged", f"Debug agent round {debug_rounds}: no patch proposed")
+            break
+        prev_rtl = res.rtl
+        prev_sim = dict(res.sim)
+        patched_rtl = str(dbg["rtl"])
+        if res.leaf_rtl:
+            leaf_mods = set(_MODULE_DEF_RE.findall(res.leaf_rtl))
+            patched_mods = set(_MODULE_DEF_RE.findall(patched_rtl))
+            if leaf_mods and leaf_mods.issubset(patched_mods):
+                res.leaf_rtl = ""
+        res.rtl = patched_rtl
+        res.rtl_engine = f"{res.rtl_engine}+debug_patched"
+        if sim_fn is not None:
+            res.sim = await sim_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
+        raw_errs = prev_sim.get("errors")
+        sim_errs = (
+            [str(e) for e in raw_errs if str(e).strip()][:5]
+            if isinstance(raw_errs, (list, tuple))
+            else []
+        )
+        if not sim_errs:
+            fallback_err = str(
+                prev_sim.get("summary")
+                or prev_sim.get("error")
+                or prev_sim.get("reason")
+                or "simulation failure"
             )
-        mark("debug", s_t0)
-        await emit("debug", "ok" if dbg.get("patched") else "unchanged", "Debug agent finished")
+            sim_errs = [fallback_err]
+        _record_verified_repair(
+            dut_name=top,
+            stage="sim_repair",
+            before_sv=prev_rtl,
+            after_sv=res.rtl,
+            errors=sim_errs,
+            fixed_by=str(dbg.get("fixed_by") or "model"),
+            verified=res.sim.get("sim_pass") is True,
+            fix_summary=str(dbg.get("summary") or dbg.get("reason") or f"Verified sim_repair patch for {top} (round {debug_rounds})"),
+        )
+        mark(f"debug_r{debug_rounds}", s_t0)
+        await emit(
+            "debug",
+            "ok" if res.sim.get("sim_pass") is True else "retry",
+            f"Debug agent round {debug_rounds}: patch {'PASS' if res.sim.get('sim_pass') is True else 'still failing'}",
+        )
+    if last_dbg is not None:
+        res.debug = last_dbg
+        res.timings_ms["debug"] = round(
+            sum(v for k, v in res.timings_ms.items() if k.startswith("debug_r")),
+            2,
+        )
 
-    # 6) mutate (only after sim PASS)
-    if res.sim.get("sim_pass") is True and mutate_fn is not None and not _over_budget(t0, res.steps, cfg):
+    # 6-7) mutate (after sim PASS) and formal (independent invariant SVA check)
+    run_mutate = res.sim.get("sim_pass") is True and mutate_fn is not None and not _over_budget(t0, res.steps, cfg)
+    run_formal = formal_fn is not None and bool(res.rtl) and bool(res.invariant_sva) and not _over_budget(t0, res.steps, cfg)
+    if cfg.parallel_stages and run_mutate and run_formal:
         s_t0 = time.perf_counter()
-        res.steps += 1
-        res.mutation = await mutate_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
+        res.steps += 2
+        res.mutation, res.formal = await asyncio.gather(
+            mutate_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top),
+            formal_fn(_rtl_with_leaves(res.rtl), res.invariant_sva, top),
+        )
         mark("mutate", s_t0)
+        mark("formal", s_t0)
         await emit(
             "mutate",
             "ok",
             f"Mutation kill rate={res.mutation.get('kill_rate')} ({res.mutation.get('killed')}/{res.mutation.get('total')})",
         )
-
-    # 7) formal (invariant SVA check; never invents clocks on combinational modules)
-    if formal_fn is not None and res.rtl and res.invariant_sva and not _over_budget(t0, res.steps, cfg):
-        s_t0 = time.perf_counter()
-        res.steps += 1
-        res.formal = await formal_fn(_rtl_with_leaves(res.rtl), res.invariant_sva, top)
-        mark("formal", s_t0)
         await emit("formal", "ok" if res.formal.get("ok") else "fail", "Formal invariant check finished")
+    else:
+        if run_mutate:
+            s_t0 = time.perf_counter()
+            res.steps += 1
+            res.mutation = await mutate_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
+            mark("mutate", s_t0)
+            await emit(
+                "mutate",
+                "ok",
+                f"Mutation kill rate={res.mutation.get('kill_rate')} ({res.mutation.get('killed')}/{res.mutation.get('total')})",
+            )
+        if run_formal:
+            s_t0 = time.perf_counter()
+            res.steps += 1
+            res.formal = await formal_fn(_rtl_with_leaves(res.rtl), res.invariant_sva, top)
+            mark("formal", s_t0)
+            await emit("formal", "ok" if res.formal.get("ok") else "fail", "Formal invariant check finished")
+
+    # Recompute SpecCoverageReport at verdict stage with actual lint/sim outcomes.
+    if isinstance(res.spec_kg.get("graph"), dict) and "error" not in res.spec_kg["graph"]:
+        try:
+            _ir_final = build_spec_ir_deterministic(spec_text, top_name=top)
+            _lint_ok = bool(res.sim.get("lint_clean") or res.sim.get("lint_ok"))
+            _sim_ok = bool(res.sim.get("sim_pass"))
+            res.spec_kg["coverage"] = build_coverage_report(
+                _ir_final,
+                graph_report=res.spec_kg["graph"],
+                lint_ok=_lint_ok,
+                sim_ok=_sim_ok,
+            ).model_dump()
+        except Exception:
+            pass
 
     res.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 2)
     res.verdict = _compute_verdict(res)
@@ -493,12 +781,25 @@ async def run_agentic_pipeline(
         formal=res.formal,
         quality_tier=str(_pre_manifest.get("quality_tier") or "Q0"),
     )
+    res.goal_met, res.goal_gaps = evaluate_goal(res, active_goal)
+    if res.verdict == "verified_oss" and not res.goal_met:
+        if any(
+            g.startswith(("mutation_kill_rate:", "formal_not_passed", "vplan_open:", "unimplemented_tables:"))
+            for g in res.goal_gaps
+        ):
+            res.verdict = "sim_pass_unproven"
     res.manifest = build_execution_manifest(res.to_dict())
-    await emit("verdict", "ok", f"Verdict={res.verdict} (tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})")
+    await emit(
+        "verdict",
+        "ok",
+        f"Verdict={res.verdict} (goal_met={res.goal_met}, tool_of_record={res.is_tool_of_record}, llm_calls={res.llm_calls})",
+        goal_met=res.goal_met,
+        goal_gaps=res.goal_gaps,
+    )
     return res
 
 
-def build_default_adapters() -> Dict[str, Any]:
+def build_default_adapters(*, methodology: str = "pure_sv") -> Dict[str, Any]:
     """Return real OSS-EDA adapters for `run_agentic_pipeline(...)`.
 
     - `spec2tb_fn`: strictly spec-only (renders from `Contract`, never sees RTL).
@@ -510,9 +811,23 @@ def build_default_adapters() -> Dict[str, Any]:
     from dv_verify import verify_testbench
     from tb_skeleton import render_class_sv_tb
 
+    use_uvm = str(methodology or "pure_sv").strip().lower() == "uvm"
+
     async def _spec2tb(spec_txt: str, spec: Contract, invariants: List[Dict[str, Any]]) -> str:
         mod = _contract_to_module(spec)
-        return render_class_sv_tb(mod, cycles=16, seed=1)
+        if use_uvm:
+            from tb_uvm_skeleton import render_uvm_smoke_tb
+
+            tb_body = render_uvm_smoke_tb(mod)
+        else:
+            tb_body = render_class_sv_tb(mod, cycles=16, seed=1)
+        if invariants:
+            inv_lines = [
+                f"// Spec invariant [{i + 1}]: {inv.get('kind') or 'rule'} - {str(inv.get('summary') or inv.get('detail') or '')[:100]}"
+                for i, inv in enumerate(invariants[:12])
+            ]
+            tb_body = "\n".join(inv_lines) + "\n" + tb_body
+        return tb_body
 
     async def _sim(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:
         v = await asyncio.to_thread(
@@ -537,17 +852,21 @@ def build_default_adapters() -> Dict[str, Any]:
         dbg = await repair_design(
             [(f"{top}.sv", rtl)],
             tb_sv,
-            top=top,
+            top_module=top,
             tb_name=f"{top}_tb.sv",
         )
-        patched_rtl = ""
-        if dbg.get("patched") and dbg.get("rtl_sources"):
-            patched_rtl = dbg["rtl_sources"][0][1]
+        patched_rtl = str(dbg.get("patched_rtl") or "")
+        is_patched = bool(dbg.get("status") == "repaired" and patched_rtl.strip())
+        chosen = dbg.get("chosen") if isinstance(dbg.get("chosen"), dict) else {}
+        src = str(chosen.get("source") or ("llm" if dbg.get("llm_used") else "deterministic"))
         return {
-            "patched": bool(dbg.get("patched")),
-            "rtl": patched_rtl,
-            "strategy": dbg.get("strategy"),
+            "patched": is_patched,
+            "rtl": patched_rtl if is_patched else "",
+            "status": dbg.get("status"),
+            "strategy": chosen.get("op") or src,
+            "fixed_by": "model" if src == "llm" else "deterministic",
             "reason": dbg.get("reason"),
+            "summary": dbg.get("reason") or "",
         }
 
     async def _mutate(rtl: str, tb_sv: str, top: str) -> Dict[str, Any]:

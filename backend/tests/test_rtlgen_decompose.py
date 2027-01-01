@@ -104,8 +104,8 @@ def test_synthesize_sub_blocks_lints_templates_and_runs_bounded_llm():
     assert by_id["clk_div"]["status"] == "template_ok"
     assert by_id["cdc_sync"]["status"] == "template_ok"
     assert by_id["shift_reg"]["status"] == "template_ok"
-    assert by_id["fsm_ctrl"]["status"] == "llm_generated"
-    assert by_id["top_wrapper"]["status"] == "llm_generated"
+    assert by_id["fsm_ctrl"]["status"] == "llm_ok"
+    assert by_id["top_wrapper"]["status"] == "llm_ok"
     assert "module dut_clk_div" in out["leaf_rtl"]
     assert "module dut_cdc_sync" in out["leaf_rtl"]
     assert "module dut_shift_reg" in out["leaf_rtl"]
