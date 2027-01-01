@@ -54,6 +54,7 @@ _LEAF_KINDS = {
     "rst_sync",
     "mdio_master",
     "rgmii_ddr_shim",
+    "spi_slave_cmd",
     "custom_op",
 }
 
@@ -399,6 +400,8 @@ def _render_leaf_sv(node: "DataflowNode") -> Optional[str]:
         return render_mdio_master_sv(mod, clk_div=int(node.attrs.get("clk_div", 25)))
     if k == "rgmii_ddr_shim":
         return render_rgmii_ddr_shim_sv(mod)
+    if k == "spi_slave_cmd":
+        return render_spi_slave_cmd_sv(mod, commands=node.attrs.get("commands"))
     if k == "custom_op":
         sv = node.attrs.get("sv")
         return str(sv) if sv else None
@@ -716,6 +719,125 @@ def render_rgmii_ddr_shim_sv(module_name: str) -> str:
         "    end else begin",
         "      rxd_fall_q   <= rgmii_rxd;",
         "      rxctl_fall_q <= rgmii_rx_ctl;",
+        "    end",
+        "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_spi_slave_cmd_sv(
+    module_name: str,
+    commands: Optional[List[Tuple[str, int]]] = None,
+) -> str:
+    """Emit synthesizable, Verilator `-Wall` clean 4-wire Mode-0 command SPI slave.
+
+    Uses `miso_o` + `miso_oe` (active-high output enable) instead of internal
+    tri-states so the core stays clean under Verilator `-Wall` and synthesis.
+    """
+    mod = _clean_ident(module_name, "spi_slave_cmd")
+    cmds = commands or [
+        ("MEAS", 0x00),
+        ("RWTR", 0x08),
+        ("STX", 0x0E),
+        ("STY", 0x0F),
+        ("RDAX", 0x10),
+        ("RDAY", 0x11),
+    ]
+    param_lines = [f"  localparam logic [7:0] CMD_{_clean_ident(nm, 'OP').upper()} = 8'h{val & 0xFF:02X};" for nm, val in cmds]
+    cmd_map = {_clean_ident(nm, "OP").upper(): val & 0xFF for nm, val in cmds}
+    valid_cases: List[str] = []
+    for nm, _ in cmds:
+        u = _clean_ident(nm, "OP").upper()
+        if u == "RWTR":
+            valid_cases.append(f"            CMD_{u}: begin valid_q <= 1'b1; tx_load_q <= {{temp_in, 8'd0}}; end")
+        elif u == "RDAX":
+            valid_cases.append(f"            CMD_{u}: begin valid_q <= 1'b1; tx_load_q <= {{accel_x_in, 5'd0}}; end")
+        elif u == "RDAY":
+            valid_cases.append(f"            CMD_{u}: begin valid_q <= 1'b1; tx_load_q <= {{accel_y_in, 5'd0}}; end")
+        else:
+            valid_cases.append(f"            CMD_{u}: begin valid_q <= 1'b1; end")
+    # Suppress unused param note if map had duplicate names
+    _ = cmd_map
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (spi_slave_cmd, {len(cmds)} commands).",
+        f"module {mod} (",
+        "  input  logic        rst_n,",
+        "  input  logic        cs_n,",
+        "  input  logic        sck,",
+        "  input  logic        mosi,",
+        "  output logic        miso_o,",
+        "  output logic        miso_oe,",
+        "  input  logic [7:0]  temp_in,",
+        "  input  logic [10:0] accel_x_in,",
+        "  input  logic [10:0] accel_y_in,",
+        "  output logic [7:0]  cmd_out,",
+        "  output logic        stx_en,",
+        "  output logic        sty_en,",
+        "  output logic        invalid_cmd",
+        ");",
+        *param_lines,
+        "",
+        "  logic [4:0]  bit_cnt_q;",
+        "  logic [6:0]  cmd_shift_q;",
+        "  logic [7:0]  cmd_q;",
+        "  logic [15:0] tx_load_q, tx_shift_q;",
+        "  logic        valid_q, invalid_q, tx_active_q;",
+        "",
+        "  assign cmd_out     = cmd_q;",
+        "  assign invalid_cmd = invalid_q;",
+        "  assign miso_oe     = !cs_n && tx_active_q && valid_q;",
+        "  assign miso_o      = miso_oe ? tx_shift_q[15] : 1'b0;",
+        "",
+        "  // Rising edge of CSB or global reset clears transaction counter and command state.",
+        "  wire txn_rst_n = rst_n && !cs_n;",
+        "",
+        "  // Sample MOSI on rising edge of SCK (SPI Mode 0: CPOL=0, CPHA=0).",
+        "  always_ff @(posedge sck or negedge txn_rst_n) begin",
+        "    if (!txn_rst_n) begin",
+        "      bit_cnt_q   <= 5'd0;",
+        "      cmd_shift_q <= 7'd0;",
+        "      cmd_q       <= 8'd0;",
+        "      tx_load_q   <= 16'd0;",
+        "      valid_q     <= 1'b0;",
+        "      invalid_q   <= 1'b0;",
+        "    end else begin",
+        "      bit_cnt_q <= bit_cnt_q + 5'd1;",
+        "      if (bit_cnt_q < 5'd8) begin",
+        "        cmd_shift_q <= {cmd_shift_q[5:0], mosi};",
+        "        if (bit_cnt_q == 5'd7) begin",
+        "          cmd_q <= {cmd_shift_q, mosi};",
+        "          case ({cmd_shift_q, mosi})",
+        *valid_cases,
+        "            default: begin valid_q <= 1'b0; invalid_q <= 1'b1; end",
+        "          endcase",
+        "        end",
+        "      end",
+        "    end",
+        "  end",
+        "",
+        "  // Self-test mode registers persist across CSB transactions until MEAS or rst_n.",
+        "  always_ff @(posedge sck or negedge rst_n) begin",
+        "    if (!rst_n) begin",
+        "      stx_en <= 1'b0;",
+        "      sty_en <= 1'b0;",
+        "    end else if (!cs_n && bit_cnt_q == 5'd7) begin",
+        "      if ({cmd_shift_q, mosi} == CMD_MEAS) begin stx_en <= 1'b0; sty_en <= 1'b0; end",
+        "      else if ({cmd_shift_q, mosi} == CMD_STX) stx_en <= 1'b1;",
+        "      else if ({cmd_shift_q, mosi} == CMD_STY) sty_en <= 1'b1;",
+        "    end",
+        "  end",
+        "",
+        "  // Shift MISO out MSB-first on falling edge of SCK immediately after bit 7.",
+        "  always_ff @(negedge sck or negedge txn_rst_n) begin",
+        "    if (!txn_rst_n) begin",
+        "      tx_shift_q  <= 16'd0;",
+        "      tx_active_q <= 1'b0;",
+        "    end else if (bit_cnt_q == 5'd8) begin",
+        "      tx_shift_q  <= tx_load_q;",
+        "      tx_active_q <= valid_q;",
+        "    end else if (tx_active_q) begin",
+        "      tx_shift_q <= {tx_shift_q[14:0], 1'b0};",
         "    end",
         "  end",
         "endmodule",

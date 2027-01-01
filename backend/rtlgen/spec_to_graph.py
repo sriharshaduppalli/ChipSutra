@@ -218,6 +218,23 @@ def auto_bind_csr_and_irq(graph: DataflowGraph) -> List[Dict[str, str]]:
     return bindings
 
 
+_SPI_CMD_LINE_RE = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,12})\s+([01]{8})\b", re.MULTILINE)
+
+
+def _extract_spi_commands(text: str) -> List[Tuple[str, int]]:
+    """Extract `(NAME, opcode)` tuples from SPI command tables like `RDAX 00010000`."""
+    out: List[Tuple[str, int]] = []
+    seen = set()
+    for m in _SPI_CMD_LINE_RE.finditer(text or ""):
+        nm = m.group(1).upper()
+        op = int(m.group(2), 2)
+        if nm in seen:
+            continue
+        seen.add(nm)
+        out.append((nm, op))
+    return out
+
+
 def build_graph_from_spec(
     spec_text_or_doc: str | ParsedSpecDoc,
     *,
@@ -361,6 +378,13 @@ def build_graph_from_spec(
         nm = f"{base}_rgmii_ddr_shim"
         g.add_node(nm, "rgmii_ddr_shim", width=8, clock=primary_clk, reset=primary_rst)
         claimed_kinds.append("rgmii_ddr_shim")
+        det_leaves.append(nm)
+
+    spi_cmds = _extract_spi_commands(doc.raw_text)
+    if spi_cmds and "spi" in low and "slave" in low:
+        nm = f"{base}_spi_slave_cmd"
+        g.add_node(nm, "spi_slave_cmd", width=8, commands=spi_cmds, clock="sck", reset=primary_rst)
+        claimed_kinds.append("spi_slave_cmd")
         det_leaves.append(nm)
 
     # 3. Auto-bind CSR sideband <-> FSM / IRQ
