@@ -49,16 +49,22 @@ _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+?)\s*$")
 
 _SECTION_KIND_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("electrical_dc", re.compile(r"\b(dc\s+characteristics?|electrical\s+dc|power\s+consumption|leakage|hysteresis)\b", re.I)),
+    ("electrical_ac", re.compile(r"\b(ac\s+characteristics?|electrical\s+ac|switching\s+characteristics?|digital\s+interface\s+specification)\b", re.I)),
+    ("timing_diagram", re.compile(r"\b(timing\s+diagram|waveform|bus\s+timing)\b", re.I)),
+    ("diagram", re.compile(r"\b(block\s+diagram|figure\s+\d+|dataflow\s+diagram)\b", re.I)),
+    ("commands", re.compile(r"\b(commands?|opcodes?|instructions?\s+set)\b", re.I)),
     ("ports", re.compile(r"\b(port|interface|external\s+port|pinout)\b", re.I)),
     ("registers", re.compile(r"\b(register\s+map|csr|reg\s+map|bitfield)\b", re.I)),
     ("address_map", re.compile(r"\b(address\s+map|memory\s+map|decode)\b", re.I)),
-    ("fsm", re.compile(r"\b(fsm|state\s+machine|states?|next-state|truth\s+table|timing)\b", re.I)),
+    ("fsm", re.compile(r"\b(fsm|state\s+machine|states?|next-state|truth\s+table)\b", re.I)),
     ("cdc", re.compile(r"\b(cdc|clock\s*&\s*reset|clock\s+domain|reset\s+architecture|reset\s+policy)\b", re.I)),
     ("interrupts", re.compile(r"\b(interrupt|irq\s+map|irq\s+matrix|aggregation)\b", re.I)),
     ("corner_cases", re.compile(r"\b(corner\s+case|error\s+handling|guard|edge\s+case)\b", re.I)),
     ("invariants", re.compile(r"\b(invariant|sva|formal|assertion|property|properties)\b", re.I)),
     ("verification", re.compile(r"\b(verification\s+plan|exit\s+criteria|test\s+scenario|scenario\s+[a-z])\b", re.I)),
-    ("overview", re.compile(r"\b(overview|goals|non-goals|architecture|block\s+diagram|sequence)\b", re.I)),
+    ("behavior", re.compile(r"\b(operation|behavior|functional\s+description|protocol\s+rules?)\b", re.I)),
+    ("overview", re.compile(r"\b(overview|objective|goals|non-goals|architecture|sequence)\b", re.I)),
 )
 
 _HEX_RE = re.compile(r"\b0x[0-9a-fA-F_]+\b")
@@ -80,9 +86,9 @@ _MAY_RE = re.compile(r"\b(may|optional(?:ly)?)\b", re.I)
 _ADDR_RANGE_RE = re.compile(r"0x([0-9a-fA-F_]+)")
 
 _STAGE_KINDS: Dict[str, Set[str]] = {
-    "rtl": {"ports", "registers", "address_map", "fsm", "cdc", "interrupts", "corner_cases", "invariants", "overview", "general"},
-    "tb": {"ports", "registers", "address_map", "fsm", "cdc", "interrupts", "corner_cases", "invariants", "verification", "general"},
-    "formal": {"ports", "cdc", "interrupts", "invariants", "corner_cases", "address_map"},
+    "rtl": {"ports", "commands", "registers", "address_map", "fsm", "cdc", "interrupts", "corner_cases", "invariants", "behavior", "diagram", "timing_diagram", "overview", "general"},
+    "tb": {"ports", "commands", "registers", "address_map", "fsm", "cdc", "interrupts", "corner_cases", "invariants", "behavior", "diagram", "timing_diagram", "electrical_ac", "electrical_dc", "verification", "general"},
+    "formal": {"ports", "commands", "cdc", "interrupts", "invariants", "corner_cases", "address_map"},
 }
 
 
