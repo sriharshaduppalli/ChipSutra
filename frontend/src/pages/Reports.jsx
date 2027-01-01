@@ -19,6 +19,7 @@ export default function Reports() {
   const [signoff, setSignoff] = useState(null);
   const [trace, setTrace] = useState(null);
   const [learning, setLearning] = useState(null);
+  const [showLearning, setShowLearning] = useState(false);
   const [evidenceGenId, setEvidenceGenId] = useState(null);
   const [evidence, setEvidence] = useState(null);
   const [waiverForm, setWaiverForm] = useState({ gate: "", reason: "", expires: "" });
@@ -27,8 +28,12 @@ export default function Reports() {
 
   useEffect(() => {
     api.get("/projects").then(r => setProjects(r.data));
-    api.get("/learning/status").then(r => setLearning(r.data)).catch(() => setLearning(null));
   }, []);
+
+  useEffect(() => {
+    if (!showLearning || learning) return;
+    api.get("/learning/status").then(r => setLearning(r.data)).catch(() => setLearning(null));
+  }, [showLearning, learning]);
 
   useEffect(() => {
     if (!selected) {
@@ -154,8 +159,17 @@ export default function Reports() {
       <h1 className="font-display text-3xl font-bold mb-1">Reports & Downloads</h1>
       <p className="font-mono text-xs text-slate-400 mb-6">Download every generation artifact you've produced. Readiness tiles are not vendor sign-off.</p>
 
-      {learning && (
-        <div className="card-surface p-4 mb-6" data-testid="model-learning">
+      <div className="mb-6">
+        <button
+          type="button"
+          onClick={() => setShowLearning((v) => !v)}
+          className="font-mono text-[11px] text-slate-500 hover:text-slate-300 transition"
+          data-testid="model-learning-toggle"
+        >
+          {showLearning ? "▾ Hide model telemetry" : "▸ Show model telemetry (internal)"}
+        </button>
+        {showLearning && learning && (
+          <div className="card-surface p-4 mt-2" data-testid="model-learning">
           <div className="font-mono text-xs uppercase tracking-widest text-slate-400 mb-2">Model learning</div>
           <div className="font-mono text-[11px] text-slate-300 mb-3">
             Proven benches from your isolated tenant scope are retrieved into the next prompt. Fail→fix pairs train a QLoRA pass only when the gate is green and the threshold is met.
@@ -188,7 +202,8 @@ export default function Reports() {
             ))}
           </div>
         </div>
-      )}
+        )}
+      </div>
 
       {evidenceGenId && (
         <div className="card-surface border border-emerald-500/50 p-5 mb-6" data-testid="signoff-evidence-drawer">
@@ -290,7 +305,7 @@ export default function Reports() {
             <div className="mb-6" data-testid="signoff-board">
               <div className="flex items-center justify-between mb-2">
                 <div className="font-mono text-xs uppercase tracking-widest text-slate-400">
-                  Readiness {signoff.score}/100
+                  Readiness {signoff.score ?? signoff.readiness_score ?? 0}/100
                 </div>
                 <button
                   type="button"

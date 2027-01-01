@@ -16,7 +16,7 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
   const [specText, setSpecText] = useState(initialSpec);
   const [useLlm, setUseLlm] = useState(true);
   const [autoPromote, setAutoPromote] = useState(false);
-  const [parallelStages, setParallelStages] = useState(false);
+  const [parallelStages, setParallelStages] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [running, setRunning] = useState(false);
   const [stages, setStages] = useState({});
