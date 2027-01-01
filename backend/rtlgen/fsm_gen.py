@@ -24,7 +24,7 @@ _CDC_TEMPLATE_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("cdc_reset_sync", re.compile(r"\bcdc_reset_sync\b|\basync\s+assert.*sync\s+deassert\b", re.I)),
     ("cdc_sync_2ff", re.compile(r"\bcdc_sync_2ff\b|\b2-?FF\s+synchroniz", re.I)),
     ("cdc_pulse_toggle", re.compile(r"\bcdc_pulse_toggle\b|\btoggle\s+sync", re.I)),
-    ("fifo_async_gray", re.compile(r"\bfifo_async_gray\b|\bgray[- ]coded\b|\basync(?:hronous)?\s+fifo\b", re.I)),
+    ("fifo_async_gray", re.compile(r"\bfifo_async_gray(?:_[0-9a-zA-Z]+)?\b|\bgray[- ]coded\b|\bgray\s+pointers?\b|\basync(?:hronous)?\s+fifo\b", re.I)),
 )
 
 
