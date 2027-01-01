@@ -380,6 +380,61 @@ def _timing_params_to_constraints(tparams: Dict[str, int]) -> List[TimingConstra
     return out
 
 
+def _extract_timing_from_tables(tables: List[Any], raw_text: str) -> List[TimingConstraint]:
+    """Extract AC timing constraints from structured `SpecBundle.tables` first (e.g. pdfplumber TBL-05)."""
+    out: List[TimingConstraint] = []
+    seen = set()
+    sym_re = re.compile(r"^T\s*([A-Z]{2,4}\d?)$", re.I)
+    for tbl in tables or []:
+        h_joined = " ".join(str(h) for h in getattr(tbl, "headers", []) or []).lower()
+        if "symbol" not in h_joined or "unit" not in h_joined:
+            continue
+        for row in getattr(tbl, "rows", []) or []:
+            cells = [str(c).strip() for c in row if str(c).strip()]
+            if len(cells) < 3:
+                continue
+            unit_raw = cells[-1].lower().replace("µ", "u")
+            if unit_raw not in ("ns", "us", "ms", "ps", "khz", "mhz"):
+                continue
+            sym = ""
+            sym_idx = -1
+            for ci, c in enumerate(cells[:-1]):
+                m = sym_re.match(c)
+                if m:
+                    sym = "T" + m.group(1).upper()
+                    sym_idx = ci
+                    break
+            if not sym:
+                continue
+            nums: List[float] = []
+            for c in cells[sym_idx + 1 : -1]:
+                try:
+                    nums.append(float(c))
+                except ValueError:
+                    pass
+            if not nums:
+                continue
+            val = nums[-1] if sym in ("TVAL2",) else nums[0]
+            if sym == "TLH" and val >= 100:
+                key = ("TLH_READ", unit_raw)
+                out_sym = "TLH_READ"
+                kind: Literal["min", "typ", "max"] = "min"
+            else:
+                key = (sym, unit_raw)
+                out_sym = sym
+                kind = "max" if sym in ("TVAL2",) else "min"
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(TimingConstraint(symbol=out_sym, value=val, unit=unit_raw, kind=kind))
+    m_sck = re.search(r"maximum\s+spi\s+clock\s+frequency[^\d]{0,20}(\d+)\s*khz", raw_text or "", re.IGNORECASE)
+    if m_sck and ("MAX_SCK", "khz") not in seen:
+        out.append(TimingConstraint(symbol="MAX_SCK", value=float(m_sck.group(1)), unit="kHz", kind="max"))
+    if out:
+        return out
+    return _timing_params_to_constraints(_extract_spi_timing_params(raw_text))
+
+
 def build_spec_ir_deterministic(
     source_or_bundle: Union[str, SpecBundle],
     *,
@@ -400,7 +455,7 @@ def build_spec_ir_deterministic(
         resets=[ResetSpec(name=r, active_low=r.endswith("_n") or r.endswith("n")) for r in rsts],
         ports=_extract_prose_ports(bundle.clean_text),
         commands=_extract_commands_with_desc(bundle.clean_text),
-        timing_constraints=_timing_params_to_constraints(_extract_spi_timing_params(bundle.clean_text)),
+        timing_constraints=_extract_timing_from_tables(bundle.tables, bundle.clean_text),
         behavioral_rules=_extract_behavioral_rules(doc),
         warnings=list(bundle.warnings),
     )

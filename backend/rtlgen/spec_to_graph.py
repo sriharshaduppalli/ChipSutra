@@ -268,6 +268,7 @@ def build_graph_from_spec(
     top_name: str = "dut",
     sideband_csr: bool = True,
     auto_cdc: bool = True,
+    timing_params_override: Optional[Dict[str, int]] = None,
 ) -> Tuple[DataflowGraph, Dict[str, Any]]:
     """Deterministically build a `DataflowGraph` from a markdown/prose spec."""
     doc = spec_text_or_doc if isinstance(spec_text_or_doc, ParsedSpecDoc) else parse_spec_doc(spec_text_or_doc)
@@ -410,7 +411,7 @@ def build_graph_from_spec(
     spi_cmds = _extract_spi_commands(doc.raw_text)
     if spi_cmds and "spi" in low and "slave" in low:
         nm = f"{base}_spi_slave_cmd"
-        tparams = _extract_spi_timing_params(doc.raw_text)
+        tparams = dict(timing_params_override) if timing_params_override else _extract_spi_timing_params(doc.raw_text)
         g.add_node(
             nm,
             "spi_slave_cmd",
