@@ -36,17 +36,18 @@ def test_parallel_leaf_lint_runs_concurrently():
 
 
 def test_orchestrator_parallel_stages_and_debug_fingerprint():
-    spec = """# Tiny Counter
+    spec = """# Custom Packet Scrambler
 
 ## Ports
 | Name | Dir | Width | Description |
 |---|---|---|---|
 | clk | input | 1 | clock |
 | rst_n | input | 1 | reset |
-| count_o | output | 8 | count |
+| pkt_in | input | 8 | input byte |
+| pkt_out | output | 8 | scrambled byte |
 
 ## Behavior
-On posedge clk, reset count_o to 0 when !rst_n, else increment count_o by 1.
+On posedge clk, reset pkt_out to 0 when !rst_n, else XOR pkt_in with 8'hA5.
 """
     seen_dbg_fp = []
     started = set()
@@ -54,7 +55,7 @@ On posedge clk, reset count_o to 0 when !rst_n, else increment count_o by 1.
     async def spec2rtl(_s, _c):
         started.add("rtl")
         await asyncio.sleep(0.05)
-        return "module tiny_cnt(input logic clk, input logic rst_n, output logic [7:0] count_o); always_ff @(posedge clk) if(!rst_n) count_o<=0; else count_o<=count_o+1; endmodule\n"
+        return "module custom_packet_scrambler(input logic clk, input logic rst_n, input logic [7:0] pkt_in, output logic [7:0] pkt_out); always_ff @(posedge clk) if(!rst_n) pkt_out<=0; else pkt_out<=pkt_in^8'hA5; endmodule\n"
 
     async def spec2tb(_s, _c, _inv):
         started.add("tb")
