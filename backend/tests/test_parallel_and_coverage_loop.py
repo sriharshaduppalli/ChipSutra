@@ -85,14 +85,12 @@ On posedge clk, reset count_o to 0 when !rst_n, else increment count_o by 1.
     res = asyncio.run(
         run_agentic_pipeline(
             spec,
-            adapters={
-                "spec2rtl": spec2rtl,
-                "spec2tb": spec2tb,
-                "simulate": sim_fn,
-                "debug": debug_fn,
-                "mutate": mutate_fn,
-                "formal": formal_fn,
-            },
+            rtl_llm_fn=spec2rtl,
+            spec2tb_fn=spec2tb,
+            sim_fn=sim_fn,
+            debug_fn=debug_fn,
+            mutate_fn=mutate_fn,
+            formal_fn=formal_fn,
             budget=AgentBudget(max_steps=12, max_debug_rounds=1, parallel_stages=True),
         )
     )
