@@ -1526,6 +1526,14 @@ class DataflowGraph:
                         implicit_ports.append(p)
         port_lines.extend(f"  input  logic {p}" for p in implicit_ports)
         port_lines.extend(f"  output logic {_width_decl(n.width)}{n.id}" for n in outputs)
+        # Expose dangling instantiated leaf outputs as top-level ports (prevents UNUSEDSIGNAL).
+        dangling_leaf_outs: List[DataflowNode] = []
+        for n in leaves:
+            if n.kind in ("fifo_async_gray", "custom_op") and not self.outgoing(n.id):
+                out_nm = f"{n.id}_o"
+                if out_nm not in declared_ports and out_nm not in implicit_ports:
+                    dangling_leaf_outs.append(n)
+                    port_lines.append(f"  output logic {_width_decl(n.width)}{out_nm}")
 
         lines: List[str] = [
             f"// Generated deterministically by ChipSutra datapath_graph ({len(self.nodes)} nodes, {len(self.edges)} edges).",
@@ -1764,6 +1772,8 @@ class DataflowGraph:
             src_e = next((e for es in inc.values() for e in es), None)
             if src_e is not None:
                 lines.append(f"  assign {n.id} = {src_e.src};")
+        for n in dangling_leaf_outs:
+            lines.append(f"  assign {n.id}_o = {n.id};")
         lines.append("endmodule")
         lines.append("")
 
