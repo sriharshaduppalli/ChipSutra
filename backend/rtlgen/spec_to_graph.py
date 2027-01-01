@@ -398,6 +398,7 @@ def build_graph_from_spec(
         "cdc_inserted": cdc_inserted,
         "unclaimed_sections": unclaimed_sections,
         "ports_detected": len(_extract_port_rows(doc)),
+        "diagrams": doc.diagrams,
         "issues": issues,
         "node_count": len(g.nodes),
         "edge_count": len(g.edges),

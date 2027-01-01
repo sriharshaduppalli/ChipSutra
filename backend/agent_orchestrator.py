@@ -35,7 +35,7 @@ from rtlgen import (
     synthesize_sub_blocks,
 )
 from rtlgen.spec_synth import extract_module_port_stubs, synthesize_deterministic_spec_leaves
-from rtlgen.spec_to_graph import build_graph_from_spec
+from rtlgen.spec_to_graph import augment_graph_with_custom_nodes, build_graph_from_spec
 from spec_kg import build_spec_kg, spec_kg_summary
 from spec_nlp import (
     audit_req_coverage,
@@ -405,6 +405,18 @@ async def run_agentic_pipeline(
     # Build unified DataflowGraph IR (DG-1 to DG-3) for deterministic leaves + auto-CDC audit.
     try:
         dg, dg_report = build_graph_from_spec(nlp_doc, top_name=top, sideband_csr=True, auto_cdc=True)
+        # Optional live graph-plan + custom_op synthesis loop when `graph_llm` adapter is provided.
+        graph_llm = adapters.get("graph_llm")
+        if callable(graph_llm) and dg_report.get("unclaimed_sections"):
+            aug = augment_graph_with_custom_nodes(dg, dg_report["unclaimed_sections"], graph_llm, auto_cdc=True)
+            dg_report["custom_augment"] = aug
+            custom_results = []
+            for cn in list(dg.nodes):
+                if cn.kind == "custom_op" and not cn.attrs.get("sv"):
+                    cres = dg.synthesize_custom_op(cn.id, graph_llm, lint_fn=adapters.get("graph_lint"))
+                    custom_results.append({"node_id": cn.id, "ok": cres["ok"], "prompt_chars": cres["prompt_chars"]})
+            dg_report["custom_op_results"] = custom_results
+            dg_report["issues"] = dg.validate()
         res.spec_kg["graph"] = dg_report
         existing_mods = {
             m.group(1)

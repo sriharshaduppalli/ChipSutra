@@ -202,6 +202,7 @@ class ParsedSpecDoc:
     sections: List[SpecSection] = field(default_factory=list)
     tables: List[SpecTable] = field(default_factory=list)
     clauses: List[SpecClause] = field(default_factory=list)
+    diagrams: List[Dict[str, Any]] = field(default_factory=list)
 
     def summary(self) -> Dict[str, Any]:
         obligations: Dict[str, int] = {}
@@ -214,6 +215,9 @@ class ParsedSpecDoc:
             "tables": len(self.tables),
             "table_rows": sum(len(t.rows) for t in self.tables),
             "clauses": len(self.clauses),
+            "diagrams": len(self.diagrams),
+            "diagram_boxes": sum(len(d.get("boxes") or []) for d in self.diagrams),
+            "diagram_edges": sum(len(d.get("edges") or []) for d in self.diagrams),
             "obligations": obligations,
             "kinds": sorted({s.kind for s in self.sections}),
         }
@@ -224,7 +228,104 @@ class ParsedSpecDoc:
             "sections": [s.to_dict() for s in self.sections],
             "tables": [t.to_dict() for t in self.tables],
             "clauses": [c.to_dict() for c in self.clauses],
+            "diagrams": self.diagrams,
         }
+
+
+_BOX_SPAN_RE = re.compile(r"\+-{3,}\+")
+
+
+def parse_ascii_diagrams(raw_text: str) -> List[Dict[str, Any]]:
+    """Extract top-level ASCII box-and-arrow block diagrams (boxes, edges, CDC flags)."""
+    lines = (raw_text or "").splitlines()
+    box_rows: List[Tuple[int, int, List[Dict[str, Any]]]] = []
+    i = 0
+    while i < len(lines):
+        spans = [(m.start(), m.end()) for m in _BOX_SPAN_RE.finditer(lines[i])]
+        if not spans:
+            i += 1
+            continue
+        # Walk down content lines until the matching closing border line.
+        j = i + 1
+        body_lines: List[str] = []
+        while j < len(lines) and not _BOX_SPAN_RE.search(lines[j]):
+            if not lines[j].strip():
+                j += 1
+                continue
+            if "|" not in lines[j] or len(body_lines) >= 8:
+                body_lines = []
+                break
+            body_lines.append(lines[j])
+            j += 1
+        if body_lines and j < len(lines) and _BOX_SPAN_RE.search(lines[j]):
+            row_idx = len(box_rows)
+            row_boxes: List[Dict[str, Any]] = []
+            for xs, xe in spans:
+                parts: List[str] = []
+                for bl in body_lines:
+                    seg = bl[xs + 1 : max(xs + 1, xe - 1)] if xs + 1 < len(bl) else ""
+                    txt = seg.strip(" |")
+                    if txt:
+                        parts.append(txt)
+                label = " ".join(parts).strip()
+                if label and re.search(r"[A-Za-z0-9]{2,}", label):
+                    row_boxes.append({
+                        "id": f"D{row_idx}_{len(row_boxes)}",
+                        "label": label,
+                        "row": row_idx,
+                        "x_start": xs,
+                        "x_end": xe,
+                        "line_start": i + 1,
+                        "line_end": j + 1,
+                    })
+            if row_boxes:
+                box_rows.append((i, j, row_boxes))
+            i = j + 1
+        else:
+            i += 1
+
+    if not box_rows:
+        return []
+
+    boxes: List[Dict[str, Any]] = []
+    edges: List[Dict[str, Any]] = []
+    for _, _, rb in box_rows:
+        boxes.extend(rb)
+
+    for r_idx in range(len(box_rows) - 1):
+        _, end_a, boxes_a = box_rows[r_idx]
+        start_b, _, boxes_b = box_rows[r_idx + 1]
+        between = lines[end_a + 1 : start_b]
+        if len(between) > 8:
+            continue
+        for ba in boxes_a:
+            for bb in boxes_b:
+                # Check horizontal overlap between box A and box B.
+                ov_s = max(ba["x_start"], bb["x_start"])
+                ov_e = min(ba["x_end"], bb["x_end"])
+                if ov_e <= ov_s:
+                    continue
+                band = "\n".join(ln[ov_s:ov_e] for ln in between if ov_s < len(ln))
+                if not any(ch in band for ch in ("|", "v", "^")):
+                    continue
+                has_down = "v" in band
+                has_up = "^" in band
+                direction = "down" if has_down and not has_up else ("up" if has_up and not has_down else "bidir")
+                is_cdc = "CDC" in band.upper() or any("CDC" in ln[max(0, ov_s - 2) : ov_e + 8].upper() for ln in between if ov_s < len(ln))
+                src = bb["label"] if direction == "up" else ba["label"]
+                dst = ba["label"] if direction == "up" else bb["label"]
+                edges.append({
+                    "src": src,
+                    "dst": dst,
+                    "direction": direction,
+                    "cdc": is_cdc,
+                })
+
+    return [{
+        "id": "DIAG-01",
+        "boxes": boxes,
+        "edges": edges,
+    }]
 
 
 def parse_spec_doc(spec_text: str) -> ParsedSpecDoc:
@@ -233,6 +334,7 @@ def parse_spec_doc(spec_text: str) -> ParsedSpecDoc:
     spec_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
     lines = raw.splitlines()
     doc = ParsedSpecDoc(spec_hash=spec_hash, raw_text=raw)
+    doc.diagrams = parse_ascii_diagrams(raw)
 
     # 1) Structural section AST (zero lines dropped)
     sec_starts: List[Tuple[int, int, str]] = []

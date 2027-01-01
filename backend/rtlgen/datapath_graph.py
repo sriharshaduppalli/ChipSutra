@@ -77,6 +77,16 @@ def _extract_sv_block(raw: str) -> str:
     return f"{text}\n" if text else ""
 
 
+_ASYNC_FF_RE = re.compile(
+    r"(always_ff\s*@\s*\(\s*posedge\s+[A-Za-z_][A-Za-z0-9_]*)\s+or\s+(?:negedge|posedge)\s+[A-Za-z_][A-Za-z0-9_]*(\s*\))"
+)
+
+
+def normalize_sync_reset(sv: str) -> str:
+    """Convert async-reset sensitivity lists to synchronous `posedge clk` for graph consistency."""
+    return _ASYNC_FF_RE.sub(r"\1\2", sv or "")
+
+
 def _is_cdc_safe_dst(kind: str) -> bool:
     return kind.startswith("cdc_") or kind == "fifo_async_gray"
 
@@ -1122,6 +1132,8 @@ class DataflowGraph:
         prompt = self.build_custom_op_prompt(node_id)
         raw = llm_fn(prompt)
         sv = _extract_sv_block(raw)
+        if n.attrs.get("sync_reset", True):
+            sv = normalize_sync_reset(sv)
         ok = bool(sv and f"module {mod}" in sv)
         lint_msg = ""
         if ok and lint_fn is not None:
