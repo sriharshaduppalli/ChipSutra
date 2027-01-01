@@ -9029,6 +9029,7 @@ class AgentRunIn(BaseModel):
     max_repair_rounds: int = Field(2, ge=0, le=3)
     max_debug_rounds: int = Field(2, ge=1, le=3)
     enable_llm_subblocks: bool = Field(True)
+    parallel_stages: bool = Field(False)
     target_verdict: str = Field("verified_oss")
     min_mutation_kill_rate: float = Field(0.60, ge=0.0, le=1.0)
     require_formal_pass: bool = Field(False)
@@ -9036,6 +9037,49 @@ class AgentRunIn(BaseModel):
     require_tables_translated: bool = Field(False)
     methodology: str = Field("pure_sv")
     max_wall_s: float = Field(300.0, ge=5.0, le=600.0)
+
+
+@api.post("/agent/parse-spec-file")
+async def parse_agent_spec_file(
+    file: UploadFile = File(...),
+    user=Depends(get_current_user),
+):
+    """Extract clean spec text + metadata from an uploaded PDF/DOCX/MD/TXT/SVD/RDL file."""
+    from spec_ingest import load_spec_bundle
+    from rtlgen.reg_importers import detect_and_import_registers
+
+    _ = user
+    raw = await file.read()
+    fname = file.filename or "spec.txt"
+    reg_res = None
+    try:
+        reg_res = detect_and_import_registers(raw, filename=fname)
+    except Exception:
+        reg_res = None
+    if reg_res is not None:
+        regs, engine = reg_res
+        lines = [f"# Imported Registers ({fname}, engine={engine})", "", "## Register Map", "| Offset | Name | Width | Access | Reset |", "|---|---|---|---|---|"]
+        for r in regs:
+            lines.append(f"| 0x{r.offset:X} | {r.name} | {r.width} | {r.access} | 0x{r.reset_value:X} |")
+        txt = "\n".join(lines)
+        return {
+            "filename": fname,
+            "extractor_used": engine,
+            "clean_text": txt[:60000],
+            "tables_count": 1,
+            "figures_count": 0,
+            "warnings": [],
+        }
+
+    bundle = load_spec_bundle(raw, filename=fname)
+    return {
+        "filename": fname,
+        "extractor_used": bundle.extractor_used,
+        "clean_text": (bundle.clean_text or "")[:60000],
+        "tables_count": len(bundle.tables),
+        "figures_count": len(bundle.figures),
+        "warnings": list(bundle.warnings),
+    }
 
 
 @api.post("/agent/run")
@@ -9055,6 +9099,7 @@ async def run_agent_endpoint(inp: AgentRunIn, user=Depends(get_current_user)):
         max_repair_rounds=inp.max_repair_rounds,
         max_debug_rounds=inp.max_debug_rounds,
         enable_llm_subblocks=inp.enable_llm_subblocks,
+        parallel_stages=inp.parallel_stages,
         max_wall_s=inp.max_wall_s,
     )
     goal = AgentGoal(

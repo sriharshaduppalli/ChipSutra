@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { runAgenticPipelineStream } from "@/lib/api";
-import { Bot, Loader2, Play, CheckCircle2, XCircle, MinusCircle, ShieldAlert, X } from "lucide-react";
+import { API, runAgenticPipelineStream } from "@/lib/api";
+import { Bot, Loader2, Play, CheckCircle2, XCircle, MinusCircle, ShieldAlert, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 
 const STAGE_ORDER = ["parse_spec", "spec2rtl", "spec2tb", "simulate", "debug", "mutate", "formal", "verdict"];
@@ -16,10 +16,40 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
   const [specText, setSpecText] = useState(initialSpec);
   const [useLlm, setUseLlm] = useState(true);
   const [autoPromote, setAutoPromote] = useState(false);
+  const [parallelStages, setParallelStages] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [running, setRunning] = useState(false);
   const [stages, setStages] = useState({});
   const [donePayload, setDonePayload] = useState(null);
   const [activeTab, setActiveTab] = useState("rtl");
+
+  const handleSpecUpload = async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const token = localStorage.getItem("chipsutra_token") || localStorage.getItem("token") || "";
+      const res = await fetch(`${API}/agent/parse-spec-file`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Upload failed (${res.status})`);
+      }
+      const data = await res.json();
+      setSpecText(data.clean_text || "");
+      toast.success(`Loaded ${data.filename} via ${data.extractor_used} (${data.tables_count || 0} table(s))`);
+    } catch (err) {
+      toast.error(err?.message || "Failed to parse specification file");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const startRun = async () => {
     if (!specText.trim()) return toast.error("Enter a hardware specification first");
@@ -33,6 +63,7 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
           project_id: projectId,
           use_llm: useLlm,
           auto_promote: autoPromote,
+          parallel_stages: parallelStages,
         },
         (ev) => {
           if (ev.type === "progress" && ev.stage) {
@@ -65,6 +96,9 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
   const route = result?.rtl_route;
   const subBlocks = result?.sub_block_results || [];
   const warnings = hsirVal?.warnings || [];
+  const specCoverage = result?.spec_kg?.coverage || null;
+  const specIrSummary = result?.spec_kg?.spec_ir_summary || null;
+  const checksSv = result?.spec_kg?.checks_sv || "";
 
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-4 text-slate-100 shadow-xl">
@@ -100,6 +134,21 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
           <label className="flex cursor-pointer items-center gap-1.5">
             <input type="checkbox" checked={autoPromote} onChange={(e) => setAutoPromote(e.target.checked)} />
             Auto-promote tenant golden if 100% mutants killed
+          </label>
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input type="checkbox" checked={parallelStages} onChange={(e) => setParallelStages(e.target.checked)} />
+            Parallel stages
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 hover:border-emerald-500">
+            <Upload size={12} />
+            {uploading ? "Parsing..." : "Upload spec"}
+            <input
+              type="file"
+              accept=".pdf,.docx,.md,.txt,.rst,.tsv,.csv,.svd,.rdl,.xml"
+              className="hidden"
+              onChange={handleSpecUpload}
+              disabled={uploading}
+            />
           </label>
         </div>
         <button
@@ -152,6 +201,16 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
             {mut && (
               <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">
                 mutants: {mut.killed}/{mut.total}
+              </span>
+            )}
+            {specIrSummary && (
+              <span className="rounded bg-teal-500/15 px-2 py-0.5 font-mono text-teal-300">
+                IR: {specIrSummary.ports}p/{specIrSummary.registers}r/{specIrSummary.commands}c/{specIrSummary.behavioral_rules}br
+              </span>
+            )}
+            {specCoverage && (
+              <span className="rounded bg-emerald-500/15 px-2 py-0.5 font-mono text-emerald-300">
+                cov: {specCoverage.covered}/{specCoverage.digital_total} ({Math.round(specCoverage.coverage_pct ?? 0)}%)
               </span>
             )}
             <span className="rounded bg-slate-800 px-2 py-0.5 font-mono">
@@ -215,6 +274,8 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
             {[
               { id: "rtl", label: "Generated RTL" },
               { id: "tb_sv", label: "Independent spec2tb" },
+              ...(checksSv ? [{ id: "checks_sv", label: "Checks (SVA)" }] : []),
+              ...(specCoverage ? [{ id: "coverage", label: `Spec Coverage (${Math.round(specCoverage.coverage_pct ?? 0)}%)` }] : []),
               ...(vplan?.items?.length ? [{ id: "vplan", label: `vPlan (${vplan.summary?.completion_pct ?? 0}%)` }] : []),
               ...(donePayload?.leaf_rtl || result?.leaf_rtl
                 ? [{ id: "leaf_rtl", label: "Sub-blocks" }]
@@ -232,7 +293,55 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
               </button>
             ))}
           </div>
-          {activeTab === "vplan" && vplan ? (
+          {activeTab === "coverage" && specCoverage ? (
+            <div className="max-h-72 space-y-2 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
+                <span className="rounded bg-slate-800 px-2 py-0.5">
+                  covered: {specCoverage.covered}/{specCoverage.digital_total} ({(specCoverage.coverage_pct ?? 0).toFixed(1)}%)
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5">
+                  unimplemented: {specCoverage.unimplemented_count ?? 0}
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5">
+                  unmapped sections: {(specCoverage.unmapped_sections || []).length}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-mono text-[11px]">
+                  <thead className="border-b border-slate-800 text-slate-400">
+                    <tr>
+                      <th className="py-1 pr-2">ID</th>
+                      <th className="py-1 pr-2">Category</th>
+                      <th className="py-1 pr-2">Status</th>
+                      <th className="py-1">Item</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {(specCoverage.items || []).map((it) => (
+                      <tr key={it.item_id}>
+                        <td className="py-1 pr-2 text-slate-200">{it.item_id}</td>
+                        <td className="py-1 pr-2 text-slate-400">{it.category}</td>
+                        <td className="py-1 pr-2">
+                          <span
+                            className={`rounded px-1.5 py-0.5 ${
+                              it.status === "implemented_det" || it.status === "implemented_llm"
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : it.status === "skipped_analog"
+                                  ? "bg-slate-800 text-slate-400"
+                                  : "bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {it.status}
+                          </span>
+                        </td>
+                        <td className="py-1 text-slate-300">{it.name}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : activeTab === "vplan" && vplan ? (
             <div className="max-h-72 space-y-2 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs">
               <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-300">
                 <span className="rounded bg-slate-800 px-2 py-0.5">
@@ -298,9 +407,11 @@ export default function AgenticRunPanel({ projectId = null, initialSpec = "", on
                 ? donePayload?.rtl || "// Empty"
                 : activeTab === "tb_sv"
                   ? donePayload?.tb_sv || "// Empty"
-                  : activeTab === "leaf_rtl"
-                    ? donePayload?.leaf_rtl || result?.leaf_rtl || "// Empty"
-                    : JSON.stringify({ hsir, hsir_validation: hsirVal, manifest }, null, 2)}
+                  : activeTab === "checks_sv"
+                    ? checksSv || "// Empty"
+                    : activeTab === "leaf_rtl"
+                      ? donePayload?.leaf_rtl || result?.leaf_rtl || "// Empty"
+                      : JSON.stringify({ hsir, hsir_validation: hsirVal, manifest }, null, 2)}
             </pre>
           )}
         </div>
