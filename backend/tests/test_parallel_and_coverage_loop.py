@@ -5,7 +5,7 @@ import asyncio
 import threading
 import time
 
-from agent_orchestrator import AgentBudget, run_agent
+from agent_orchestrator import AgentBudget, run_agentic_pipeline
 from rtlgen.datapath_graph import DataflowGraph
 
 
@@ -83,7 +83,7 @@ On posedge clk, reset count_o to 0 when !rst_n, else increment count_o by 1.
         return {"ok": True}
 
     res = asyncio.run(
-        run_agent(
+        run_agentic_pipeline(
             spec,
             adapters={
                 "spec2rtl": spec2rtl,
