@@ -7832,10 +7832,15 @@ async def synth_stream(inp: SynthIn, user=Depends(get_current_user)):
                         yield _sse({'type':'stats','stats':stats, 'note': note})
                     else:
                         # synth or equiv (including eqy fallback)
+                        # Exclude SVA / formal / check-only files from Yosys synthesis.
+                        synth_basenames = [
+                            fn for fn in basenames
+                            if not re.search(r"(?:_formal|_sva|_checks|_tb|^tb_)\.(?:s?v)$", fn, re.I)
+                        ] or basenames
                         script = (
-                            synth_script(top, basenames)
+                            synth_script(top, synth_basenames)
                             if effective_mode == "synth"
-                            else equiv_script(top, basenames)
+                            else equiv_script(top, synth_basenames)
                         )
                         ys = os.path.join(tmp, "chipsutra.ys")
                         with open(ys, "w", encoding="utf-8") as fh:
