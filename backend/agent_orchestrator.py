@@ -347,6 +347,8 @@ async def run_agentic_pipeline(
     debug_fn: Optional[DebugFn] = None,
     mutate_fn: Optional[MutateFn] = None,
     formal_fn: Optional[FormalFn] = None,
+    graph_llm_fn: Optional[Callable[[str], str]] = None,
+    graph_lint_fn: Optional[Callable[[str, str], Tuple[bool, str]]] = None,
     on_event: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
 ) -> AgentResult:
     """Execute the chained, bounded, tool-verified ChipSutra agentic flow."""
@@ -409,15 +411,14 @@ async def run_agentic_pipeline(
     # Build unified DataflowGraph IR (DG-1 to DG-3) for deterministic leaves + auto-CDC audit.
     try:
         dg, dg_report = build_graph_from_spec(nlp_doc, top_name=top, sideband_csr=True, auto_cdc=True)
-        # Optional live graph-plan + custom_op synthesis loop when `graph_llm` adapter is provided.
-        graph_llm = adapters.get("graph_llm")
-        if callable(graph_llm) and dg_report.get("unclaimed_sections"):
-            aug = augment_graph_with_custom_nodes(dg, dg_report["unclaimed_sections"], graph_llm, auto_cdc=True)
+        # Optional live graph-plan + custom_op synthesis loop when `graph_llm_fn` is provided.
+        if callable(graph_llm_fn) and dg_report.get("unclaimed_sections"):
+            aug = augment_graph_with_custom_nodes(dg, dg_report["unclaimed_sections"], graph_llm_fn, auto_cdc=True)
             dg_report["custom_augment"] = aug
             custom_results = []
             for cn in list(dg.nodes):
                 if cn.kind == "custom_op" and not cn.attrs.get("sv"):
-                    cres = dg.synthesize_custom_op(cn.id, graph_llm, lint_fn=adapters.get("graph_lint"))
+                    cres = dg.synthesize_custom_op(cn.id, graph_llm_fn, lint_fn=graph_lint_fn)
                     entry = {"node_id": cn.id, "ok": cres["ok"], "prompt_chars": cres["prompt_chars"]}
                     if not cres["ok"] and cres.get("lint_msg"):
                         entry["failure_fingerprint"] = classify_verilator_failure(str(cres["lint_msg"]))
