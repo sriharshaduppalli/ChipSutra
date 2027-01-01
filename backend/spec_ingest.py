@@ -270,7 +270,14 @@ def _extract_pdf_pdfplumber(data: bytes) -> Optional[SpecBundle]:
                 ]
                 if len(cleaned) < 2:
                     continue
-                if _is_noise_table(cleaned[0], cleaned[1:]):
+                # Drop spacer columns that are empty across every row.
+                ncols = max(len(r) for r in cleaned)
+                keep_cols = [
+                    ci for ci in range(ncols)
+                    if any(ci < len(r) and r[ci] for r in cleaned)
+                ]
+                cleaned = [[r[ci] if ci < len(r) else "" for ci in keep_cols] for r in cleaned]
+                if len(cleaned[0]) < 2 or _is_noise_table(cleaned[0], cleaned[1:]):
                     continue
                 tidx += 1
                 tables.append(
