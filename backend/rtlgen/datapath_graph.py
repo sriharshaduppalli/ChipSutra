@@ -791,10 +791,10 @@ def render_spi_slave_cmd_sv(
 
     rwtr_wr_lines = (
         [
-            "            if (cmd_q == CMD_RWTR) begin",
-            "              temp_wr_en_q   <= 1'b1;",
-            "              temp_wr_data_q <= {rx_shift_q, mosi};",
-            "            end",
+            "      if (cmd_q == CMD_RWTR) begin",
+            "        temp_wr_en_q   <= ~temp_wr_en_q;",
+            "        temp_wr_data_q <= {rx_shift_q, mosi};",
+            "      end",
         ]
         if has_rwtr
         else []
@@ -842,7 +842,7 @@ def render_spi_slave_cmd_sv(
         "  assign temp_wr_en     = temp_wr_en_q;",
         "  assign temp_wr_data   = temp_wr_data_q;",
         "  assign reload_allowed = cs_n;",
-        "  assign invalid_cmd    = invalid_q;",
+        "  assign invalid_cmd    = invalid_q & ~lock_ok;",
         "  assign miso_oe        = !cs_n && tx_active_q && valid_q;",
         "  assign miso_o         = miso_oe ? tx_shift_q[15] : 1'b0;",
         "",
@@ -867,9 +867,9 @@ def render_spi_slave_cmd_sv(
         "          cmd_q <= {cmd_shift_q, mosi};",
         "          case ({cmd_shift_q, mosi})",
         *valid_cases,
-        "            default: begin",
+            "            default: begin",
         "              valid_q   <= 1'b0;",
-        "              invalid_q <= !lock_ok || 1'b1;",
+        "              invalid_q <= 1'b1;",
         "            end",
         "          endcase",
         "        end",
@@ -880,7 +880,9 @@ def render_spi_slave_cmd_sv(
         "    end",
         "  end",
         "",
-        "  // Captured write data and write strobe persist across CSB rising edge until rst_n.",
+        "  // Captured write data and toggle CDC strobe persist across CSB rising edge until rst_n.",
+        "  // DFT note: `txn_rst_n` is gated async reset; bypass with scan_mode for ASIC tape-out.",
+        "  // CDC note: `temp_wr_data_q` is stable before `temp_wr_en_q` toggles (set MCP/false-path).",
         "  always_ff @(posedge sck or negedge rst_n) begin",
         "    if (!rst_n) begin",
         "      rx_data_q      <= 8'd0;",
@@ -892,8 +894,7 @@ def render_spi_slave_cmd_sv(
         "      rx_valid_q <= 1'b1;",
         *rwtr_wr_lines,
         "    end else if (!cs_n && bit_cnt_q == 5'd0) begin",
-        "      rx_valid_q   <= 1'b0;",
-        "      temp_wr_en_q <= 1'b0;",
+        "      rx_valid_q <= 1'b0;",
         "    end",
         "  end",
         "",
@@ -969,7 +970,7 @@ def render_spi_slave_top_sv(
         "  logic [7:0]  temp_wr_data;",
         "",
         "  wire cs_n_sync       = cs_n_sync_q[1];",
-        "  wire temp_wr_pulse   = temp_wr_en_sync_q[1] && !temp_wr_en_sync_q[2];",
+        "  wire temp_wr_pulse   = temp_wr_en_sync_q[1] ^ temp_wr_en_sync_q[2];",
         "  assign temp_reg_out  = temp_shadow_q;",
         "",
         f"  // 2-FF synchronizers into {clk} domain for async CSB and RWTR write strobe.",
@@ -1018,6 +1019,215 @@ def render_spi_slave_top_sv(
         "    .sty_en(sty_en),",
         "    .reload_allowed(reload_allowed),",
         "    .invalid_cmd(invalid_cmd)",
+        "  );",
+        "endmodule",
+        "",
+    ])
+
+
+def render_eth_mac_top_sv(top_name: str, leaf_ids: Dict[str, str]) -> str:
+    """Emit fully wired 11-leaf Ethernet MAC top-level wrapper (Verilator `-Wall` clean)."""
+    mod = _clean_ident(top_name, "eth_mac")
+    m_rst = _clean_ident(leaf_ids["rst_sync"], f"{mod}_rst_sync")
+    m_csr = _clean_ident(leaf_ids["csr_bank"], f"{mod}_csr_bank")
+    m_txf = _clean_ident(leaf_ids["tx_fsm"], f"{mod}_tx_fsm")
+    m_rxf = _clean_ident(leaf_ids["rx_fsm"], f"{mod}_rx_fsm")
+    m_txfifo = _clean_ident(leaf_ids["tx_fifo"], f"{mod}_tx_fifo_async")
+    m_rxfifo = _clean_ident(leaf_ids["rx_fifo"], f"{mod}_rx_fifo_async")
+    m_crc = _clean_ident(leaf_ids["crc32_eth"], f"{mod}_crc32")
+    m_txgb = _clean_ident(leaf_ids["gearbox_down"], f"{mod}_tx_gearbox")
+    m_rxgb = _clean_ident(leaf_ids["gearbox_up"], f"{mod}_rx_gearbox")
+    m_mdio = _clean_ident(leaf_ids["mdio_master"], f"{mod}_mdio_master")
+    m_rgmii = _clean_ident(leaf_ids["rgmii_ddr_shim"], f"{mod}_rgmii_ddr_shim")
+
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (full 11-leaf Ethernet MAC top: {mod}).",
+        f"module {mod} (",
+        "  input  logic        sys_clk,",
+        "  input  logic        tx_clk,",
+        "  input  logic        tx_clk_90,",
+        "  input  logic        rst_n,",
+        "  input  logic        scan_mode,",
+        "  input  logic        scan_clk,",
+        "  // APB3 CSR slave interface",
+        "  input  logic        psel,",
+        "  input  logic        penable,",
+        "  input  logic        pwrite,",
+        "  input  logic [11:0] paddr,",
+        "  input  logic [31:0] pwdata,",
+        "  output logic [31:0] prdata,",
+        "  output logic        pready,",
+        "  output logic        pslverr,",
+        "  output logic        irq_out,",
+        "  // TX AXI4-Stream side (sys_clk domain)",
+        "  input  logic        tx_valid,",
+        "  input  logic [36:0] tx_data,",
+        "  output logic        tx_fifo_full,",
+        "  // RX AXI4-Stream side (sys_clk domain)",
+        "  input  logic        rx_rd_en,",
+        "  output logic [37:0] rx_data,",
+        "  output logic        rx_fifo_empty,",
+        "  // RGMII v2.0 PHY pins",
+        "  output logic        rgmii_txc,",
+        "  output logic [3:0]  rgmii_txd,",
+        "  output logic        rgmii_tx_ctl,",
+        "  input  logic        rgmii_rxc,",
+        "  input  logic [3:0]  rgmii_rxd,",
+        "  input  logic        rgmii_rx_ctl,",
+        "  // MDIO management pins",
+        "  output logic        mdc,",
+        "  output logic        mdio_o,",
+        "  output logic        mdio_oe,",
+        "  input  logic        mdio_i,",
+        "  output logic [15:0] mdio_rdata,",
+        "  output logic        mdio_busy,",
+        "  output logic        mdio_done,",
+        "  // Observability / status",
+        "  output logic [31:0] tx_crc_out,",
+        "  output logic        tx_crc_ok,",
+        "  output logic [2:0]  tx_fsm_state,",
+        "  output logic [1:0]  rx_fsm_state,",
+        "  output logic        link_up,",
+        "  output logic [1:0]  link_speed,",
+        "  output logic        link_duplex",
+        ");",
+        "  logic        sys_rst_n, tx_rst_n, rx_rst_n;",
+        "  logic [36:0] tx_fifo_rd_data;",
+        "  logic        tx_fifo_empty;",
+        "  logic        tx_gb_in_ready, tx_gb_out_valid;",
+        "  logic [7:0]  tx_gb_out_data;",
+        "  logic [7:0]  rgmii_rx_data;",
+        "  logic        rgmii_rx_dv, rgmii_rx_er;",
+        "  logic        rx_gb_out_valid;",
+        "  logic [31:0] rx_gb_out_data;",
+        "  logic        rx_fifo_full;",
+        "  logic        csr_tx_en, csr_rx_en, csr_pad_en, csr_crc_en;",
+        "  logic        csr_promisc, csr_drop_err, csr_soft_rst;",
+        "  logic [31:0] csr_mac_addr_lo;",
+        "  logic [15:0] csr_mac_addr_hi;",
+        "  logic [13:0] csr_mtu_max;",
+        "  logic [3:0]  csr_irq_mask;",
+        "  logic [4:0]  csr_mdio_reg_addr, csr_mdio_phy_addr;",
+        "  logic        csr_mdio_rw, csr_mdio_go;",
+        "  logic [15:0] csr_mdio_wdata;",
+        "  logic        tx_at_init, rx_at_init;",
+        "  logic [31:0] cnt_tx_ok_q, cnt_rx_ok_q;",
+        "  logic        _unused_ok;",
+        "",
+        "  assign _unused_ok = &{1'b0, csr_pad_en, csr_promisc, csr_drop_err, csr_soft_rst,",
+        "                        csr_mac_addr_lo, csr_mac_addr_hi, csr_mtu_max, csr_irq_mask,",
+        "                        tx_fifo_rd_data[36:32], tx_at_init, rx_at_init};",
+        "",
+        "  // 1-3. Reset synchronizers for sys_clk, tx_clk, and rgmii_rxc domains.",
+        f"  {m_rst} u_sys_rst_sync (.clk(sys_clk), .rst_in_n(rst_n), .scan_mode(scan_mode), .rst_out_n(sys_rst_n));",
+        f"  {m_rst} u_tx_rst_sync  (.clk(tx_clk),  .rst_in_n(rst_n), .scan_mode(scan_mode), .rst_out_n(tx_rst_n));",
+        f"  {m_rst} u_rx_rst_sync  (.clk(rgmii_rxc), .rst_in_n(rst_n), .scan_mode(scan_mode), .rst_out_n(rx_rst_n));",
+        "",
+        "  // Simple packet counters in sys_clk domain (synchronous reset matching csr_bank).",
+        "  always_ff @(posedge sys_clk) begin",
+        "    if (!sys_rst_n) begin",
+        "      cnt_tx_ok_q <= 32'd0;",
+        "      cnt_rx_ok_q <= 32'd0;",
+        "    end else begin",
+        "      if (tx_valid && !tx_fifo_full && csr_tx_en) cnt_tx_ok_q <= cnt_tx_ok_q + 32'd1;",
+        "      if (rx_rd_en && !rx_fifo_empty && csr_rx_en) cnt_rx_ok_q <= cnt_rx_ok_q + 32'd1;",
+        "    end",
+        "  end",
+        "",
+        "  // 4. APB3 CSR Bank.",
+        f"  {m_csr} u_csr_bank (",
+        "    .pclk(sys_clk), .presetn(sys_rst_n),",
+        "    .psel(psel), .penable(penable), .pwrite(pwrite),",
+        "    .paddr(paddr), .pwdata(pwdata),",
+        "    .prdata(prdata), .pready(pready), .pslverr(pslverr), .irq_out(irq_out),",
+        "    .rw_mac_ctrl_tx_en(csr_tx_en), .rw_mac_ctrl_rx_en(csr_rx_en),",
+        "    .rw_mac_ctrl_pad_en(csr_pad_en), .rw_mac_ctrl_crc_en(csr_crc_en),",
+        "    .rw_mac_ctrl_promisc(csr_promisc), .rw_mac_ctrl_drop_err(csr_drop_err),",
+        "    .rw_mac_ctrl_soft_rst(csr_soft_rst),",
+        "    .hw_in_mac_status_link_up(link_up), .hw_in_mac_status_speed(link_speed),",
+        "    .hw_in_mac_status_duplex(link_duplex),",
+        "    .hw_in_mac_status_tx_fifo_full(tx_fifo_full),",
+        "    .hw_in_mac_status_rx_fifo_empty(rx_fifo_empty),",
+        "    .rw_mac_addr_lo_lower(csr_mac_addr_lo), .rw_mac_addr_hi_upper(csr_mac_addr_hi),",
+        "    .rw_mtu_cfg_max_frame_len(csr_mtu_max),",
+        "    .hw_set_irq_status_rx_err_irq(rgmii_rx_er),",
+        "    .hw_set_irq_status_rx_ovf_irq(rx_fifo_full && rx_gb_out_valid),",
+        "    .hw_set_irq_status_tx_und_irq(tx_fifo_empty && csr_tx_en),",
+        "    .hw_set_irq_status_link_chg_irq(1'b0),",
+        "    .rw_irq_mask_interrupt(csr_irq_mask),",
+        "    .rw_mdio_ctrl_reg_addr(csr_mdio_reg_addr),",
+        "    .rw_mdio_ctrl_phy_addr(csr_mdio_phy_addr),",
+        "    .rw_mdio_ctrl_rw(csr_mdio_rw), .rw_mdio_ctrl_go(csr_mdio_go),",
+        "    .rw_mdio_data_mdio(csr_mdio_wdata),",
+        "    .hw_in_cnt_tx_ok_cnt_tx_ok(cnt_tx_ok_q),",
+        "    .hw_in_cnt_rx_ok_cnt_rx_ok(cnt_rx_ok_q),",
+        "    .hw_in_cnt_rx_crc_cnt_rx_crc(32'd0),",
+        "    .hw_in_cnt_rx_len_cnt_rx_len(32'd0),",
+        "    .hw_in_cnt_rx_drop_cnt_rx_drop(32'd0)",
+        "  );",
+        "",
+        "  // 5. TX Async FIFO (sys_clk -> tx_clk).",
+        f"  {m_txfifo} u_tx_fifo_async (",
+        "    .wr_clk(sys_clk), .wr_rst_n(sys_rst_n),",
+        "    .wr_en(tx_valid && csr_tx_en), .wr_data(tx_data), .full(tx_fifo_full),",
+        "    .rd_clk(tx_clk), .rd_rst_n(tx_rst_n),",
+        "    .rd_en(!tx_fifo_empty && tx_gb_in_ready), .rd_data(tx_fifo_rd_data), .empty(tx_fifo_empty)",
+        "  );",
+        "",
+        "  // 6. TX Gearbox (32b -> 8b).",
+        f"  {m_txgb} u_tx_gearbox (",
+        "    .clk(tx_clk), .rst_n(tx_rst_n),",
+        "    .in_valid(!tx_fifo_empty), .in_ready(tx_gb_in_ready), .in_data(tx_fifo_rd_data[31:0]),",
+        "    .out_valid(tx_gb_out_valid), .out_ready(1'b1), .out_data(tx_gb_out_data)",
+        "  );",
+        "",
+        "  // 7. IEEE 802.3 TX CRC-32 engine.",
+        f"  {m_crc} u_crc32 (",
+        "    .clk(tx_clk), .rst_n(tx_rst_n),",
+        "    .init(!tx_gb_out_valid), .en(tx_gb_out_valid && csr_crc_en),",
+        "    .data_in(tx_gb_out_data), .crc_out(tx_crc_out), .crc_ok(tx_crc_ok)",
+        "  );",
+        "",
+        "  // 8. TX & RX MAC FSMs.",
+        f"  {m_txf} u_tx_fsm (.clk(tx_clk), .rst_n(tx_rst_n), .step_en(tx_gb_out_valid), .alt_branch(1'b0), .state_out(tx_fsm_state), .at_init(tx_at_init));",
+        f"  {m_rxf} u_rx_fsm (.clk(rgmii_rxc), .rst_n(rx_rst_n), .step_en(rgmii_rx_dv), .alt_branch(rgmii_rx_er), .state_out(rx_fsm_state), .at_init(rx_at_init));",
+        "",
+        "  // 9. RGMII v2.0 DDR Shim.",
+        f"  {m_rgmii} u_rgmii_ddr_shim (",
+        "    .tx_clk(tx_clk), .tx_clk_90(tx_clk_90),",
+        "    .tx_rst_n(tx_rst_n), .rx_rst_n(rx_rst_n),",
+        "    .scan_mode(scan_mode), .scan_clk(scan_clk),",
+        "    .tx_data(tx_gb_out_data), .tx_en(tx_gb_out_valid), .tx_er(1'b0),",
+        "    .rgmii_txc(rgmii_txc), .rgmii_txd(rgmii_txd), .rgmii_tx_ctl(rgmii_tx_ctl),",
+        "    .rgmii_rxc(rgmii_rxc), .rgmii_rxd(rgmii_rxd), .rgmii_rx_ctl(rgmii_rx_ctl),",
+        "    .rx_data(rgmii_rx_data), .rx_dv(rgmii_rx_dv), .rx_er(rgmii_rx_er),",
+        "    .link_up(link_up), .link_speed(link_speed), .link_duplex(link_duplex)",
+        "  );",
+        "",
+        "  // 10. RX Gearbox (8b -> 32b).",
+        f"  {m_rxgb} u_rx_gearbox (",
+        "    .clk(rgmii_rxc), .rst_n(rx_rst_n),",
+        "    .in_valid(rgmii_rx_dv), .flush(!rgmii_rx_dv), .in_data(rgmii_rx_data),",
+        "    .out_valid(rx_gb_out_valid), .out_data(rx_gb_out_data)",
+        "  );",
+        "",
+        "  // 11. RX Async FIFO (rgmii_rxc -> sys_clk).",
+        f"  {m_rxfifo} u_rx_fifo_async (",
+        "    .wr_clk(rgmii_rxc), .wr_rst_n(rx_rst_n),",
+        "    .wr_en(rx_gb_out_valid && !rx_fifo_full && csr_rx_en),",
+        "    .wr_data({rgmii_rx_er, 5'd0, rx_gb_out_data}), .full(rx_fifo_full),",
+        "    .rd_clk(sys_clk), .rd_rst_n(sys_rst_n),",
+        "    .rd_en(rx_rd_en), .rd_data(rx_data), .empty(rx_fifo_empty)",
+        "  );",
+        "",
+        "  // 12. MDIO Management Master.",
+        f"  {m_mdio} u_mdio_master (",
+        "    .clk(sys_clk), .rst_n(sys_rst_n),",
+        "    .start(csr_mdio_go), .is_read(csr_mdio_rw),",
+        "    .phy_addr(csr_mdio_phy_addr), .reg_addr(csr_mdio_reg_addr),",
+        "    .wdata(csr_mdio_wdata), .rdata(mdio_rdata),",
+        "    .busy(mdio_busy), .done(mdio_done),",
+        "    .mdc(mdc), .mdio_o(mdio_o), .mdio_oe(mdio_oe), .mdio_i(mdio_i)",
         "  );",
         "endmodule",
         "",
@@ -1501,6 +1711,33 @@ class DataflowGraph:
                 return top_sv
             leaf_sv = _render_leaf_sv(spi_node) or ""
             return f"{leaf_sv}\n{top_sv}" if leaf_sv else top_sv
+
+        # Full wired 11-leaf top-level wrapper for Ethernet MAC specs.
+        if not inputs and not outputs:
+            leaf_by_kind = {}
+            for n in leaves:
+                if n.kind == "fsm":
+                    if "tx" in n.id:
+                        leaf_by_kind["tx_fsm"] = n.id
+                    elif "rx" in n.id:
+                        leaf_by_kind["rx_fsm"] = n.id
+                elif n.kind == "fifo_async_gray":
+                    if "tx" in n.id:
+                        leaf_by_kind["tx_fifo"] = n.id
+                    elif "rx" in n.id:
+                        leaf_by_kind["rx_fifo"] = n.id
+                else:
+                    leaf_by_kind.setdefault(n.kind, n.id)
+            req_mac = {
+                "rst_sync", "csr_bank", "tx_fsm", "rx_fsm", "tx_fifo", "rx_fifo",
+                "crc32_eth", "gearbox_down", "gearbox_up", "mdio_master", "rgmii_ddr_shim",
+            }
+            if req_mac.issubset(leaf_by_kind.keys()):
+                top_sv = render_eth_mac_top_sv(mod, leaf_by_kind)
+                if not include_leaves:
+                    return top_sv
+                leaf_chunks = [_render_leaf_sv(n) or "" for n in leaves]
+                return "\n".join([c for c in leaf_chunks if c] + [top_sv])
 
         port_lines = [f"  input  logic {_width_decl(n.width)}{n.id}" for n in inputs]
         declared_ports = {n.id for n in inputs} | {n.id for n in outputs}

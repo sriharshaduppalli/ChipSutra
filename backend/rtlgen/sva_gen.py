@@ -1,4 +1,4 @@
-"""Companion simulation assertion/check generator derived from `SpecIR`."""
+"""Companion simulation assertion/check generator derived from `SpecIR` (4-state safe)."""
 from __future__ import annotations
 
 import re
@@ -13,7 +13,7 @@ def _clean(name: str, fallback: str = "dut") -> str:
 
 
 def render_spec_checks_sv(ir: SpecIR, *, target_module: Optional[str] = None) -> str:
-    """Emit a Verilator-compatible `<top>_checks.sv` monitor module from `SpecIR`."""
+    """Emit a Verilator- and 4-state-simulator-safe `<top>_checks.sv` monitor module."""
     top = _clean(target_module or ir.module_name, "dut")
     has_spi = any(dp.kind == "spi_slave_cmd" for dp in ir.datapaths)
     clk = ir.clocks[0].name if ir.clocks else "clk"
@@ -32,8 +32,8 @@ def render_spec_checks_sv(ir: SpecIR, *, target_module: Optional[str] = None) ->
             "  input logic stx_en,",
             "  input logic sty_en",
             ");",
-            "  // Invariant 1: Invalid command must never drive MISO (stay Hi-Z).",
             f"  always_ff @(posedge {clk}) begin",
+            "    // Invariant 1: Invalid command must never drive MISO (stay Hi-Z).",
             f"    if ({rst} && invalid_cmd && miso_oe) begin",
             '      $error("SVA_FAIL: invalid_cmd asserted while miso_oe=1");',
             "    end",
@@ -41,7 +41,7 @@ def render_spec_checks_sv(ir: SpecIR, *, target_module: Optional[str] = None) ->
             f"    if ({rst} && !cs_n && reload_allowed) begin",
             '      $error("SVA_FAIL: reload_allowed asserted while cs_n=0");',
             "    end",
-            "    // Invariant 3: Self-test flags must be low immediately during reset.",
+            "    // Invariant 3: Self-test flags must be low during active reset.",
             f"    if (!{rst} && (stx_en || sty_en)) begin",
             '      $error("SVA_FAIL: stx_en/sty_en high during active reset");',
             "    end",
@@ -51,15 +51,16 @@ def render_spec_checks_sv(ir: SpecIR, *, target_module: Optional[str] = None) ->
         ])
 
     return "\n".join([
-        f"// Generated deterministically by ChipSutra sva_gen ({top}_checks).",
+        f"// Generated deterministically by ChipSutra sva_gen ({top}_checks, 4-state safe).",
         f"module {top}_checks (",
         f"  input logic {clk},",
         f"  input logic {rst}",
         ");",
-        f"  logic seen_rst_q;",
-        f"  always_ff @(posedge {clk}) begin",
-        f"    if (!{rst}) seen_rst_q <= 1'b1;",
-        "    else if (!seen_rst_q) begin",
+        "  logic seen_rst_q;",
+        f"  always_ff @(posedge {clk} or negedge {rst}) begin",
+        f"    if (!{rst}) begin",
+        "      seen_rst_q <= 1'b1;",
+        "    end else if (seen_rst_q !== 1'b1) begin",
         f'      $error("SVA_FAIL: {top} left reset without asserting {rst}");',
         "    end",
         "  end",

@@ -98,9 +98,24 @@ def build_coverage_report(
         st = "implemented_det" if (dp.kind in claimed or dp.name in claimed or any(dp.kind in lf for lf in det_leaves) or not graph_report) else "unimplemented"
         items.append(CoverageItem(item_id=f"DP-{idx:02d}", category="datapath", name=f"{dp.name} ({dp.kind})", status=st, owning_module=_owner(dp.name), verified_by=list(ver_tags) if st != "unimplemented" else []))
 
+    has_spi = "spi_slave_cmd" in claimed
     for br in ir.behavioral_rules:
-        st = "implemented_llm" if br.source == "llm_gap_fill" else ("implemented_det" if ver_tags else "unimplemented")
-        items.append(CoverageItem(item_id=br.id, category="behavioral_rule", name=br.action[:60], status=st, owning_module=ir.module_name, verified_by=list(ver_tags) if st != "unimplemented" else []))
+        if br.source == "llm_gap_fill":
+            st = "implemented_llm"
+        elif has_spi and any(k in br.action.lower() for k in ("slave", "csb", "reload", "load operation")):
+            st = "implemented_det"
+        else:
+            st = "unimplemented"
+        items.append(
+            CoverageItem(
+                item_id=br.id,
+                category="behavioral_rule",
+                name=br.action[:60],
+                status=st,
+                owning_module=ir.module_name if st != "unimplemented" else "",
+                verified_by=list(ver_tags) if st != "unimplemented" else [],
+            )
+        )
 
     for idx, tc in enumerate(ir.timing_constraints, start=1):
         items.append(
