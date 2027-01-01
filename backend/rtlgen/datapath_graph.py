@@ -1503,6 +1503,28 @@ class DataflowGraph:
             return f"{leaf_sv}\n{top_sv}" if leaf_sv else top_sv
 
         port_lines = [f"  input  logic {_width_decl(n.width)}{n.id}" for n in inputs]
+        declared_ports = {n.id for n in inputs} | {n.id for n in outputs}
+        # Auto-declare implicit clock/reset ports referenced by instantiated leaves.
+        implicit_ports: List[str] = []
+        for n in leaves:
+            if n.kind == "fifo_async_gray":
+                for p in (
+                    str(n.attrs.get("src_clock") or "wr_clk"),
+                    str(n.attrs.get("src_reset") or n.reset or "wr_rst_n"),
+                    n.clock or "rd_clk",
+                    n.reset or "rd_rst_n",
+                ):
+                    if p not in declared_ports and p not in implicit_ports:
+                        implicit_ports.append(p)
+            elif n.kind in ("fifo_sync", "skid_buf", "shift_reg", "lfsr", "fsm") and (self.incoming(n.id) or self.outgoing(n.id)):
+                for p in (n.clock or "clk", n.reset or "rst_n"):
+                    if p not in declared_ports and p not in implicit_ports:
+                        implicit_ports.append(p)
+            elif n.kind == "custom_op" and n.attrs.get("sv"):
+                for p in (n.clock, n.reset):
+                    if p and p not in declared_ports and p not in implicit_ports:
+                        implicit_ports.append(p)
+        port_lines.extend(f"  input  logic {p}" for p in implicit_ports)
         port_lines.extend(f"  output logic {_width_decl(n.width)}{n.id}" for n in outputs)
 
         lines: List[str] = [

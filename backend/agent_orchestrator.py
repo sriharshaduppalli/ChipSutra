@@ -34,8 +34,11 @@ from rtlgen import (
     should_escalate_after_round,
     synthesize_sub_blocks,
 )
+from rtlgen.coverage_report import build_coverage_report, classify_verilator_failure
+from rtlgen.spec_ir import build_spec_ir_deterministic
 from rtlgen.spec_synth import extract_module_port_stubs, synthesize_deterministic_spec_leaves
 from rtlgen.spec_to_graph import augment_graph_with_custom_nodes, build_graph_from_spec
+from rtlgen.sva_gen import render_spec_checks_sv
 from spec_kg import build_spec_kg, spec_kg_summary
 from spec_nlp import (
     audit_req_coverage,
@@ -414,10 +417,19 @@ async def run_agentic_pipeline(
             for cn in list(dg.nodes):
                 if cn.kind == "custom_op" and not cn.attrs.get("sv"):
                     cres = dg.synthesize_custom_op(cn.id, graph_llm, lint_fn=adapters.get("graph_lint"))
-                    custom_results.append({"node_id": cn.id, "ok": cres["ok"], "prompt_chars": cres["prompt_chars"]})
+                    entry = {"node_id": cn.id, "ok": cres["ok"], "prompt_chars": cres["prompt_chars"]}
+                    if not cres["ok"] and cres.get("lint_msg"):
+                        entry["failure_fingerprint"] = classify_verilator_failure(str(cres["lint_msg"]))
+                    custom_results.append(entry)
             dg_report["custom_op_results"] = custom_results
             dg_report["issues"] = dg.validate()
         res.spec_kg["graph"] = dg_report
+        # Build SpecIR + traceability coverage report alongside DataflowGraph.
+        spec_ir = build_spec_ir_deterministic(spec_text, top_name=top)
+        cov = build_coverage_report(spec_ir, graph_report=dg_report, lint_ok=False, sim_ok=False)
+        res.spec_kg["spec_ir_summary"] = spec_ir.summary()
+        res.spec_kg["coverage"] = cov.model_dump()
+        res.spec_kg["checks_sv"] = render_spec_checks_sv(spec_ir, target_module=top)
         existing_mods = {
             m.group(1)
             for m in re.finditer(r"^\s*module\s+([A-Za-z_][A-Za-z0-9_$]*)", res.leaf_rtl or "", re.MULTILINE)
