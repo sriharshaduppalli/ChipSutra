@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
-import { FolderGit2, Waves, Activity, FileText, LogOut, Cpu, LayoutTemplate, BookOpen, Users, Github } from "lucide-react";
+import { FolderGit2, Waves, Activity, FileText, LogOut, Cpu, LayoutTemplate, BookOpen, Users } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import NotificationsBell from "@/components/NotificationsBell";
 
@@ -10,7 +10,6 @@ const NAV = [
   { to: "/app/coverage", label: "Coverage", icon: Activity, testid: "nav-coverage" },
   { to: "/app/waveform", label: "Waveform", icon: Waves, testid: "nav-waveform" },
   { to: "/app/reports", label: "Reports", icon: FileText, testid: "nav-reports" },
-  { to: "/app/ci", label: "CI / GitHub", icon: Github, testid: "nav-ci" },
 ];
 
 export default function DashboardLayout() {
