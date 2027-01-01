@@ -401,7 +401,11 @@ def _render_leaf_sv(node: "DataflowNode") -> Optional[str]:
     if k == "rgmii_ddr_shim":
         return render_rgmii_ddr_shim_sv(mod)
     if k == "spi_slave_cmd":
-        return render_spi_slave_cmd_sv(mod, commands=node.attrs.get("commands"))
+        return render_spi_slave_cmd_sv(
+            mod,
+            commands=node.attrs.get("commands"),
+            timing_params=node.attrs.get("timing_params"),
+        )
     if k == "custom_op":
         sv = node.attrs.get("sv")
         return str(sv) if sv else None
@@ -729,11 +733,16 @@ def render_rgmii_ddr_shim_sv(module_name: str) -> str:
 def render_spi_slave_cmd_sv(
     module_name: str,
     commands: Optional[List[Tuple[str, int]]] = None,
+    timing_params: Optional[Dict[str, int]] = None,
 ) -> str:
     """Emit synthesizable, Verilator `-Wall` clean 4-wire Mode-0 command SPI slave.
 
-    Uses `miso_o` + `miso_oe` (active-high output enable) instead of internal
-    tri-states so the core stays clean under Verilator `-Wall` and synthesis.
+    Implements full-duplex command + `DATA IN` / `DATA OUT` framing:
+    - Samples 8-bit command and subsequent 8-bit `DATA IN` on rising edge of `sck`.
+    - Shifts `DATA OUT` MSB-first on falling edge of `sck` starting immediately after bit 7.
+    - Uses `miso_o` + `miso_oe` (active-high output enable) instead of internal tri-states.
+    - Gates invalid/locked commands so MISO stays Hi-Z (`miso_oe == 0`) and writes are blocked.
+    - Pulses `temp_wr_en`/`temp_wr_data` on `RWTR` bit 15 and `rx_data_valid`/`rx_data_out` on any valid write frame.
     """
     mod = _clean_ident(module_name, "spi_slave_cmd")
     cmds = commands or [
@@ -745,7 +754,17 @@ def render_spi_slave_cmd_sv(
         ("RDAY", 0x11),
     ]
     param_lines = [f"  localparam logic [7:0] CMD_{_clean_ident(nm, 'OP').upper()} = 8'h{val & 0xFF:02X};" for nm, val in cmds]
-    cmd_map = {_clean_ident(nm, "OP").upper(): val & 0xFF for nm, val in cmds}
+    tparams = timing_params or {}
+    timing_comment = (
+        "// Spec AC timing constraints: " + ", ".join(f"{_clean_ident(tk, 'TP').upper()}={int(tv)}" for tk, tv in sorted(tparams.items()))
+        if tparams
+        else ""
+    )
+    has_rwtr = any(_clean_ident(nm, "OP").upper() == "RWTR" for nm, _ in cmds)
+    has_stx = any(_clean_ident(nm, "OP").upper() == "STX" for nm, _ in cmds)
+    has_sty = any(_clean_ident(nm, "OP").upper() == "STY" for nm, _ in cmds)
+    has_meas = any(_clean_ident(nm, "OP").upper() == "MEAS" for nm, _ in cmds)
+
     valid_cases: List[str] = []
     for nm, _ in cmds:
         u = _clean_ident(nm, "OP").upper()
@@ -757,37 +776,75 @@ def render_spi_slave_cmd_sv(
             valid_cases.append(f"            CMD_{u}: begin valid_q <= 1'b1; tx_load_q <= {{accel_y_in, 5'd0}}; end")
         else:
             valid_cases.append(f"            CMD_{u}: begin valid_q <= 1'b1; end")
-    # Suppress unused param note if map had duplicate names
-    _ = cmd_map
+
+    st_lines: List[str] = []
+    if has_meas:
+        st_lines.append("      if ({cmd_shift_q, mosi} == CMD_MEAS) begin stx_en <= 1'b0; sty_en <= 1'b0; end")
+    if has_stx:
+        prefix = "      else if" if st_lines else "      if"
+        st_lines.append(f"{prefix} ({{cmd_shift_q, mosi}} == CMD_STX) stx_en <= 1'b1;")
+    if has_sty:
+        prefix = "      else if" if st_lines else "      if"
+        st_lines.append(f"{prefix} ({{cmd_shift_q, mosi}} == CMD_STY) sty_en <= 1'b1;")
+    if not st_lines:
+        st_lines.append("      stx_en <= stx_en; sty_en <= sty_en;")
+
+    rwtr_wr_lines = (
+        [
+            "            if (cmd_q == CMD_RWTR) begin",
+            "              temp_wr_en_q   <= 1'b1;",
+            "              temp_wr_data_q <= {rx_shift_q, mosi};",
+            "            end",
+        ]
+        if has_rwtr
+        else []
+    )
+
     return "\n".join([
         f"// Generated deterministically by ChipSutra datapath_graph (spi_slave_cmd, {len(cmds)} commands).",
+        *([timing_comment] if timing_comment else []),
         f"module {mod} (",
         "  input  logic        rst_n,",
         "  input  logic        cs_n,",
         "  input  logic        sck,",
         "  input  logic        mosi,",
+        "  input  logic        lock_ok,",
         "  output logic        miso_o,",
         "  output logic        miso_oe,",
         "  input  logic [7:0]  temp_in,",
         "  input  logic [10:0] accel_x_in,",
         "  input  logic [10:0] accel_y_in,",
         "  output logic [7:0]  cmd_out,",
+        "  output logic [7:0]  rx_data_out,",
+        "  output logic        rx_data_valid,",
+        "  output logic        temp_wr_en,",
+        "  output logic [7:0]  temp_wr_data,",
         "  output logic        stx_en,",
         "  output logic        sty_en,",
+        "  output logic        reload_allowed,",
         "  output logic        invalid_cmd",
         ");",
         *param_lines,
         "",
         "  logic [4:0]  bit_cnt_q;",
         "  logic [6:0]  cmd_shift_q;",
+        "  logic [6:0]  rx_shift_q;",
         "  logic [7:0]  cmd_q;",
+        "  logic [7:0]  rx_data_q;",
+        "  logic [7:0]  temp_wr_data_q;",
         "  logic [15:0] tx_load_q, tx_shift_q;",
         "  logic        valid_q, invalid_q, tx_active_q;",
+        "  logic        rx_valid_q, temp_wr_en_q;",
         "",
-        "  assign cmd_out     = cmd_q;",
-        "  assign invalid_cmd = invalid_q;",
-        "  assign miso_oe     = !cs_n && tx_active_q && valid_q;",
-        "  assign miso_o      = miso_oe ? tx_shift_q[15] : 1'b0;",
+        "  assign cmd_out        = cmd_q;",
+        "  assign rx_data_out    = rx_data_q;",
+        "  assign rx_data_valid  = rx_valid_q;",
+        "  assign temp_wr_en     = temp_wr_en_q;",
+        "  assign temp_wr_data   = temp_wr_data_q;",
+        "  assign reload_allowed = cs_n;",
+        "  assign invalid_cmd    = invalid_q;",
+        "  assign miso_oe        = !cs_n && tx_active_q && valid_q;",
+        "  assign miso_o         = miso_oe ? tx_shift_q[15] : 1'b0;",
         "",
         "  // Rising edge of CSB or global reset clears transaction counter and command state.",
         "  wire txn_rst_n = rst_n && !cs_n;",
@@ -797,6 +854,7 @@ def render_spi_slave_cmd_sv(
         "    if (!txn_rst_n) begin",
         "      bit_cnt_q   <= 5'd0;",
         "      cmd_shift_q <= 7'd0;",
+        "      rx_shift_q  <= 7'd0;",
         "      cmd_q       <= 8'd0;",
         "      tx_load_q   <= 16'd0;",
         "      valid_q     <= 1'b0;",
@@ -809,10 +867,33 @@ def render_spi_slave_cmd_sv(
         "          cmd_q <= {cmd_shift_q, mosi};",
         "          case ({cmd_shift_q, mosi})",
         *valid_cases,
-        "            default: begin valid_q <= 1'b0; invalid_q <= 1'b1; end",
+        "            default: begin",
+        "              valid_q   <= 1'b0;",
+        "              invalid_q <= !lock_ok || 1'b1;",
+        "            end",
         "          endcase",
         "        end",
+        "      end else if (valid_q && bit_cnt_q < 5'd16) begin",
+        "        // Parallel DATA IN shifted MSB-first on MOSI immediately after command byte.",
+        "        rx_shift_q <= {rx_shift_q[5:0], mosi};",
         "      end",
+        "    end",
+        "  end",
+        "",
+        "  // Captured write data and write strobe persist across CSB rising edge until rst_n.",
+        "  always_ff @(posedge sck or negedge rst_n) begin",
+        "    if (!rst_n) begin",
+        "      rx_data_q      <= 8'd0;",
+        "      rx_valid_q     <= 1'b0;",
+        "      temp_wr_data_q <= 8'd0;",
+        "      temp_wr_en_q   <= 1'b0;",
+        "    end else if (!cs_n && valid_q && bit_cnt_q == 5'd15) begin",
+        "      rx_data_q  <= {rx_shift_q, mosi};",
+        "      rx_valid_q <= 1'b1;",
+        *rwtr_wr_lines,
+        "    end else if (!cs_n && bit_cnt_q == 5'd0) begin",
+        "      rx_valid_q   <= 1'b0;",
+        "      temp_wr_en_q <= 1'b0;",
         "    end",
         "  end",
         "",
@@ -822,9 +903,7 @@ def render_spi_slave_cmd_sv(
         "      stx_en <= 1'b0;",
         "      sty_en <= 1'b0;",
         "    end else if (!cs_n && bit_cnt_q == 5'd7) begin",
-        "      if ({cmd_shift_q, mosi} == CMD_MEAS) begin stx_en <= 1'b0; sty_en <= 1'b0; end",
-        "      else if ({cmd_shift_q, mosi} == CMD_STX) stx_en <= 1'b1;",
-        "      else if ({cmd_shift_q, mosi} == CMD_STY) sty_en <= 1'b1;",
+        *st_lines,
         "    end",
         "  end",
         "",
@@ -840,6 +919,106 @@ def render_spi_slave_cmd_sv(
         "      tx_shift_q <= {tx_shift_q[14:0], 1'b0};",
         "    end",
         "  end",
+        "endmodule",
+        "",
+    ])
+
+
+def render_spi_slave_top_sv(
+    top_name: str,
+    leaf_module_name: str,
+    *,
+    clk_name: str = "clk",
+    rst_name: str = "rst_n",
+) -> str:
+    """Emit full top-level wrapper around `spi_slave_cmd` with CSB-high shadow reload gating."""
+    mod = _clean_ident(top_name, "spi_slave_top")
+    lmod = _clean_ident(leaf_module_name, "spi_slave_cmd")
+    clk = _clean_ident(clk_name, "clk")
+    rst = _clean_ident(rst_name, "rst_n")
+    return "\n".join([
+        f"// Generated deterministically by ChipSutra datapath_graph (full SPI slave top: {mod}).",
+        f"module {mod} (",
+        f"  input  logic        {clk},",
+        f"  input  logic        {rst},",
+        "  input  logic        cs_n,",
+        "  input  logic        sck,",
+        "  input  logic        mosi,",
+        "  input  logic        lock_ok,",
+        "  input  logic        sample_valid,",
+        "  input  logic [7:0]  temp_sample_in,",
+        "  input  logic [10:0] accel_x_sample_in,",
+        "  input  logic [10:0] accel_y_sample_in,",
+        "  output logic        miso_o,",
+        "  output logic        miso_oe,",
+        "  output logic [7:0]  cmd_out,",
+        "  output logic [7:0]  rx_data_out,",
+        "  output logic        rx_data_valid,",
+        "  output logic [7:0]  temp_reg_out,",
+        "  output logic        stx_en,",
+        "  output logic        sty_en,",
+        "  output logic        reload_allowed,",
+        "  output logic        invalid_cmd",
+        ");",
+        "  logic [1:0]  cs_n_sync_q;",
+        "  logic [2:0]  temp_wr_en_sync_q;",
+        "  logic [7:0]  temp_shadow_q;",
+        "  logic [10:0] accel_x_shadow_q;",
+        "  logic [10:0] accel_y_shadow_q;",
+        "  logic        temp_wr_en;",
+        "  logic [7:0]  temp_wr_data;",
+        "",
+        "  wire cs_n_sync       = cs_n_sync_q[1];",
+        "  wire temp_wr_pulse   = temp_wr_en_sync_q[1] && !temp_wr_en_sync_q[2];",
+        "  assign temp_reg_out  = temp_shadow_q;",
+        "",
+        f"  // 2-FF synchronizers into {clk} domain for async CSB and RWTR write strobe.",
+        f"  always_ff @(posedge {clk} or negedge {rst}) begin",
+        f"    if (!{rst}) begin",
+        "      cs_n_sync_q       <= 2'b11;",
+        "      temp_wr_en_sync_q <= 3'b000;",
+        "    end else begin",
+        "      cs_n_sync_q       <= {cs_n_sync_q[0], cs_n};",
+        "      temp_wr_en_sync_q <= {temp_wr_en_sync_q[1:0], temp_wr_en};",
+        "    end",
+        "  end",
+        "",
+        "  // CSB-high reload gating: sensor registers freeze whenever CSB is low.",
+        f"  always_ff @(posedge {clk} or negedge {rst}) begin",
+        f"    if (!{rst}) begin",
+        "      temp_shadow_q    <= 8'd0;",
+        "      accel_x_shadow_q <= 11'd0;",
+        "      accel_y_shadow_q <= 11'd0;",
+        "    end else if (temp_wr_pulse) begin",
+        "      temp_shadow_q <= temp_wr_data;",
+        "    end else if (sample_valid && cs_n_sync) begin",
+        "      temp_shadow_q    <= temp_sample_in;",
+        "      accel_x_shadow_q <= accel_x_sample_in;",
+        "      accel_y_shadow_q <= accel_y_sample_in;",
+        "    end",
+        "  end",
+        "",
+        f"  {lmod} u_spi_slave_cmd (",
+        f"    .rst_n({rst}),",
+        "    .cs_n(cs_n),",
+        "    .sck(sck),",
+        "    .mosi(mosi),",
+        "    .lock_ok(lock_ok),",
+        "    .miso_o(miso_o),",
+        "    .miso_oe(miso_oe),",
+        "    .temp_in(temp_shadow_q),",
+        "    .accel_x_in(accel_x_shadow_q),",
+        "    .accel_y_in(accel_y_shadow_q),",
+        "    .cmd_out(cmd_out),",
+        "    .rx_data_out(rx_data_out),",
+        "    .rx_data_valid(rx_data_valid),",
+        "    .temp_wr_en(temp_wr_en),",
+        "    .temp_wr_data(temp_wr_data),",
+        "    .stx_en(stx_en),",
+        "    .sty_en(sty_en),",
+        "    .reload_allowed(reload_allowed),",
+        "    .invalid_cmd(invalid_cmd)",
+        "  );",
         "endmodule",
         "",
     ])
@@ -1307,6 +1486,21 @@ class DataflowGraph:
         outputs = [n for n in self.nodes if n.kind == "output"]
         internals = [n for n in self.nodes if n.kind in _PRIMITIVE_KINDS and n.kind not in ("input", "output")]
         leaves = [n for n in self.nodes if n.kind in _LEAF_KINDS]
+
+        # Full top-level wrapper for standalone SPI command slave specs.
+        spi_leaves = [n for n in leaves if n.kind == "spi_slave_cmd"]
+        if spi_leaves and not inputs and not outputs and len(leaves) == 1:
+            spi_node = spi_leaves[0]
+            top_sv = render_spi_slave_top_sv(
+                mod,
+                spi_node.id,
+                clk_name=str(spi_node.attrs.get("sys_clk") or "clk"),
+                rst_name=spi_node.reset or "rst_n",
+            )
+            if not include_leaves:
+                return top_sv
+            leaf_sv = _render_leaf_sv(spi_node) or ""
+            return f"{leaf_sv}\n{top_sv}" if leaf_sv else top_sv
 
         port_lines = [f"  input  logic {_width_decl(n.width)}{n.id}" for n in inputs]
         port_lines.extend(f"  output logic {_width_decl(n.width)}{n.id}" for n in outputs)

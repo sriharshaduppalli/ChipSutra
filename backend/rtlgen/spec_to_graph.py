@@ -235,6 +235,33 @@ def _extract_spi_commands(text: str) -> List[Tuple[str, int]]:
     return out
 
 
+_SPI_TIMING_RE = re.compile(
+    r"\b(TLS1|TLS2|TSET|THOL|TVAL1|TVAL2|TLZ|TLH|TCL|TCH)\b[^\n]{0,30}?(\d+)\s*(ns|µs|us|ms)?",
+    re.IGNORECASE,
+)
+
+
+def _extract_spi_timing_params(text: str) -> Dict[str, int]:
+    """Extract numeric AC timing parameters (e.g. `TLS1 120 ns`, `TLH 150 µs`)."""
+    out: Dict[str, int] = {}
+    for m in _SPI_TIMING_RE.finditer(text or ""):
+        sym = m.group(1).upper()
+        val = int(m.group(2))
+        unit = (m.group(3) or "").lower().replace("µ", "u")
+        if sym == "TLH" and val >= 100:
+            out["TLH_READ_US"] = val
+        elif unit == "us":
+            out[f"{sym}_US"] = val
+        elif unit == "ns":
+            out[f"{sym}_NS"] = val
+        elif sym not in out:
+            out[f"{sym}_VAL"] = val
+    m_sck = re.search(r"maximum\s+spi\s+clock\s+frequency[^\d]{0,20}(\d+)\s*khz", text or "", re.IGNORECASE)
+    if m_sck:
+        out["MAX_SCK_KHZ"] = int(m_sck.group(1))
+    return out
+
+
 def build_graph_from_spec(
     spec_text_or_doc: str | ParsedSpecDoc,
     *,
@@ -383,7 +410,17 @@ def build_graph_from_spec(
     spi_cmds = _extract_spi_commands(doc.raw_text)
     if spi_cmds and "spi" in low and "slave" in low:
         nm = f"{base}_spi_slave_cmd"
-        g.add_node(nm, "spi_slave_cmd", width=8, commands=spi_cmds, clock="sck", reset=primary_rst)
+        tparams = _extract_spi_timing_params(doc.raw_text)
+        g.add_node(
+            nm,
+            "spi_slave_cmd",
+            width=8,
+            commands=spi_cmds,
+            timing_params=tparams,
+            clock="sck",
+            sys_clk=primary_clk,
+            reset=primary_rst,
+        )
         claimed_kinds.append("spi_slave_cmd")
         det_leaves.append(nm)
 
