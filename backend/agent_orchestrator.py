@@ -63,6 +63,7 @@ class AgentBudget:
     max_repair_rounds: int = 2
     max_debug_rounds: int = 1
     enable_llm_subblocks: bool = False
+    parallel_stages: bool = False
     max_wall_s: float = 300.0
 
 
@@ -453,8 +454,19 @@ async def run_agentic_pipeline(
     )
 
     # 2) spec2rtl -> deterministic template (0 tokens) or bounded LLM + refine_rtl
+    # When `cfg.parallel_stages` is enabled, kick off independent `spec2tb` concurrently
+    # (never receives `res.rtl`, preserving oracle independence).
+    _tb_task: Optional[asyncio.Task[str]] = None
+    _tb_t0: float = 0.0
+    if cfg.parallel_stages and spec2tb_fn is not None and not _over_budget(t0, res.steps, cfg):
+        _tb_t0 = time.perf_counter()
+        res.steps += 1
+        _tb_task = asyncio.create_task(spec2tb_fn(spec_text, spec, res.invariants))
+
     stop = _over_budget(t0, res.steps, cfg)
     if stop:
+        if _tb_task is not None:
+            _tb_task.cancel()
         res.stopped_reason = stop
         res.verdict = _compute_verdict(res)
         res.manifest = build_execution_manifest(res.to_dict())
@@ -601,7 +613,16 @@ async def run_agentic_pipeline(
     mark("spec2rtl", s_t0)
 
     # 3) Independent spec2tb (NEVER passes res.rtl -> preserves oracle independence)
-    if spec2tb_fn is not None and not _over_budget(t0, res.steps, cfg):
+    if _tb_task is not None:
+        res.tb_sv = await _tb_task
+        if res.tb_sv and not res.tb_sv.lstrip().startswith("// vPlan "):
+            hdr = vplan_trace_header(res.vplan)
+            if hdr:
+                res.tb_sv = f"{hdr}{res.tb_sv}"
+        res.oracle_isolated = True
+        mark("spec2tb", _tb_t0)
+        await emit("spec2tb", "ok", "Generated independent spec2tb oracle in parallel (no RTL leaked)")
+    elif spec2tb_fn is not None and not _over_budget(t0, res.steps, cfg):
         s_t0 = time.perf_counter()
         res.steps += 1
         res.tb_sv = await spec2tb_fn(spec_text, spec, res.invariants)
@@ -637,7 +658,11 @@ async def run_agentic_pipeline(
         s_t0 = time.perf_counter()
         res.steps += 1
         debug_rounds += 1
-        dbg = await debug_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top, res.sim)
+        sim_for_dbg = dict(res.sim)
+        err_blob = "\n".join(str(sim_for_dbg.get(k) or "") for k in ("log", "stderr", "error", "stdout"))
+        if err_blob.strip():
+            sim_for_dbg["failure_fingerprint"] = classify_verilator_failure(err_blob)
+        dbg = await debug_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top, sim_for_dbg)
         dbg = dict(dbg or {})
         dbg["round"] = debug_rounds
         last_dbg = dbg
@@ -694,25 +719,56 @@ async def run_agentic_pipeline(
             2,
         )
 
-    # 6) mutate (only after sim PASS)
-    if res.sim.get("sim_pass") is True and mutate_fn is not None and not _over_budget(t0, res.steps, cfg):
+    # 6-7) mutate (after sim PASS) and formal (independent invariant SVA check)
+    run_mutate = res.sim.get("sim_pass") is True and mutate_fn is not None and not _over_budget(t0, res.steps, cfg)
+    run_formal = formal_fn is not None and bool(res.rtl) and bool(res.invariant_sva) and not _over_budget(t0, res.steps, cfg)
+    if cfg.parallel_stages and run_mutate and run_formal:
         s_t0 = time.perf_counter()
-        res.steps += 1
-        res.mutation = await mutate_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
+        res.steps += 2
+        res.mutation, res.formal = await asyncio.gather(
+            mutate_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top),
+            formal_fn(_rtl_with_leaves(res.rtl), res.invariant_sva, top),
+        )
         mark("mutate", s_t0)
+        mark("formal", s_t0)
         await emit(
             "mutate",
             "ok",
             f"Mutation kill rate={res.mutation.get('kill_rate')} ({res.mutation.get('killed')}/{res.mutation.get('total')})",
         )
-
-    # 7) formal (invariant SVA check; never invents clocks on combinational modules)
-    if formal_fn is not None and res.rtl and res.invariant_sva and not _over_budget(t0, res.steps, cfg):
-        s_t0 = time.perf_counter()
-        res.steps += 1
-        res.formal = await formal_fn(_rtl_with_leaves(res.rtl), res.invariant_sva, top)
-        mark("formal", s_t0)
         await emit("formal", "ok" if res.formal.get("ok") else "fail", "Formal invariant check finished")
+    else:
+        if run_mutate:
+            s_t0 = time.perf_counter()
+            res.steps += 1
+            res.mutation = await mutate_fn(_rtl_with_leaves(res.rtl), res.tb_sv, top)
+            mark("mutate", s_t0)
+            await emit(
+                "mutate",
+                "ok",
+                f"Mutation kill rate={res.mutation.get('kill_rate')} ({res.mutation.get('killed')}/{res.mutation.get('total')})",
+            )
+        if run_formal:
+            s_t0 = time.perf_counter()
+            res.steps += 1
+            res.formal = await formal_fn(_rtl_with_leaves(res.rtl), res.invariant_sva, top)
+            mark("formal", s_t0)
+            await emit("formal", "ok" if res.formal.get("ok") else "fail", "Formal invariant check finished")
+
+    # Recompute SpecCoverageReport at verdict stage with actual lint/sim outcomes.
+    if isinstance(res.spec_kg.get("graph"), dict) and "error" not in res.spec_kg["graph"]:
+        try:
+            _ir_final = build_spec_ir_deterministic(spec_text, top_name=top)
+            _lint_ok = bool(res.sim.get("lint_clean") or res.sim.get("lint_ok"))
+            _sim_ok = bool(res.sim.get("sim_pass"))
+            res.spec_kg["coverage"] = build_coverage_report(
+                _ir_final,
+                graph_report=res.spec_kg["graph"],
+                lint_ok=_lint_ok,
+                sim_ok=_sim_ok,
+            ).model_dump()
+        except Exception:
+            pass
 
     res.timings_ms["total"] = round((time.perf_counter() - t0) * 1000, 2)
     res.verdict = _compute_verdict(res)

@@ -1755,6 +1755,32 @@ class DataflowGraph:
         out[_clean_ident(self.module_name, "datapath_dut")] = self.render_sv(include_leaves=False)
         return out
 
+    def lint_leaves_parallel(
+        self,
+        lint_fn: Callable[[str, str], Tuple[bool, str]],
+        *,
+        max_workers: int = 4,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Lint all independent leaf modules concurrently via `ThreadPoolExecutor`."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        leaves = self.render_hierarchy_sv()
+        top_mod = _clean_ident(self.module_name, "datapath_dut")
+        leaf_items = [(mod, sv) for mod, sv in leaves.items() if mod != top_mod]
+        if not leaf_items:
+            return {}
+        workers = max(1, min(int(max_workers), len(leaf_items)))
+        results: Dict[str, Dict[str, Any]] = {}
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(lint_fn, mod, sv): mod for mod, sv in leaf_items}
+            for fut, mod in futs.items():
+                try:
+                    ok, msg = fut.result()
+                except Exception as exc:
+                    ok, msg = False, str(exc)
+                results[mod] = {"ok": bool(ok), "message": str(msg or "")}
+        return results
+
     def render_sv(self, *, include_leaves: bool = True) -> str:
         """Emit deterministic, Verilator `-Wall` clean IEEE 1800 SystemVerilog."""
         issues = self.validate()
