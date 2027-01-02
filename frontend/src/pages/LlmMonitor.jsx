@@ -23,6 +23,13 @@ const STATUS_BADGE = {
   insufficient_data: "border-slate-600 bg-slate-800/40 text-slate-400",
 };
 
+const SCORE_COLOR = {
+  healthy: "text-emerald-400",
+  degraded: "text-amber-400",
+  regression: "text-red-400",
+  insufficient_data: "text-slate-300",
+};
+
 const LINE_COLORS = ["#10B981", "#38BDF8", "#F59E0B", "#A78BFA", "#F43F5E"];
 
 export default function LlmMonitor() {
@@ -61,8 +68,8 @@ export default function LlmMonitor() {
 
   return (
     <div className="p-8" data-testid="llm-monitor-page">
-      <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
-        <div>
+      <div className="flex flex-wrap lg:flex-nowrap items-end justify-between gap-4 mb-6">
+        <div className="min-w-0">
           <div className="pin-badge mb-2 inline-block">ADMIN ONLY</div>
           <h1 className="font-display text-3xl font-bold flex items-center gap-2">
             <Activity size={24} className="text-emerald-400" />
@@ -72,7 +79,7 @@ export default function LlmMonitor() {
             Per-model health scores, success rate trends, latency percentiles, and regression alerts from generation telemetry.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           {[7, 14, 30, 90].map((d) => (
             <button
               key={d}
@@ -135,7 +142,7 @@ export default function LlmMonitor() {
               </span>
             </div>
             <div className="flex items-baseline gap-2 mb-3">
-              <div className="font-display text-3xl font-bold text-emerald-400">{m.health_score}</div>
+              <div className={`font-display text-3xl font-bold ${SCORE_COLOR[m.status] || SCORE_COLOR.insufficient_data}`}>{m.health_score}</div>
               <div className="font-mono text-xs text-slate-500">/100 health score</div>
             </div>
             <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
@@ -196,6 +203,7 @@ export default function LlmMonitor() {
                     strokeWidth={2}
                     dot={{ r: 3 }}
                     connectNulls
+                    isAnimationActive={false}
                   />
                 ))}
               </LineChart>
@@ -214,7 +222,7 @@ export default function LlmMonitor() {
                 <XAxis dataKey="module" stroke="#64748B" tick={{ fontSize: 10 }} />
                 <YAxis stroke="#64748B" tick={{ fontSize: 10 }} />
                 <Tooltip contentStyle={{ backgroundColor: "#0B0E14", border: "1px solid #1E293B", fontSize: 11 }} />
-                <Bar dataKey="total_runs" name="Runs" fill="#10B981" />
+                <Bar dataKey="total_runs" name="Runs" fill="#10B981" radius={[2, 2, 0, 0]} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>
