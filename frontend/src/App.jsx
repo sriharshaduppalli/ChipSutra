@@ -17,6 +17,7 @@ import Docs from "@/pages/Docs";
 import AuthCallback from "@/pages/AuthCallback";
 import Workspaces from "@/pages/Workspaces";
 import CI from "@/pages/CI";
+import LlmMonitor from "@/pages/LlmMonitor";
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -82,6 +83,7 @@ function AppRouter() {
         <Route path="templates" element={<Templates />} />
         <Route path="workspaces" element={<Workspaces />} />
         <Route path="ci" element={<CI />} />
+        <Route path="monitor" element={<LlmMonitor />} />
         <Route path="reports" element={<Reports />} />
       </Route>
       <Route path="*" element={<Navigate to="/" />} />

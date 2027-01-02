@@ -6593,6 +6593,14 @@ instantiate_template = next(
     r.endpoint for r in _templates_router.routes if getattr(r, "path", "") == "/templates/{tid}/instantiate"
 )
 
+from routers.monitor_router import create_monitor_router  # noqa: E402
+
+_monitor_router = create_monitor_router(
+    get_db=lambda: db,
+    get_current_user=get_current_user,
+)
+api.include_router(_monitor_router)
+
 # =========================
 # Golden reference DUTs (backend/knowledge/golden)
 # =========================

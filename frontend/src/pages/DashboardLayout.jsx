@@ -12,6 +12,10 @@ const NAV = [
   { to: "/app/reports", label: "Reports", icon: FileText, testid: "nav-reports" },
 ];
 
+const ADMIN_NAV = [
+  { to: "/app/monitor", label: "LLM Monitor", icon: Activity, testid: "nav-llm-monitor" },
+];
+
 export default function DashboardLayout() {
   const { user, logout } = useAuth();
   const nav = useNavigate();
@@ -27,7 +31,7 @@ export default function DashboardLayout() {
           <div className="ml-auto"><NotificationsBell /></div>
         </div>
         <nav className="flex-1 py-4">
-          {NAV.map((n) => (
+          {[...NAV, ...(user?.role === "admin" ? ADMIN_NAV : [])].map((n) => (
             <NavLink
               key={n.to}
               to={n.to}
