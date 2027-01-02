@@ -12,7 +12,7 @@ substitutions:
   _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/chipsutra-api
   _BUCKET: chipsutra-data-${PROJECT_NUMBER}
   _LLM_URL: ""
-  _LLM_MODEL: chipsutra-vlsi:3b
+  _LLM_MODEL: chipsutra-vlsi:7b
   _DB_NAME: chipsutra
   _FRONTEND_URL: https://${PROJECT_ID}.web.app
   _CORS_ORIGINS: https://${PROJECT_ID}.web.app,https://${PROJECT_ID}.firebaseapp.com
