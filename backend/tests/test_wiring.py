@@ -145,7 +145,7 @@ def test_generate_wires_learning_loops(monkeypatch):
     # Feedback accepts an engineer's corrected bench (becomes a human fail→fix pair).
     fb = server.GenerationFeedbackIn(rating=1, corrected_output="module tb; endmodule")
     assert fb.corrected_output.startswith("module")
-    routes = {r.path for r in server.api.routes}
+    routes = {getattr(r, "path", None) for r in server.api.routes}
     assert "/api/learning/status" in routes
 
 

@@ -4,7 +4,7 @@ import { api, API, getToken } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import Editor from "@monaco-editor/react";
-import { Upload, FileText, Cpu, Zap, Download, Loader2, Square, X, ArrowLeft, Play, Users, Shield, GitBranch, Grid3X3, FlaskConical, Timer, Rocket, Package, Award, Bot } from "lucide-react";
+import { Upload, FileText, Cpu, Zap, Download, Loader2, Square, X, ArrowLeft, Play, Users, Shield, GitBranch, Grid3X3, FlaskConical, Timer, Rocket, Package, Award, Bot, ChevronDown } from "lucide-react";
 import ShareModal from "@/components/ShareModal";
 import SimulationPanel from "@/components/SimulationPanel";
 import CommentsPanel from "@/components/CommentsPanel";
@@ -78,6 +78,17 @@ export default function ProjectDetail() {
   const [uploading, setUploading] = useState(false);
   const [previewFile, setPreviewFile] = useState(null);
   const [showShare, setShowShare] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const toolsMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!showToolsMenu) return undefined;
+    const onClick = (e) => {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target)) setShowToolsMenu(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    return () => document.removeEventListener("mousedown", onClick);
+  }, [showToolsMenu]);
   const [showSim, setShowSim] = useState(false);
   const [showFormal, setShowFormal] = useState(false);
   const [showCdc, setShowCdc] = useState(false);
@@ -797,18 +808,36 @@ export default function ProjectDetail() {
             </div>
           )}
         </div>
-        <div className="flex flex-wrap justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2 items-center">
           <button onClick={() => setShowSignoff(true)} className="btn-neon text-xs inline-flex items-center gap-1" data-testid="btn-signoff"><Award size={12} /> Auto-Verify & Sign-Off</button>
           <button onClick={() => setShowAgentic(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-agentic-run"><Bot size={12} /> Agentic Run</button>
-          <button onClick={() => setShowFormal(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-formal"><Shield size={12} /> Formal</button>
-          <button onClick={() => setShowCdc(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-cdc"><GitBranch size={12} /> CDC</button>
           <button onClick={() => setShowLab(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-lab"><Rocket size={12} /> Open Lab</button>
-          <button onClick={() => setShowSynth(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-synth"><Cpu size={12} /> Synth</button>
-          <button onClick={() => setShowSta(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-sta"><Timer size={12} /> STA</button>
-          <button onClick={() => setShowRegression(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-regression"><Grid3X3 size={12} /> Regression</button>
-          <button onClick={() => setShowCocotb(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-cocotb"><FlaskConical size={12} /> cocotb</button>
-          <button onClick={downloadDvPack} disabled={packBusy} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-dv-pack"><Package size={12} /> {packBusy ? "Pack…" : "DV pack"}</button>
           <button onClick={() => setShowSim(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-simulate"><Play size={12} /> Simulate</button>
+          <div className="relative" ref={toolsMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowToolsMenu((v) => !v)}
+              className="btn-outline-neon text-xs inline-flex items-center gap-1"
+              data-testid="btn-tools-menu"
+            >
+              Tools <ChevronDown size={12} />
+            </button>
+            {showToolsMenu && (
+              <div
+                className="absolute right-0 mt-1 w-44 bg-[#0B0E14] border border-[#1E293B] shadow-xl z-40 py-1"
+                data-testid="tools-dropdown"
+              >
+                <button type="button" onClick={() => { setShowFormal(true); setShowToolsMenu(false); }} className="w-full px-3 py-2 text-left text-xs font-mono text-slate-200 hover:bg-[#1A212D] hover:text-emerald-400 inline-flex items-center gap-2" data-testid="btn-formal"><Shield size={12} /> Formal</button>
+                <button type="button" onClick={() => { setShowCdc(true); setShowToolsMenu(false); }} className="w-full px-3 py-2 text-left text-xs font-mono text-slate-200 hover:bg-[#1A212D] hover:text-emerald-400 inline-flex items-center gap-2" data-testid="btn-cdc"><GitBranch size={12} /> CDC</button>
+                <button type="button" onClick={() => { setShowSynth(true); setShowToolsMenu(false); }} className="w-full px-3 py-2 text-left text-xs font-mono text-slate-200 hover:bg-[#1A212D] hover:text-emerald-400 inline-flex items-center gap-2" data-testid="btn-synth"><Cpu size={12} /> Synth</button>
+                <button type="button" onClick={() => { setShowSta(true); setShowToolsMenu(false); }} className="w-full px-3 py-2 text-left text-xs font-mono text-slate-200 hover:bg-[#1A212D] hover:text-emerald-400 inline-flex items-center gap-2" data-testid="btn-sta"><Timer size={12} /> STA</button>
+                <button type="button" onClick={() => { setShowRegression(true); setShowToolsMenu(false); }} className="w-full px-3 py-2 text-left text-xs font-mono text-slate-200 hover:bg-[#1A212D] hover:text-emerald-400 inline-flex items-center gap-2" data-testid="btn-regression"><Grid3X3 size={12} /> Regression</button>
+                <button type="button" onClick={() => { setShowCocotb(true); setShowToolsMenu(false); }} className="w-full px-3 py-2 text-left text-xs font-mono text-slate-200 hover:bg-[#1A212D] hover:text-emerald-400 inline-flex items-center gap-2" data-testid="btn-cocotb"><FlaskConical size={12} /> cocotb</button>
+                <div className="border-t border-[#1E293B] my-1" />
+                <button type="button" onClick={() => { downloadDvPack(); setShowToolsMenu(false); }} disabled={packBusy} className="w-full px-3 py-2 text-left text-xs font-mono text-slate-200 hover:bg-[#1A212D] hover:text-emerald-400 inline-flex items-center gap-2 disabled:opacity-50" data-testid="btn-dv-pack"><Package size={12} /> {packBusy ? "Pack…" : "DV pack"}</button>
+              </div>
+            )}
+          </div>
           <button onClick={() => setShowShare(true)} className="btn-outline-neon text-xs inline-flex items-center gap-1" data-testid="btn-share"><Users size={12} /> Share ({project.collaborators?.length || 0})</button>
         </div>
       </div>
