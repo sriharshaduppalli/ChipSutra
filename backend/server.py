@@ -6011,7 +6011,7 @@ async def simulate_stream(inp: SimulateIn, user=Depends(get_current_user)):
         else:
             with tempfile.TemporaryDirectory(prefix="chipsutra_sim_") as tmp:
                 try:
-                    yield log(f"[verilator] work dir: {tmp}")
+                    yield log("[verilator] work dir: <ephemeral-sandbox>")
                     written = await _write_files_to_dir(all_ids, inp.project_id, tmp)
                     if not written:
                         yield log("[verilator] no readable RTL files", "error")
