@@ -6,11 +6,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, List, Optional
 
-from core.layout import ROOT
+from core.layout import REPO_DIR
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-_MAS_EXAMPLES_DIR = ROOT / "docs" / "mas_examples"
+_MAS_EXAMPLES_DIR = REPO_DIR / "docs" / "mas_examples"
 
 CHIPLET_TEMPLATES: List[dict] = [
     # --- Verified starter packs (backed by golden DUTs & MAS specs) ---
